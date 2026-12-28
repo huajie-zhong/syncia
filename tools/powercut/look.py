@@ -6,6 +6,7 @@ Names each file's content by the batch that wrote it, before and after recovery,
 the differences from the closest correct state. It uses crash.py's recovery unchanged.
 """
 import json, os, sys, traceback, zlib, struct
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))         # the embeddable Python does not search the script's folder
 import crash
 
 def look(folder, seed, batches, acked, variant):
