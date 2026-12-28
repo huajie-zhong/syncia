@@ -214,7 +214,8 @@ def session(folder, count, seconds):
     end = time.time() + seconds; landings = []; k = 0
     while time.time() < end and not failures:
         k += 1; side = f'{folder}/repo{count}/.git/syncia/{k}'; os.makedirs(os.path.dirname(side), exist_ok=True)
-        try: change = incoming(repo, rng, count, k, folder)
+        try:
+            change = incoming(repo, rng, count, k, folder)
             if rng.random() < .7: hurry.set(); time.sleep(rng.random() * .3)     # often a commit starts at the worst moment
             land(repo, *change, side, n); landings.append(change[1]); n['landed'] += 1
         except Refused as e: w = str(e).split(':')[0]; n['refused'][w] = n['refused'].get(w, 0) + 1
