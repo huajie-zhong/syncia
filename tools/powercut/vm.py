@@ -116,7 +116,7 @@ def cuts(name, count, each=12, only=None):
             try: j = json.loads(text)
             except ValueError: j = {'ok': False, 'bad': [text[:400]]}
             total['ok' if j['ok'] else 'BAD'] += 1; user.update(j.get('user', {}))
-            for f in ('packs', 'repaired', 'released', 'invalid', 'undone'): total[f] += j.get(f, 0)
+            for f in ('packs', 'repaired', 'released', 'invalid', 'undone', 'folders'): total[f] += j.get(f, 0)
             if only is not None: print('  lost:', plan[int(k)]['partial'], '->', 'ok' if j['ok'] else 'BAD', 'packs', j.get('packs'), 'invalid', j.get('invalid'), 'at', j.get('at'))
             if not j['ok']: bad.append((int(k), plan[int(k)]['acked'], plan[int(k)]['partial'], j['bad'][:2]))
         if seen != len(part): print(f'only {seen} of {len(part)} disks answered:\n{out[-1500:]}')

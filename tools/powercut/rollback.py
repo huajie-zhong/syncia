@@ -2,7 +2,8 @@
 
 After a power cut NTFS may have forgotten every rename since its last own flush, while the
 packs are whole. This puts the files of an earlier batch next to the packs of a later one,
-makes some files written since the last checkpoint unreadable, and lets crash.py recover.
+makes some files written since the last checkpoint unreadable and some work folders
+unwritable, and lets crash.py recover.
 """
 import contextlib, io, json, os, random, shutil, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -17,7 +18,7 @@ def one(seed, root, batches=25):
         if side.apply(n, ops, undo, undone): undone.append(n)
         if n in stops: side.checkpoint(); snaps = {}; last = n           # what a checkpoint flushed cannot be forgotten
         snaps[n] = f'{root}/{n}'; shutil.copytree(live, snaps[n], ignore=shutil.ignore_patterns('packs'))
-    side.db.close(); side.ring.file.close(); plain = crash.read
+    side.db.close(); side.ring.file.close(); plain, plain_write = crash.read, crash.write
     for n, folder in snaps.items():
         shutil.copy(live + '/.data/packs', folder + '/.data/packs'); damaged = set()
         for top in ('.data/work', 't', 'g'):
@@ -25,14 +26,19 @@ def one(seed, root, batches=25):
                 for f in names:
                     b = plain(os.path.join(d, f)).split(b' ')            # '<path> batch <n> ...'
                     if len(b) > 3 and int(b[2]) > last and rng.random() < .15: s = os.stat(os.path.join(d, f)); damaged.add((s.st_dev, s.st_ino))
+        work = f'{folder}/.data/work'; broken = {os.stat(f'{work}/{d}').st_ino for d in os.listdir(work) if rng.random() < .15}
+        def write(p, b):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            if os.stat(os.path.dirname(p)).st_ino in broken: raise OSError(22, 'damaged folder', p)
+            plain_write(p, b)
         def read(p):
             try: s = os.stat(p)
             except FileNotFoundError: return None
             return crash.UNREADABLE if (s.st_dev, s.st_ino) in damaged else plain(p)
-        crash.read = read; out = io.StringIO()
+        crash.read, crash.write = read, write; out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out): crash.check(folder, seed, batches, end, '')
-        finally: crash.read = plain
+        finally: crash.read, crash.write = plain, plain_write
         r = json.loads(out.getvalue())
         if not r['ok']: bad.append((seed, n, end, r['bad'][:2]))
     return len(snaps), bad

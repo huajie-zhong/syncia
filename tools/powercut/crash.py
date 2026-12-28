@@ -150,6 +150,19 @@ class Side:
     def held(self): return {**self.flushed, **self.fresh}
     def aside(self, n, f):                                               # never delete and reuse a name: a scanner may still hold it
         self.drops += 1; rename(f, f'{self.work(n)}drop{self.drops}')
+    def sound(self, folder, names):
+        """NTFS can come back with a damaged folder: it looks empty and takes no new file. Starts a new one and saves what can be reached."""
+        os.makedirs(folder, exist_ok=True)
+        try: write(folder + 'probe', b''); os.remove(folder + 'probe'); return False
+        except PermissionError: raise
+        except OSError: pass
+        k = 1
+        while os.path.lexists(f'{self.data}damaged{k}'): k += 1
+        rename(folder.rstrip('/'), f'{self.data}damaged{k}'); os.makedirs(folder)
+        for f in names:
+            try: rename(f'{self.data}damaged{k}/{f}', folder + f)
+            except OSError: pass
+        return True
     def drop(self, n, p): self.aside(n, self.live(p))
     def fill(self, n, f, b=None, source=None):                           # what is there may be damaged: replace it, do not write into it
         if source is None: source = f + '.fill'; write(source, b)
@@ -236,7 +249,7 @@ class Side:
         if self.variant == 'novoid': void = set()
         else: void |= {n for n in packs if os.path.exists(self.work(n) + 'undone')}
         note['packs'] = len(packs); note['undone'] = len(void & set(packs)); rows = {}
-        for n in packs: os.makedirs(self.work(n), exist_ok=True)
+        note['folders'] = sum(self.sound(self.work(n), (f'{i}{x}' for i in range(len(packs[n][0])) for x in ('', '.old'))) for n in packs)
         paths = {p for ops, _ in packs.values() for p in ops}
         for p in sorted(paths):
             chain = [n for n in sorted(packs) if p in packs[n][0]]
@@ -339,7 +352,11 @@ def check(folder, seed, batches, acked, variant):
             for p in ops:
                 if undo is not None and p.startswith('g/'): continue
                 was = script.old[n][p]
-                if was is not None and read(f'{side.data}history/{n}/{p}') != was: bad.append(f'history of batch {n} lacks {p}')
+                if was is None or read(f'{side.data}history/{n}/{p}') == was: continue
+                why = ''
+                try: write(f'{side.data}history/{n}/{os.path.dirname(p)}/probe', b'')
+                except OSError: why = ', its folder is damaged by NTFS'
+                bad.append(f'history of batch {n} lacks {p}{why}')
         rows = dict(side.db.execute('select path, hash from file'))
         if rows != {p: digest(b) for p, b in tree.items()}: bad.append('database disagrees with the files')
     again = side.recover()
