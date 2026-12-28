@@ -5,7 +5,11 @@
 
 Follows design/spec/safety.md: content and plan of a batch go into one pack, which is
 flushed once. Then files are swapped in by rename, unflushed, and the batch counts as
-applied. A checkpoint later flushes the files and releases the pack.
+applied. A checkpoint later flushes the files; a pack is released one checkpoint after that.
+
+NTFS can forget a flushed new name or size if the power fails during the next write of its
+own journal. So packs are written into one file of fixed size, filled beforehand (`Ring`),
+and nothing is reused before the changes that made it unneeded are two checkpoints old.
 
 Every batch follows from the seed, so the checker knows each correct state. After
 recovery, the tree must equal the state after some batch not older than the last one
@@ -14,6 +18,7 @@ reported, the database must agree with it, and every replaced file must be in hi
 Variants plant a bug that the check must find:
   noflush   report a batch without flushing its pack
   early     release packs without flushing the files
+  newfile   write each pack as a new file, as first designed (only NTFS shows this)
   novoid    recover undone landings as if they had finished
 """
 import hashlib, json, os, random, shutil, socket, sqlite3, struct, sys, time, zlib
@@ -78,27 +83,79 @@ class Script:
     def body(rng, p, n):
         return (f'{p} batch {n} {rng.random()} '.encode()) * rng.choice([1, 30, 200, 2000])
 
+class Ring:
+    """Packs one after another in a file whose name, size and blocks are already on the disk."""
+    SIZE, HEAD = 12 << 20, struct.Struct('<8sQQQII')                     # magic, batch, oldest batch to replay, content, plan, checksum
+    def __init__(self, path, variant):
+        self.path, self.variant, self.used = path, variant, {}           # batch: (offset, end)
+        if not os.path.exists(path):
+            with open(path + '~', 'wb') as f: f.write(bytes(self.SIZE)); f.flush(); os.fsync(f.fileno())
+            rename(path + '~', path)
+        self.file = open(path, 'r+b', buffering=0); self.next = 0
+    def room(self, size):
+        """The offset for a pack of this size, or None if packs still needed are in the way."""
+        for at in (self.next, 0):
+            if at + size <= self.SIZE and all(end <= at or a >= at + size for a, end in self.used.values()): return at
+    def add(self, n, oldest, blob, plan):
+        at = self.room(self.HEAD.size + len(blob) + len(plan)); assert at is not None, 'no room'
+        head = self.HEAD.pack(b'SYNCPACK', n, oldest, len(blob), len(plan), 0)
+        data = self.HEAD.pack(b'SYNCPACK', n, oldest, len(blob), len(plan), zlib.crc32(head + blob + plan)) + blob + plan
+        self.file.seek(at); self.file.write(data)
+        if self.variant != 'noflush': os.fsync(self.file.fileno())       # the one flush
+        self.used[n] = (at, at + len(data)); self.next = -(-(at + len(data)) // 4096) * 4096
+    def scan(self):
+        """{batch: (oldest, content, plan)} of every whole pack, and the number of broken ones."""
+        self.file.seek(0); b = self.file.read(self.SIZE); found = {}; broken = 0; self.used = {}
+        for at in range(0, self.SIZE, 4096):
+            if b[at:at + 8] != b'SYNCPACK': continue
+            magic, n, oldest, blob, plan, crc = self.HEAD.unpack_from(b, at); body = at + self.HEAD.size; end = body + blob + plan
+            if end > self.SIZE or zlib.crc32(self.HEAD.pack(magic, n, oldest, blob, plan, 0) + b[body:end]) != crc: broken += 1; continue
+            found[n] = (oldest, b[body:body + blob], b[body + blob:end]); self.used[n] = (at, end)
+        if found: self.next = -(-self.used[max(found)][1] // 4096) * 4096
+        return found, broken
+
+class Files(Ring):
+    """The planted bug `newfile`: each pack is a new file."""
+    def __init__(self, path, variant): self.path, self.used = path, {}; os.makedirs(path, exist_ok=True)
+    def room(self, size): return 0
+    def add(self, n, oldest, blob, plan):
+        with open(f'{self.path}/{n}', 'wb') as f:
+            f.write(self.HEAD.pack(b'SYNCPACK', n, oldest, len(blob), len(plan), zlib.crc32(blob + plan)) + blob + plan); f.flush(); os.fsync(f.fileno())
+        flush_dir(self.path); self.used[n] = (0, 0)
+    def scan(self):
+        found = {}; broken = 0
+        for name in os.listdir(self.path):
+            b = read(f'{self.path}/{name}'); k = self.HEAD.size
+            if len(b) >= k:
+                _, n, oldest, blob, plan, crc = self.HEAD.unpack_from(b)
+                if len(b) == k + blob + plan and zlib.crc32(b[k:]) == crc: found[n] = (oldest, b[k:k + blob], b[k + blob:]); continue
+            broken += 1
+        self.used = dict.fromkeys(found, (0, 0)); return found, broken
+
 class Side:
     def __init__(self, folder, variant):
-        self.root = folder.rstrip('/\\') + '/'; self.data = self.root + '.data/'; self.variant = variant
-        for d in ('packs', 'work', 'history'): os.makedirs(self.data + d, exist_ok=True)
+        self.root = folder.rstrip('/\\') + '/'; self.data = self.root + '.data/'; self.variant = variant; self.drops = 0
+        for d in ('work', 'history'): os.makedirs(self.data + d, exist_ok=True)
         self.db = sqlite3.connect(self.data + 'state.db', isolation_level=None)
         for q in ('pragma journal_mode=wal', 'pragma synchronous=normal', 'create table if not exists file(path text primary key, hash)',
                   'create table if not exists user(path text primary key, hash, size, mtime, version)',
-                  'create table if not exists batch(n integer primary key, flushed)'): self.db.execute(q)
-    def pack(self, n): return f'{self.data}packs/{n:06d}'
+                  'create table if not exists oldest(id integer primary key, n)'): self.db.execute(q)
+        self.ring = Files(self.data + 'packs', variant) if variant == 'newfile' else Ring(self.data + 'packs', variant)
+        self.fresh = {}; self.flushed = {}; self.released = []           # batches by what the last checkpoints did for them
     def work(self, n): return f'{self.data}work/{n}/'
     def live(self, p): return self.root + p
+    def held(self): return {**self.flushed, **self.fresh}
+    def drop(self, n, p):                                                # never delete and reuse a name: a scanner may still hold it
+        self.drops += 1; rename(self.live(p), f'{self.work(n)}drop{self.drops}')
 
-    def apply(self, n, ops, undo, void):
+    def apply(self, n, ops, undo, undone):
+        void = [v for v in undone if v in self.held()]
         blob = b''; plan = []
         for p, b in ops.items():
             plan.append((p, None if b is None else (len(blob), len(b)), digest(read(self.live(p))))); blob += b or b''
-        head = json.dumps({'ops': plan, 'void': void}).encode()
-        with open(self.pack(n), 'wb') as f:
-            f.write(blob + head + struct.pack('<QII', len(blob), len(head), zlib.crc32(blob + head)) + b'PLAN'); f.flush()
-            if self.variant != 'noflush': os.fsync(f.fileno())                             # the one flush
-        if self.variant != 'noflush': flush_dir(self.data + 'packs')
+        plan = json.dumps({'ops': plan, 'void': void}).encode()
+        while self.ring.room(len(blob) + len(plan) + 64) is None: self.checkpoint()
+        self.ring.add(n, min(self.held(), default=n), blob, plan); self.fresh[n] = ops
         prep = f'{self.data}work/{n}.prep/'; os.makedirs(prep)
         for i, (p, b) in enumerate(ops.items()):
             if b is not None: write(f'{prep}{i}', b)
@@ -115,7 +172,7 @@ class Side:
         self.db.execute('begin')
         for p, b in ops.items():
             if not (failed and p.startswith('g/')): self.row(p, b)
-        self.db.execute('insert or replace into batch values(?,0)', (n,)); self.db.execute('commit')
+        self.db.execute('commit')
         return failed
 
     def row(self, p, b):
@@ -130,38 +187,41 @@ class Side:
         if b is not None: rename(self.live(p), slot)
         if os.path.exists(slot + '.old'): rename(slot + '.old', self.live(p))
 
-    def checkpoint(self, batches):
-        """batches: {n: ops} still held by a pack"""
+    def checkpoint(self):
+        """Flushes the files of fresh packs, releases those of the checkpoint before, frees the space of those before that."""
         if self.variant != 'early':
-            for n, ops in batches.items():
+            for n, ops in self.fresh.items():
                 for i, p in enumerate(ops):
                     for f in (self.live(p), f'{self.work(n)}{i}.old'):
                         if os.path.exists(f):
                             with open(f, 'r+b') as h: flush_soft(h)
+        go = self.held() if self.variant == 'early' else self.flushed
+        oldest = min((n for n in self.held() if n not in go), default=max(self.held(), default=0) + 1)
         self.db.execute('pragma synchronous=full'); self.db.execute('begin')
-        for n in batches: self.db.execute('insert or replace into batch values(?,1)', (n,))
+        self.db.execute('insert or replace into oldest values(1, max(?, coalesce((select n from oldest), 0)))', (oldest,))
         self.db.execute('commit'); self.db.execute('pragma synchronous=normal')
-        for n, ops in batches.items(): self.release(n, ops)
+        for n in self.released:
+            self.ring.used.pop(n, None)
+            if self.variant == 'newfile' and os.path.exists(f'{self.ring.path}/{n}'): os.remove(f'{self.ring.path}/{n}')
+        for n, ops in go.items(): self.release(n, ops)
+        self.released = list(go); self.flushed = {} if self.variant == 'early' else self.fresh; self.fresh = {}
+    def settle(self):
+        for _ in range(3): self.checkpoint()
     def release(self, n, ops):
         for i, p in enumerate(ops):
             old, h = f'{self.work(n)}{i}.old', f'{self.data}history/{n}/{p}'
             if os.path.exists(old) and not os.path.exists(h): os.makedirs(os.path.dirname(h), exist_ok=True); rename(old, h)
-        if os.path.exists(self.pack(n)): os.remove(self.pack(n))
         shutil.rmtree(self.work(n)[:-1], ignore_errors=True)
 
     def recover(self):
         packs = {}; note = {'packs': 0, 'invalid': 0, 'released': 0, 'repaired': 0, 'undone': 0}
-        for name in sorted(os.listdir(self.data + 'packs')):
-            b = read(self.data + 'packs/' + name); n = int(name)
-            ok = len(b) >= 20 and b[-4:] == b'PLAN'
-            if ok:
-                blob, head, crc = struct.unpack('<QII', b[-20:-4])
-                ok = len(b) == blob + head + 20 and zlib.crc32(b[:blob + head]) == crc
-            if not ok: note['invalid'] += 1; os.remove(self.data + 'packs/' + name); continue
-            plan = json.loads(b[blob:blob + head]); ops = {p: None if at is None else b[at[0]:at[0] + at[1]] for p, at, _ in plan['ops']}
-            if self.db.execute('select flushed from batch where n=? and flushed=1', (n,)).fetchone():
-                note['released'] += 1; self.release(n, ops); continue
-            packs[n] = (ops, plan)
+        found, note['invalid'] = self.ring.scan(); row = self.db.execute('select n from oldest').fetchone()
+        oldest = max([row[0] if row else 0] + [found[max(found)][0]] if found else [0])
+        for n in sorted(found):
+            _, b, plan = found[n]; plan = json.loads(plan); ops = {p: None if at is None else b[at[0]:at[0] + at[1]] for p, at, _ in plan['ops']}
+            if n >= oldest: packs[n] = (ops, plan)
+            elif os.path.exists(self.work(n)): note['released'] += 1; self.release(n, ops)
+        self.released = [n for n in found if n < oldest]
         for d in os.listdir(self.data + 'work'):
             if not d.isdigit() or int(d) not in packs: shutil.rmtree(self.data + 'work/' + d)
         void = {v for _, plan in packs.values() for v in plan['void']}
@@ -178,9 +238,9 @@ class Side:
                 i = list(packs[n][0]).index(p); old = f'{self.work(n)}{i}.old'; was = packs[n][1]['ops'][i][2]; now = read(self.live(p))
                 if now is not None and any(packs[m][0][p] == now for m in real if m > n): continue
                 if os.path.exists(old):
-                    if now is not None: os.remove(self.live(p))
+                    if now is not None: self.drop(n, p)
                     rename(old, self.live(p))
-                elif was is None and now is not None: os.remove(self.live(p))
+                elif was is None and now is not None: self.drop(n, p)
             for a, b in zip(real, real[1:]):                            # a version only an earlier pack still holds
                 v = packs[a][0][p]; old = f'{self.work(b)}{list(packs[b][0]).index(p)}.old'
                 if v is not None and read(old) != v and read(self.live(p)) != v: write(old, v)
@@ -188,7 +248,7 @@ class Side:
             n = real[-1]; ops = packs[n][0]; i = list(ops).index(p); want = ops[p]; now = read(self.live(p)); rows[p] = want
             if now == want: continue
             note['repaired'] += 1; old = f'{self.work(n)}{i}.old'
-            if now is not None: os.remove(self.live(p)) if os.path.exists(old) else rename(self.live(p), old)
+            if now is not None: self.drop(n, p) if os.path.exists(old) else rename(self.live(p), old)
             if want is not None: write(f'{self.work(n)}{i}.new', want); os.makedirs(os.path.dirname(self.live(p)), exist_ok=True); rename(f'{self.work(n)}{i}.new', self.live(p))
         self.db.execute('begin')
         for p, b in rows.items(): self.row(p, b)
@@ -197,7 +257,7 @@ class Side:
             if n in void:
                 for i, p in enumerate(packs[n][0]):
                     if p.startswith('g/') and os.path.exists(f'{self.work(n)}{i}.old'): os.remove(f'{self.work(n)}{i}.old')
-        self.checkpoint({n: ops for n, (ops, _) in packs.items()})
+        self.fresh = {n: ops for n, (ops, _) in packs.items()}; self.checkpoint()
         return note
 
 def user_body(seed, p, v):
@@ -214,13 +274,12 @@ def run(folder, seed, batches, address, variant):
     host, port = address.rsplit(':', 1); line = socket.create_connection((host, int(port))).makefile('rw')
     def say(what):                                                      # the host notes the position in the write log
         line.write(what + '\n'); line.flush(); line.readline()
-    side = Side(folder, variant); script = Script(seed, batches); rng = random.Random(seed + 1); held = {}; undone = []; version = dict.fromkeys(USER, 0)
+    side = Side(folder, variant); script = Script(seed, batches); rng = random.Random(seed + 1); undone = []; version = dict.fromkeys(USER, 0)
     for p in USER + FILES + GROUP: os.makedirs(os.path.dirname(side.live(p)), exist_ok=True)
-    side.checkpoint({}); say('ready')
+    side.checkpoint(); say('ready')
     for n in range(1, batches + 1):
         ops, undo = script.batches[n]
-        if side.apply(n, ops, undo, [v for v in undone if v in held]): undone.append(n)
-        held[n] = ops
+        if side.apply(n, ops, undo, undone): undone.append(n)
         say(f'applied {n}')
         for p in rng.sample(USER, 3):                                   # somebody else's program: no flush, ever
             version[p] += 1; v = version[p]; f = side.live(p)
@@ -231,7 +290,7 @@ def run(folder, seed, batches, address, variant):
             if rng.random() < .7:
                 s = os.stat(f); side.db.execute('insert or replace into user values(?,?,?,?,?)', (p, digest(read(f)), s.st_size, s.st_mtime_ns, v))
         if rng.random() < .12:
-            side.checkpoint(held); held = {}; say('checkpoint')
+            side.checkpoint(); say('checkpoint')
         time.sleep(rng.choice([0, 0, .02, .1]))
     say('end')
 
@@ -248,7 +307,7 @@ def check(folder, seed, batches, acked, variant):
                 else 'part of a version' if any(x and x.startswith(b.rstrip(b'\0')) for x in versions) else 'mixed')
         caught = last - mtime < 600e9 if b is None else kind in ('empty', 'zeros') or os.stat(side.live(p)).st_mtime_ns <= mtime
         key = kind + (', found' if caught else ', NOT FOUND'); user[key] = user.get(key, 0) + 1
-    note = side.recover(); tree = {}
+    note = side.recover(); side.settle(); tree = {}
     for top in ('t', 'g'):
         for d, _, names in os.walk(side.root + top):
             for f in names: q = os.path.join(d, f); tree[os.path.relpath(q, side.root).replace(os.sep, '/')] = read(q)
