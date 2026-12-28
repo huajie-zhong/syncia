@@ -1,0 +1,9 @@
+# Power-cut test
+
+Checks that one flush per batch is enough on Windows' file system, before Syncia is built on it.
+
+- `crash.py` writes batches as the design describes, and checks a disk after a cut.
+- `cut.py` rebuilds the disk as it was at a random moment, from QEMU's record of every write.
+- `vm.py` installs and drives the Windows VM. `disks.ps1`, `setup.ps1` and `autounattend.xml` run inside it.
+
+Run `vm.py` without arguments for its commands. Three planted bugs (`noflush`, `early`, `novoid`) must be found, or a clean result means nothing.
