@@ -2,6 +2,7 @@
 
   crash.py run   <folder> <seed> <batches> <host:port> [variant]   write batches, report each finished one
   crash.py check <folder> <seed> <batches> <acked> [variant]       recover after a cut and compare
+  crash.py recover <folder> <seed> <batches> <host:port> [variant] only recover, reporting when; for a second cut
 
 Follows design/spec/safety.md: content and plan of a batch go into one pack, which is
 flushed once. Then files are swapped in by rename, unflushed, and the batch counts as
@@ -149,7 +150,9 @@ class Side:
     def live(self, p): return self.root + p
     def held(self): return {**self.flushed, **self.fresh}
     def aside(self, n, f):                                               # never delete and reuse a name: a scanner may still hold it
-        self.drops += 1; rename(f, f'{self.work(n)}drop{self.drops}')
+        self.drops += 1
+        while os.path.lexists(f'{self.work(n)}drop{self.drops}'): self.drops += 1          # left by a recovery that was cut itself
+        rename(f, f'{self.work(n)}drop{self.drops}')
     def sound(self, folder, names):
         """NTFS can come back with a damaged folder: it looks empty and takes no new file. Starts a new one and saves what can be reached."""
         os.makedirs(folder, exist_ok=True)
@@ -321,6 +324,11 @@ def run(folder, seed, batches, address, variant):
         time.sleep(rng.choice([0, 0, .02, .1]))
     say('end')
 
+def recover(folder, seed, batches, address, variant):
+    host, port = address.rsplit(':', 1); line = socket.create_connection((host, int(port))).makefile('rw')
+    def say(what): line.write(what + '\n'); line.flush(); line.readline()
+    say('ready'); side = Side(folder, variant); note = side.recover(); say('recovered'); side.settle(); side.db.close(); say('end'); print(json.dumps(note))
+
 def check(folder, seed, batches, acked, variant):
     script = Script(seed, batches); side = Side(folder, variant); bad = []
     if side.db.execute('pragma integrity_check').fetchone()[0] != 'ok': bad.append('database damaged')
@@ -368,4 +376,5 @@ def check(folder, seed, batches, acked, variant):
 if __name__ == '__main__':
     kind, folder, seed, batches, arg = sys.argv[1:6]; variant = sys.argv[6] if len(sys.argv) > 6 else ''
     if kind == 'run': run(folder, int(seed), int(batches), arg, variant)
+    elif kind == 'recover': recover(folder, int(seed), int(batches), arg, variant)
     else: sys.exit(check(folder, int(seed), int(batches), int(arg), variant))

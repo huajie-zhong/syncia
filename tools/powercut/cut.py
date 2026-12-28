@@ -7,7 +7,7 @@ images  replays the log up to random moments. A real disk may lose or reorder wh
         flush is left out.
 
   cut.py listen <port> <log> <acks.json>
-  cut.py images <log> <acks.json> <size MB> <folder> <count> <seed>
+  cut.py images <log> <acks.json> <size MB> <folder> <count> <seed> [<first image> <acked>]    the log starts from that image
   cut.py pieces <log> <acks.json> <size MB> <folder> <count> <seed> <image>
 
 pieces  takes one of those cuts and loses each write since the last flush on its own,
@@ -93,13 +93,15 @@ def pieces(log, acks, size, folder, count, seed, k):
         plan.append({'image': name, 'acked': int(done[-1].split()[1]) if done else 0, 'loose': len(loose), 'partial': what})
     os.remove(base); json.dump(plan, open(folder + '/plan.json', 'w'), indent=0)
 
-def images(log, acks, size, folder, count, seed):
+def images(log, acks, size, folder, count, seed, first=None, acked=0):
     rng = random.Random(seed); acks = json.load(open(acks)); es = list(entries(log))
-    start = next(a for what, a in acks if what == 'ready'); stop = acks[-1][1]
+    start = 0 if first else next(a for what, a in acks if what == 'ready'); stop = acks[-1][1]      # with a first image: also while the system mounts it
     inside = [i for i, e in enumerate(es) if start < e[0] <= stop]
     cuts = sorted(rng.sample(inside, min(count, len(inside))))
     os.makedirs(folder, exist_ok=True); base = folder + '/base'; todo = []; plan = []
-    with open(base, 'wb') as b: b.truncate(size << 20)
+    if first: shutil.copy(first, base)
+    else:
+        with open(base, 'wb') as b: b.truncate(size << 20)
     src = open(log, 'rb'); disk = open(base, 'r+b', buffering=0); at = 0
     def put(d, e, part=None):
         if e[3] & FLUSH: return
@@ -117,7 +119,7 @@ def images(log, acks, size, folder, count, seed):
             d.seek(510)
             if d.read(2) == b'\x55\xaa': d.seek(440); d.write(struct.pack('<I', 0x53590000 + k))   # own signature, or Windows keeps equal disks offline
         done = [what for what, a in acks if a <= es[c][0] and what.startswith('applied')]
-        plan.append({'image': name, 'acked': int(done[-1].split()[1]) if done else 0, 'loose': c + 1 - at, 'partial': bool(k % 2)})
+        plan.append({'image': name, 'acked': int(done[-1].split()[1]) if done else acked, 'loose': c + 1 - at, 'partial': bool(k % 2)})
     os.remove(base); json.dump(plan, open(folder + '/plan.json', 'w'), indent=0)
     print(f'{len(es)} log entries, {sum(e[3] & FLUSH for e in es)} flushes, {len(plan)} images')
 
@@ -125,4 +127,4 @@ if __name__ == '__main__':
     a = sys.argv
     if a[1] == 'listen': listen(int(a[2]), a[3], a[4])
     elif a[1] == 'pieces': pieces(a[2], a[3], int(a[4]), a[5], int(a[6]), int(a[7]), int(a[8]))
-    else: images(a[2], a[3], int(a[4]), a[5], int(a[6]), int(a[7]))
+    else: images(a[2], a[3], int(a[4]), a[5], int(a[6]), int(a[7]), *([a[8], int(a[9])] if len(a) > 8 else []))

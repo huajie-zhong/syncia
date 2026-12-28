@@ -1,7 +1,8 @@
 # Runs in the test VM.   disks.ps1 new                       format the recorded disk as T:
 #                        disks.ps1 check <seed> <batches> [variant]   let NTFS repair each cut disk, then check it
+#                        disks.ps1 recover <seed> <batches> <host:port> [variant]   only recover one disk, for a second cut
 #                        disks.ps1 look  ...                       the same for one disk, with look.py
-param([string]$Kind, [int]$Seed, [int]$Batches, [string]$Variant = '')
+param([string]$Kind, [int]$Seed, [int]$Batches, [string]$Variant = '', [string]$More = '')
 $ErrorActionPreference = 'Stop'
 if ($Kind -eq 'new') {
     $d = Get-Disk | Where-Object { $_.Size -lt 1GB }
@@ -20,7 +21,7 @@ $jobs = foreach ($d in Get-Disk | Where-Object { $_.Size -lt 1GB }) {
     $p = Get-Partition -DiskNumber $d.Number | Select-Object -First 1
     $p | Add-PartitionAccessPath -AccessPath $path
     $o = "C:\cut\$k.txt"
-    $a = @(if ($Kind -eq 'look') { 'C:\syncia\look.py' } else { 'C:\syncia\crash.py', 'check' }) + @($path, $Seed, $Batches, $plan[$k].acked) + @($Variant | Where-Object { $_ })
+    $a = @(if ($Kind -eq 'look') { 'C:\syncia\look.py' } elseif ($Kind -eq 'recover') { 'C:\syncia\crash.py', 'recover' } else { 'C:\syncia\crash.py', 'check' }) + @($path, $Seed, $Batches) + @(if ($Kind -eq 'recover') { $Variant, $More } else { $plan[$k].acked, $Variant }) | Where-Object { "$_" }
     @{ K = $k; Out = $o; P = Start-Process C:\syncia\python\python.exe -ArgumentList $a -RedirectStandardOutput $o -RedirectStandardError "$o.err" -PassThru -WindowStyle Hidden }
 }
 foreach ($j in $jobs) {

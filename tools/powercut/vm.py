@@ -4,6 +4,7 @@
   vm.py install <windows.iso> <python-embed.zip>   unattended install, about 20 minutes
   vm.py run <name> <seed> <batches> [variant]      write batches while every disk write is recorded
   vm.py cuts <name> <count>                        build disks as they were at random cuts, let Windows recover them
+  vm.py again <name> <count> <first images> [variant]  recover some of those disks, cut the power again meanwhile, then check
   vm.py look <name> <count> <image>                show what recovery found on one of those disks
   vm.py pieces <name> <count> <image>              lose each unflushed write of that cut on its own
 
@@ -97,10 +98,27 @@ def look(name, count, k):
         print(ssh(f"powershell -NoProfile -File C:\\syncia\\disks.ps1 look {r['seed']} {r['batches']} {r['variant']}"))
     finally: q.kill(); q.wait()
 
-def cuts(name, count, each=12, only=None):
+def again(name, count, first, variant=None):
+    d = f'{VM}/{name}'; r = json.load(open(d + '/run.json')); variant = r['variant'] if variant is None else variant; sums = collections.Counter(); shutil.rmtree(d + '/one', ignore_errors=True)
+    sh(sys.executable, HERE + '/cut.py', 'images', d + '/log', d + '/acks.json', str(SIZE), d + '/one', str(first), str(r['seed'] + 5000)); plan = json.load(open(d + '/one/plan.json'))
+    for k, x in enumerate(plan):
+        e = f'{VM}/{name}-again'; shutil.rmtree(e, ignore_errors=True); os.makedirs(e); shutil.copy(x['image'], e + '/data'); open(e + '/log', 'wb').close()
+        q = start(overlay(), '-blockdev', f'driver=file,filename={e}/data,node-name=d,discard=unmap', '-blockdev', f'driver=file,filename={e}/log,node-name=l',
+                  '-blockdev', 'driver=blklogwrites,file=d,log=l,node-name=w,discard=unmap', *DISKS[os.environ.get('DISK', 'sata')])
+        try:
+            wait_ssh(q, 10); copy(HERE + '/crash.py', HERE + '/disks.ps1', d + '/one/plan.json')
+            l = subprocess.Popen([sys.executable, HERE + '/cut.py', 'listen', '7100', e + '/log', e + '/acks.json']); time.sleep(1)
+            out = ssh(f"powershell -NoProfile -File C:\\syncia\\disks.ps1 recover {r['seed']} {r['batches']} 10.0.2.2:7100 {variant}")
+            try: l.wait(20)
+            except subprocess.TimeoutExpired: l.kill(); l.wait(); print(f'first image {k} did not finish recovery: {out[-600:]}'); continue
+        finally: q.kill(); q.wait()
+        print(f"first image {k}, acked {x['acked']}:", out.strip()[-200:]); json.dump({**r, 'variant': variant}, open(e + '/run.json', 'w'))
+        sums += cuts(f'{name}-again', count, first=(x['image'], x['acked'])); print('so far', dict(sums), flush=True); os.remove(x['image'])
+
+def cuts(name, count, each=12, only=None, first=None):
     d = f'{VM}/{name}'; r = json.load(open(d + '/run.json')); total = collections.Counter(); user = collections.Counter(); bad = []
     shutil.rmtree(d + '/img', ignore_errors=True)
-    sh(sys.executable, HERE + '/cut.py', 'images' if only is None else 'pieces', d + '/log', d + '/acks.json', str(SIZE), d + '/img', str(count), str(r['seed']), *([] if only is None else [str(only)])); plan = json.load(open(d + '/img/plan.json'))
+    sh(sys.executable, HERE + '/cut.py', 'images' if only is None else 'pieces', d + '/log', d + '/acks.json', str(SIZE), d + '/img', str(count), str(r['seed']), *([] if only is None else [str(only)]), *(map(str, first) if first else [])); plan = json.load(open(d + '/img/plan.json'))
     for at in range(0, len(plan), each):
         part = plan[at:at + each]; disks = []
         for i, x in enumerate(part): disks += ['-drive', f"if=none,id=c{i},file={x['image']},format=raw,cache=none", '-device', f'nvme,drive=c{i},serial=cut{at + i}']
@@ -124,12 +142,14 @@ def cuts(name, count, each=12, only=None):
         for x in part: os.remove(x['image'])
     print('variant', r['variant'] or 'correct', dict(total)); print('files of other programs that came back wrong:', dict(user))
     for b in bad[:8]: print('  BAD', b)
+    return total
 
 if __name__ == '__main__':
     kind, *a = sys.argv[1:]
     if kind == 'install': install(*a)
     elif kind == 'run': run(a[0], int(a[1]), int(a[2]), *a[3:])
     elif kind == 'cuts': cuts(a[0], int(a[1]))
+    elif kind == 'again': again(a[0], int(a[1]), int(a[2]), *a[3:])
     elif kind == 'look': look(a[0], int(a[1]), int(a[2]))
     elif kind == 'pieces': cuts(a[0], int(a[1]), only=int(a[2]))
     else: sys.exit(__doc__)
