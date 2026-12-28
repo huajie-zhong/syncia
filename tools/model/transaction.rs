@@ -24,7 +24,7 @@ enum Pc { Boot, Fix(u8), FixRow, FixFlush, Idle, Pack, Flush, Prep, Out(u8), In(
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 struct W {
     dur: Vars, pend: Vec<(Kind, Vec<(u8, u8)>)>, packs: [Pack; P], used: u8, pc: Pc, cur: u8, refuse: [bool; 2],
-    rhold: [u8; 2], ask: [bool; 2], lost: [bool; 2], sent: [u8; 2],                                       // R: their held version; a file that came back older than R's own records
+    rhold: [u8; 2], ask: [bool; 2], lost: [bool; 2], sent: [u8; 2], acked: [u8; 2],                                       // R: their held version; a file that came back older than R's own records
     s: [u8; 2], sa: [u8; 2], soff: [u8; 2], shold: [bool; 2],              // S: files, agreed, offered since; S never loses power
     push: Option<[Item; 2]>, ans: Option<([Ans; 2], [u8; 2])>, wait: bool, // S to R
     up: Option<(u8, u8, u8)>, upans: Option<(u8, u8, bool)>, upwait: bool, first: bool, // R to S: one file; whether S sent push before upans
@@ -128,6 +128,8 @@ fn next(w: &W, b: Bug) -> Vec<(String, Result<W, String>)> {
     let mut out: Vec<(String, Result<W, String>)> = vec![]; let v = w.view(); let mut work = false;
     if let Some(r) = step(w, b) { work = true; out.push((format!("R {:?}", w.pc), r)) }
     let idle = w.pc == Pc::Idle;
+    // S was told "done": from then on R has that version or something made from it, or says that it must ask
+    if idle { for i in 0..2 { if !w.from(i, w.acked[i], v[L + i]) && !w.ask[i] && w.rhold[i] == 0 { return vec![("idle".into(), Err(format!("confirmed content {} of file {i} rolled back to {} without a word", w.acked[i], v[L + i])))] } } }
     // S offers everything it changed
     let mine = [0, 1].map(|i| w.s[i] != w.sa[i] && !w.shold[i]);
     if !w.wait && (mine[0] || mine[1]) {
@@ -152,7 +154,7 @@ fn next(w: &W, b: Bug) -> Vec<(String, Result<W, String>)> {
         if pack.it[0].on || pack.it[1].on { n.packs[w.used as usize] = pack; n.cur = w.used; n.used += 1; n.refuse = [false; 2]; n.pc = Pc::Pack; } else { n.flush(|x| x.0 == Kind::Db); n.ans = Some((a, it.map(|x| x.c))) }
         out.push(("R judges".into(), err.map_or(Ok(n), Err))) } }
     if let (Some((a, c)), None) = (w.ans, w.up) { let mut n = w.clone(); n.ans = None; n.wait = false; work = true; let mut err = None;
-        for i in 0..2 { match a[i] { Ans::Yes => if w.soff[i] & bit(c[i]) != 0 { n.sa[i] = c[i]; n.soff[i] = 0 } Ans::Held => { if n.shold[i] { continue } let h = v[L + i]; if n.from(i, h, n.s[i]) || h == 0 { n.shold[i] = true } else if let Err(e) = n.hold(i, h, false) { err = Some(e) } } Ans::No => {} } }
+        for i in 0..2 { match a[i] { Ans::Yes => if w.soff[i] & bit(c[i]) != 0 { n.acked[i] = c[i]; n.sa[i] = c[i]; n.soff[i] = 0 } Ans::Held => { if n.shold[i] { continue } let h = v[L + i]; if n.from(i, h, n.s[i]) || h == 0 { n.shold[i] = true } else if let Err(e) = n.hold(i, h, false) { err = Some(e) } } Ans::No => {} } }
         out.push(("S gets answer".into(), err.map_or(Ok(n), Err))) }
     // R offers its own edits
     if idle && !w.upwait && w.ask == [false; 2] { for i in 0..2 { let (live, ag) = (v[L + i], v[A + i]);
@@ -187,7 +189,7 @@ fn next(w: &W, b: Bug) -> Vec<(String, Result<W, String>)> {
 
 fn run(name: &str, b: Bug, left: [u8; 4], cap: usize) {
     let mut dur = [0; VARS]; for i in 0..2 { dur[L + i] = 1; dur[A + i] = 1 }
-    let w = W { dur, pend: vec![], packs: Default::default(), used: 0, pc: Pc::Idle, cur: 0, refuse: [false; 2], rhold: [0; 2], ask: [false; 2], lost: [false; 2], sent: [0; 2], s: [1; 2], sa: [1; 2], soff: [0; 2], shold: [false; 2], push: None, ans: None, wait: false, up: None, upans: None, upwait: false, first: false, parent: [[0; 8]; 2], left };
+    let w = W { dur, pend: vec![], packs: Default::default(), used: 0, pc: Pc::Idle, cur: 0, refuse: [false; 2], rhold: [0; 2], ask: [false; 2], lost: [false; 2], sent: [0; 2], acked: [1; 2], s: [1; 2], sa: [1; 2], soff: [0; 2], shold: [false; 2], push: None, ans: None, wait: false, up: None, upans: None, upwait: false, first: false, parent: [[0; 8]; 2], left };
     let h = |w: &W| { let mut a = DefaultHasher::new(); w.hash(&mut a); a.finish() };
     let mut seen = HashSet::new(); let mut trail: Vec<(u32, String)> = vec![(0, "start".into())]; seen.insert(h(&w)); let mut q = std::collections::VecDeque::from([(w, 0u32)]); let keep = std::env::args().any(|x| x == "v");
     while let Some((w, at)) = q.pop_front() {

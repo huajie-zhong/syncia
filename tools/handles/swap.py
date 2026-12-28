@@ -40,7 +40,7 @@ def swap(folder, edit):
             os.replace(live + '~', live)
         else:
             f = shared(live, True); f.write(b'E' * 64); f.close()
-            if edit == 'restore': os.utime(live, ns=(was.mtime, was.mtime))
+            if edit == 'restore': old = was.mtime - (11644473600 * 10**9 if WINDOWS else 0); os.utime(live, ns=(old, old))
     if not edit.endswith('late'): save()
     os.rename(live, slot); os.rename(new, live)
     now = sig(slot); f = alone(slot); free = f is not None; same = None
