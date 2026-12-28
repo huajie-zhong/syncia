@@ -4,6 +4,7 @@
   vm.py install <windows.iso> <python-embed.zip>   unattended install, about 20 minutes
   vm.py run <name> <seed> <batches> [variant]      write batches while every disk write is recorded
   vm.py cuts <name> <count>                        build disks as they were at random cuts, let Windows recover them
+  vm.py look <name> <count> <image>                show what recovery found on one of those disks
 
 Everything stays in /vm. The VM listens only on this machine.
 """
@@ -82,6 +83,16 @@ def run(name, seed, batches, variant=''):
     finally: q.kill(); q.wait()
     json.dump({'seed': seed, 'batches': batches, 'variant': variant}, open(d + '/run.json', 'w'))
 
+def look(name, count, k):
+    d = f'{VM}/{name}'; r = json.load(open(d + '/run.json')); shutil.rmtree(d + '/img', ignore_errors=True)
+    sh(sys.executable, HERE + '/cut.py', 'images', d + '/log', d + '/acks.json', str(SIZE), d + '/img', str(count), str(r['seed']))
+    x = json.load(open(d + '/img/plan.json'))[k]; print(x); shutil.copy(x['image'], d + f'/look{k}.img')
+    q = start(overlay(), '-drive', f"if=none,id=c,file={x['image']},format=raw,cache=none", '-device', 'nvme,drive=c,serial=look')
+    try:
+        wait_ssh(q, 10); copy(HERE + '/crash.py', HERE + '/look.py', HERE + '/disks.ps1', d + '/img/plan.json')
+        print(ssh(f"powershell -NoProfile -File C:\\syncia\\disks.ps1 look {r['seed']} {r['batches']} {r['variant']}"))
+    finally: q.kill(); q.wait()
+
 def cuts(name, count, each=12):
     d = f'{VM}/{name}'; r = json.load(open(d + '/run.json')); total = collections.Counter(); user = collections.Counter(); bad = []
     shutil.rmtree(d + '/img', ignore_errors=True)
@@ -114,4 +125,5 @@ if __name__ == '__main__':
     if kind == 'install': install(*a)
     elif kind == 'run': run(a[0], int(a[1]), int(a[2]), *a[3:])
     elif kind == 'cuts': cuts(a[0], int(a[1]))
+    elif kind == 'look': look(a[0], int(a[1]), int(a[2]))
     else: sys.exit(__doc__)
