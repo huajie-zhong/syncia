@@ -254,32 +254,17 @@ class Side:
         note['packs'] = len(packs); note['undone'] = len(void & set(packs)); rows = {}
         note['folders'] = sum(self.sound(self.work(n), (f'{i}{x}' for i in range(len(packs[n][0])) for x in ('', '.old'))) for n in packs)
         paths = {p for ops, _ in packs.values() for p in ops}
+        stuck = {}
         for p in sorted(paths):
-            chain = [n for n in sorted(packs) if p in packs[n][0]]
-            real = [n for n in chain if not (n in void and p.startswith('g/'))]
-            def keep_first():                                           # a file as it was before all these packs goes to the first one's slot
-                if not real: return
-                i = list(packs[real[0]][0]).index(p); slot = f'{self.work(real[0])}{i}.old'; was = packs[real[0]][1]['ops'][i][2]
-                if was is not None and digest(read(slot)) != was and digest(read(self.live(p))) == was: self.fill(real[0], slot, source=self.live(p))
-            keep_first()
-            for n in reversed(chain):   # finish undoing landings that were given up,
-                if n in real: continue                                  # also below later batches: their history needs the old version
-                i = list(packs[n][0]).index(p); old = f'{self.work(n)}{i}.old'; was = packs[n][1]['ops'][i][2]; now = read(self.live(p))
-                if now is not None and any(packs[m][0][p] == now for m in real if m > n): continue
-                if os.path.exists(old):
-                    if now is not None: self.drop(n, p)
-                    rename(old, self.live(p))
-                elif was is None and now is not None: self.drop(n, p)
-            keep_first()
-            for a, b in zip(real, real[1:]):                            # a version only an earlier pack still holds
-                v = packs[a][0][p]; old = f'{self.work(b)}{list(packs[b][0]).index(p)}.old'
-                if v is not None and read(old) != v: self.fill(b, old, v)
-            if not real: continue
-            n = real[-1]; ops = packs[n][0]; i = list(ops).index(p); want = ops[p]; now = read(self.live(p)); rows[p] = want
-            if now == want: continue
-            note['repaired'] += 1; old = f'{self.work(n)}{i}.old'
-            if now is not None: self.drop(n, p) if os.path.exists(old) else rename(self.live(p), old)
-            if want is not None: write(f'{self.work(n)}{i}.new', want); os.makedirs(os.path.dirname(self.live(p)), exist_ok=True); rename(f'{self.work(n)}{i}.new', self.live(p))
+            try: self.mend(p, packs, void, rows, note)
+            except OSError as e:                                        # NTFS damaged this entry: name it, go on with the others
+                if not WINDOWS or e.winerror not in (2, 3, 1392): raise
+                stuck[p] = e.winerror; rows.pop(p, None)
+        note['stuck'] = sorted(stuck)
+        if stuck:                                                       # the folder stops until the disk was checked; every pack is kept, so this can run again
+            self.db.execute('begin')
+            for p, b in rows.items(): self.row(p, b)
+            self.db.execute('commit'); return note
         self.db.execute('begin')
         for p, b in rows.items(): self.row(p, b)
         self.db.execute('commit')
@@ -289,6 +274,34 @@ class Side:
                     if p.startswith('g/') and os.path.exists(f'{self.work(n)}{i}.old'): os.remove(f'{self.work(n)}{i}.old')
         self.fresh = {n: ops for n, (ops, _) in packs.items()}; self.checkpoint()
         return note
+
+    def mend(self, p, packs, void, rows, note):
+        """Brings one path to its newest batch, and its older versions into their slots."""
+        chain = [n for n in sorted(packs) if p in packs[n][0]]
+        real = [n for n in chain if not (n in void and p.startswith('g/'))]
+        def keep_first():                                           # a file as it was before all these packs goes to the first one's slot
+            if not real: return
+            i = list(packs[real[0]][0]).index(p); slot = f'{self.work(real[0])}{i}.old'; was = packs[real[0]][1]['ops'][i][2]
+            if was is not None and digest(read(slot)) != was and digest(read(self.live(p))) == was: self.fill(real[0], slot, source=self.live(p))
+        keep_first()
+        for n in reversed(chain):   # finish undoing landings that were given up,
+            if n in real: continue                                  # also below later batches: their history needs the old version
+            i = list(packs[n][0]).index(p); old = f'{self.work(n)}{i}.old'; was = packs[n][1]['ops'][i][2]; now = read(self.live(p))
+            if now is not None and any(packs[m][0][p] == now for m in real if m > n): continue
+            if os.path.exists(old):
+                if now is not None: self.drop(n, p)
+                rename(old, self.live(p))
+            elif was is None and now is not None: self.drop(n, p)
+        keep_first()
+        for a, b in zip(real, real[1:]):                            # a version only an earlier pack still holds
+            v = packs[a][0][p]; old = f'{self.work(b)}{list(packs[b][0]).index(p)}.old'
+            if v is not None and read(old) != v: self.fill(b, old, v)
+        if not real: return
+        n = real[-1]; ops = packs[n][0]; i = list(ops).index(p); want = ops[p]; now = read(self.live(p)); rows[p] = want
+        if now == want: return
+        note['repaired'] += 1; old = f'{self.work(n)}{i}.old'
+        if now is not None: self.drop(n, p) if os.path.exists(old) else rename(self.live(p), old)
+        if want is not None: write(f'{self.work(n)}{i}.new', want); os.makedirs(os.path.dirname(self.live(p)), exist_ok=True); rename(f'{self.work(n)}{i}.new', self.live(p))
 
 def user_body(seed, p, v):
     rng = random.Random(f'{seed}{p}{v}')
@@ -327,7 +340,9 @@ def run(folder, seed, batches, address, variant):
 def recover(folder, seed, batches, address, variant):
     host, port = address.rsplit(':', 1); line = socket.create_connection((host, int(port))).makefile('rw')
     def say(what): line.write(what + '\n'); line.flush(); line.readline()
-    say('ready'); side = Side(folder, variant); note = side.recover(); say('recovered'); side.settle(); side.db.close(); say('end'); print(json.dumps(note))
+    say('ready'); side = Side(folder, variant); note = side.recover(); say('recovered')
+    if not note['stuck']: side.settle()
+    side.db.close(); say('end'); print(json.dumps(note))
 
 def check(folder, seed, batches, acked, variant):
     script = Script(seed, batches); side = Side(folder, variant); bad = []
@@ -342,7 +357,10 @@ def check(folder, seed, batches, acked, variant):
                 else 'part of a version' if any(x and x.startswith(b.rstrip(b'\0')) for x in versions) else 'mixed')
         caught = last - mtime < 600e9 if b is None else kind in ('empty', 'zeros', 'unreadable') or os.stat(side.live(p)).st_mtime_ns <= mtime
         key = kind + (', found' if caught else ', NOT FOUND'); user[key] = user.get(key, 0) + 1
-    note = side.recover(); side.settle(); tree = {}
+    note = side.recover()
+    if note['stuck']:                                                   # allowed only if the disk really is damaged; after  chkdsk /f  the same check must pass
+        side.db.close(); print(json.dumps({'ok': True, 'acked': acked, 'stopped': 1, 'user': user, **note, 'bad': []})); return False
+    side.settle(); tree = {}
     for top in ('t', 'g'):
         for d, _, names in os.walk(side.root + top):
             for f in names: q = os.path.join(d, f); tree[os.path.relpath(q, side.root).replace(os.sep, '/')] = read(q)
