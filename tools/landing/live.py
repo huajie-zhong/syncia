@@ -1,6 +1,8 @@
 """Can a checkout be replaced in a repo that is in use?  Runs on Windows and Linux, needs git and Python 3.12.
 
-  live.py [seconds per size] [blind]    default 60; blind skips the second look under the locks: a planted bug that must be found
+  live.py [seconds per size] [planted bug]      default 60
+      blind    no second look under the locks
+      nowait   lets go of the index without waiting for git processes that may have read the old one
 
 Makes its own repo in a temporary folder and deletes it afterwards. No other repo, no git
 setting and no network is touched. While "landings" (design/spec/safety.md, 12-14) replace
@@ -9,7 +11,11 @@ setting and no network is touched. While "landings" (design/spec/safety.md, 12-1
   poller   runs git status without pause, as an editor does
   reader   holds files open for a moment without allowing their replacement, as a scanner may
 
-Checked: no commit and no saved edit is lost, git fsck is clean, the files equal git's
+`git commit` reads the index before it locks it. If a landing falls in between, git writes its
+old copy back, and the next commit undoes the landing. So the index lock is kept until every
+git process that was running when the index was replaced has ended.
+
+Checked: no commit and no saved edit is lost, no commit undoes a landing, git fsck is clean, the files equal git's
 records, and git need not read landed files again. Measured: how long git's locks are held
 and how often the other programs or the landing were refused.
 """
@@ -21,7 +27,7 @@ ENV = {**{k: v for k, v in os.environ.items() if not k.startswith('GIT_')}, 'GIT
 FILES = [f'src/m{i % 40}/f{i}.txt' for i in range(1500)]
 AGENT = FILES[1300:]                                                    # the agent works here; landings touch everything, so they collide at times
 
-BLIND = sys.argv[2:] == ['blind']
+BUG = sys.argv[2] if len(sys.argv) > 2 else ''
 
 class Refused(Exception): pass                                           # rolled back, nothing changed
 
@@ -33,6 +39,37 @@ def read(p):
         except PermissionError: time.sleep(.005)
     raise PermissionError(p)
 
+if WINDOWS:
+    import ctypes, ctypes.wintypes as w
+    class Entry(ctypes.Structure):
+        _fields_ = [('size', w.DWORD), ('usage', w.DWORD), ('pid', w.DWORD), ('heap', ctypes.c_size_t), ('module', w.DWORD), ('threads', w.DWORD),
+                    ('parent', w.DWORD), ('priority', w.LONG), ('flags', w.DWORD), ('name', w.WCHAR * 260)]
+    k32 = ctypes.WinDLL('kernel32'); k32.CreateToolhelp32Snapshot.restype = w.HANDLE
+    for f in (k32.Process32FirstW, k32.Process32NextW): f.argtypes = [w.HANDLE, ctypes.POINTER(Entry)]
+    k32.CloseHandle.argtypes = [w.HANDLE]
+    def gits():
+        h = k32.CreateToolhelp32Snapshot(2, 0); e = Entry(); e.size = ctypes.sizeof(e); found = set(); more = k32.Process32FirstW(h, ctypes.byref(e))
+        while more:
+            if e.name.lower() in ('git.exe', 'git-remote-https.exe'): found.add(e.pid)
+            more = k32.Process32NextW(h, ctypes.byref(e))
+        k32.CloseHandle(h); return found
+else:
+    def gits():
+        found = set()
+        for d in os.listdir('/proc'):
+            try:
+                if d.isdigit() and open(f'/proc/{d}/comm').read() == 'git\n' and open(f'/proc/{d}/stat').read().rsplit(') ', 1)[1][0] != 'Z': found.add(int(d))
+            except OSError: pass
+        return found
+
+def outlast(pids, seconds):
+    """Waits until these processes have ended. False if some are still there."""
+    end = time.perf_counter() + seconds
+    while pids := pids & gits():
+        if time.perf_counter() > end: return False
+        time.sleep(.004)
+    return True
+
 class Repo:
     def __init__(self, root):
         self.root = root + '/'; self.dir = self.root + '.git/'
@@ -42,7 +79,7 @@ class Repo:
     def git(self, *a, check=True, stdin=None, **env):
         r = subprocess.run(['git', *a], cwd=self.root, env={**ENV, **env}, input=stdin, capture_output=True)
         if check and r.returncode: raise RuntimeError(f'git {a}: {r.stderr.decode()[-400:]}')
-        return r.stdout.decode().strip() if check else r
+        return r.stdout.decode().rstrip() if check else r
     def tip(self): return (read(self.dir + 'refs/heads/main') or b'').decode().strip()
 
 def entries(index):
@@ -88,6 +125,7 @@ def land(repo, base, commit, body, index, side, note):
         with open(f'{side}/{i}.new', 'wb') as f: f.write(b)
         s = os.stat(f'{side}/{i}.new'); fresh[p] = s
     names = ['index', 'HEAD', 'refs/heads/main']; held = []; done = []; end = [time.perf_counter() + 1]; start = None
+    if BUG != 'nowait': outlast(gits(), 1)                               # better start when no git is running
     try:
         for n in names:
             while True:
@@ -96,11 +134,11 @@ def land(repo, base, commit, body, index, side, note):
                     if time.perf_counter() > end[0]: raise Refused('git is busy')
                     time.sleep(.004)
             os.write(f, b'syncia\n'); os.close(f); held.append(n); start = start or time.perf_counter()
-        end[0] = time.perf_counter() + 1
-        if repo.tip() != base and not BLIND: raise Refused('new commit here')
+        if repo.tip() != base and BUG != 'blind': raise Refused('new commit here')
         now = entries(read(repo.dir + 'index'))
-        if {p: e[1:] for p, e in now.items()} != {p: e[1:] for p, e in known.items()} and not BLIND: raise Refused('staged here')
+        if {p: e[1:] for p, e in now.items()} != {p: e[1:] for p, e in known.items()} and BUG != 'blind': raise Refused('staged here')
         for i, p in enumerate(body):
+            end[0] = time.perf_counter() + 1
             patiently(os.rename, repo.root + p, f'{side}/{i}.old', end=end); done.append((i, p, False))
             if read(f'{side}/{i}.old') != before[p]: raise Refused('saved here just before')
             try: patiently(place, f'{side}/{i}.new', repo.root + p, end=end)
@@ -125,6 +163,8 @@ def land(repo, base, commit, body, index, side, note):
         except Refused:
             if moved: open(f'{side}/pointer', 'wb').write(base.encode() + b'\n'); patiently(os.replace, f'{side}/pointer', repo.dir + 'refs/heads/main', end=[time.perf_counter() + 30])
             raise
+        for n in ('refs/heads/main', 'HEAD'): patiently(os.remove, repo.dir + n + '.lock', end=[time.perf_counter() + 30]); held.remove(n)
+        if BUG != 'nowait': t = time.perf_counter(); note['git outlasted'] += outlast(gits(), 2); note['waited'].append((time.perf_counter() - t) * 1000)
     except Refused:
         for i, p, placed in reversed(done):
             late = [time.perf_counter() + 30]                            # undoing must succeed
@@ -137,18 +177,18 @@ def land(repo, base, commit, body, index, side, note):
         raise
     finally:
         for n in reversed(held): patiently(os.remove, repo.dir + n + '.lock', end=[time.perf_counter() + 30])
-        if start: note['locked'].append((time.perf_counter() - start) * 1000)
+        if start and len(done) == len(body): note['locked'].append((time.perf_counter() - start) * 1000)     # refused ones are short
 
 def session(folder, count, seconds):
     repo = Repo(f'{folder}/repo{count}'); rng = random.Random(count); stop = threading.Event(); commits = []; saved = []; failures = []
-    n = {'landed': 0, 'refused': {}, 'locked': [], 'kept edits': 0, 'commits': 0, 'commit refused': 0, 'save refused': 0, 'status runs': 0, 'status failed': 0, 'held open': 0}
+    n = {'landed': 0, 'refused': {}, 'locked': [], 'waited': [], 'git outlasted': 0, 'kept edits': 0, 'commits': 0, 'commit refused': 0, 'save refused': 0, 'status runs': 0, 'status failed': 0, 'held open': 0}
     def guarded(f):
         def g():
             try:
                 while not stop.is_set(): f()
             except Exception as e: failures.append(f'{f.__name__}: {type(e).__name__} {e}')
         return g
-    r1, r2 = random.Random(1), random.Random(2); serial = [0]
+    r1, r2 = random.Random(1), random.Random(2); serial = [0]; hurry = threading.Event()
     def agent():
         p = r1.choice(AGENT); serial[0] += 1; text = f'{p} agent {serial[0]}\n'.encode() * 5
         try:
@@ -161,7 +201,7 @@ def session(folder, count, seconds):
             if r.returncode == 0: commits.append(repo.git('rev-parse', 'HEAD')); n['commits'] += 1; break
             if b'nothing' in r.stdout: break                             # a landing came between
             n['commit refused'] += 1; time.sleep(.05)
-        time.sleep(r1.random() * .6)
+        hurry.wait(1 + 3 * r1.random()); hurry.clear()
     def poller():
         r = repo.git('status', '--porcelain', check=False, GIT_OPTIONAL_LOCKS='0'); n['status runs'] += 1; n['status failed'] += r.returncode != 0
     def reader():
@@ -174,13 +214,20 @@ def session(folder, count, seconds):
     end = time.time() + seconds; landings = []; k = 0
     while time.time() < end and not failures:
         k += 1; side = f'{folder}/repo{count}/.git/syncia/{k}'; os.makedirs(os.path.dirname(side), exist_ok=True)
-        try: change = incoming(repo, rng, count, k, folder); land(repo, *change, side, n); landings.append(change[1]); n['landed'] += 1
+        try: change = incoming(repo, rng, count, k, folder)
+            if rng.random() < .7: hurry.set(); time.sleep(rng.random() * .3)     # often a commit starts at the worst moment
+            land(repo, *change, side, n); landings.append(change[1]); n['landed'] += 1
         except Refused as e: w = str(e).split(':')[0]; n['refused'][w] = n['refused'].get(w, 0) + 1
+        except Exception as e: failures.append(f'landing: {type(e).__name__} {e}')      # or the other threads never stop
         time.sleep(.2)
     stop.set(); [t.join() for t in threads]
     bad = list(failures); tip = repo.tip(); reach = set(repo.git('rev-list', 'HEAD').split())
     lost = [c for c in commits + landings if c not in reach]
     if lost: bad.append(f'{len(lost)} commits are not in the branch any more')
+    # The agent commits one file at a time. More means that git's old index came back and undid a landing.
+    wide = [c for c in commits if len(repo.git('diff-tree', '-r', '--no-commit-id', '--name-only', c).split()) > 1]
+    if wide: bad.append(f'{len(wide)} commits undo a landing')
+    if not landings: bad.append('nothing landed, so nothing was tested')
     if repo.git('fsck', '--full', check=False).returncode: bad.append('fsck: ' + repo.git('fsck', '--full', check=False).stderr.decode()[:300])
     everything = {read(os.path.join(d, f)) for d, _, fs in os.walk(repo.root + 'src') for f in fs} | {read(os.path.join(d, f)) for d, _, fs in os.walk(repo.dir + 'syncia') for f in fs}
     blobs = set(repo.git('cat-file', '--batch-check=%(objectname)', '--batch-all-objects').split())
@@ -194,7 +241,8 @@ def session(folder, count, seconds):
     if len(set(unsure) - {l.split()[-1] for l in dirty}): bad.append(f'git must read {len(unsure)} landed files again')
     locks = [f for d, _, fs in os.walk(repo.dir) for f in fs if f.endswith('.lock')]
     if locks: bad.append(f'locks left: {locks}')
-    ms = sorted(n.pop('locked')); n['locks held ms'] = {'median': round(statistics.median(ms), 1), 'p95': round(ms[int(len(ms) * .95)], 1), 'worst': round(ms[-1], 1)} if ms else None
+    for k, name in (('locked', 'index locked ms'), ('waited', 'of it waiting for git ms')):
+        ms = sorted(n.pop(k)); n[name] = {'median': round(statistics.median(ms), 1), 'p95': round(ms[int(len(ms) * .95)], 1), 'worst': round(ms[-1], 1)} if ms else None
     print(json.dumps({'files per landing': count, 'ok': not bad, **n, 'bad': bad}), flush=True); return not bad
 
 if __name__ == '__main__':
