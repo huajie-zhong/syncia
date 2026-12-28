@@ -18,7 +18,9 @@ def ssh(command, check=True, timeout=1800):
     r = subprocess.run(['ssh', *SSH, '-p', '2222', 'Administrator@127.0.0.1', command], capture_output=True, text=True, timeout=timeout)
     if check and r.returncode: raise RuntimeError(f'{command}: {r.returncode}\n{r.stdout[-2000:]}{r.stderr[-2000:]}')
     return r.stdout
-def copy(*files): sh('scp', *SSH, '-P', '2222', *files, 'Administrator@127.0.0.1:C:/syncia/')
+def copy(*files):
+    ssh('attrib -R C:\\syncia\\*.*')                             # files from the config disc arrive read-only
+    sh('scp', *SSH, '-P', '2222', *files, 'Administrator@127.0.0.1:C:/syncia/')
 
 def start(system, *more, memory=3072):                         # cache=none: do not fill the laptop's memory with file cache
     return subprocess.Popen(['qemu-system-x86_64', '-machine', 'q35,accel=' + os.environ.get('ACCEL', 'kvm'), '-cpu', os.environ.get('CPU', 'host'), '-smp', '4', '-m', str(memory),
