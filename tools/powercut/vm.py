@@ -20,10 +20,10 @@ def ssh(command, check=True, timeout=1800):
     return r.stdout
 def copy(*files): sh('scp', *SSH, '-P', '2222', *files, 'Administrator@127.0.0.1:C:/syncia/')
 
-def start(system, *more, memory=4096):
+def start(system, *more, memory=3072):                         # cache=none: do not fill the laptop's memory with file cache
     return subprocess.Popen(['qemu-system-x86_64', '-machine', 'q35,accel=' + os.environ.get('ACCEL', 'kvm'), '-cpu', os.environ.get('CPU', 'host'), '-smp', '4', '-m', str(memory),
         '-drive', f'if=pflash,format=raw,readonly=on,file={OVMF}', '-drive', f'if=pflash,format=raw,file={VM}/vars.fd',
-        '-drive', f'if=none,id=sys,file={system},format=qcow2,discard=unmap', '-device', 'ide-hd,drive=sys,bus=ide.0,bootindex=1',
+        '-drive', f'if=none,id=sys,file={system},format=qcow2,discard=unmap,cache=none', '-device', 'ide-hd,drive=sys,bus=ide.0,bootindex=1',
         '-netdev', 'user,id=n,hostfwd=tcp:127.0.0.1:2222-:22', '-device', 'e1000e,netdev=n',
         '-display', 'none', '-vga', 'std', '-monitor', f'unix:{VM}/monitor,server,nowait', *more], stdout=open(VM + '/qemu.log', 'w'), stderr=subprocess.STDOUT)
 def monitor(command):
@@ -52,7 +52,7 @@ def install(iso, python):
     shutil.copy(VM + '/key.pub', VM + '/config'); shutil.copy(python, VM + '/config/python.zip')
     sh('genisoimage', '-quiet', '-J', '-r', '-V', 'CONFIG', '-o', VM + '/config.iso', VM + '/config')
     shutil.copy('/usr/share/OVMF/OVMF_VARS_4M.fd', VM + '/vars.fd'); sh('qemu-img', 'create', '-q', '-f', 'qcow2', VM + '/windows.qcow2', '40G')
-    q = start(VM + '/windows.qcow2', '-drive', f'if=none,id=cd,media=cdrom,readonly=on,file={iso}', '-device', 'ide-cd,drive=cd,bus=ide.1,bootindex=0',
+    q = start(VM + '/windows.qcow2', '-drive', f'if=none,id=cd,media=cdrom,readonly=on,cache=none,file={iso}', '-device', 'ide-cd,drive=cd,bus=ide.1,bootindex=0',
               '-drive', f'if=none,id=cfg,media=cdrom,readonly=on,file={VM}/config.iso', '-device', 'ide-cd,drive=cfg,bus=ide.2')
     try:
         for _ in range(25):                                    # "Press any key to boot from CD"
@@ -86,7 +86,7 @@ def cuts(name, count, each=12):
     sh(sys.executable, HERE + '/cut.py', 'images', d + '/log', d + '/acks.json', str(SIZE), d + '/img', str(count), str(r['seed'])); plan = json.load(open(d + '/img/plan.json'))
     for at in range(0, len(plan), each):
         part = plan[at:at + each]; disks = []
-        for i, x in enumerate(part): disks += ['-drive', f"if=none,id=c{i},file={x['image']},format=raw", '-device', f'nvme,drive=c{i},serial=cut{at + i}']
+        for i, x in enumerate(part): disks += ['-drive', f"if=none,id=c{i},file={x['image']},format=raw,cache=none", '-device', f'nvme,drive=c{i},serial=cut{at + i}']
         q = start(overlay(), *disks)
         try:
             wait_ssh(q, 10); copy(HERE + '/crash.py', HERE + '/disks.ps1', d + '/img/plan.json')
