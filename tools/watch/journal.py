@@ -65,8 +65,8 @@ def main():
             if got is None or len(got) <= 8: break
             at = struct.unpack_from('<q', got)[0]; p = 8
             while p < len(got):
-                size, major = struct.unpack_from('<IH', got, p); n, o = struct.unpack_from('<HH', got, p + 56); text = got[p + o:p + o + n].decode('utf-16-le'); seen += 1; blank += not text
-                if text == 'a.ts': hit.append(hex(struct.unpack_from('<I', got, p + 40)[0]))
+                size, major = struct.unpack_from('<IH', got, p); n, o = struct.unpack_from('<HH', got, p + 56); text = got[p + o:p + o + n].decode('utf-16-le'); seen += 1; blank += not text; ref, parent = struct.unpack_from('<QQ', got, p + 8)
+                if text == 'a.ts' or ref == s.st_ino: hit.append(hex(struct.unpack_from('<I', got, p + 40)[0]))      # without admin rights names are blank: match the file number
                 p += size
         print(f'journal since the edit: {seen} records, {blank} without a name, a.ts: {hit}')
         begin = time.perf_counter(); at = first; seen = 0; oldest = None
