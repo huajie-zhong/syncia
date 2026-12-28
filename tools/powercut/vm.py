@@ -7,6 +7,7 @@
   vm.py look <name> <count> <image>                show what recovery found on one of those disks
   vm.py pieces <name> <count> <image>              lose each unflushed write of that cut on its own
 
+DISK=sata (default) or scsi chooses the recorded disk of `run`.
 Everything stays in /vm. The VM listens only on this machine.
 """
 import collections, json, os, secrets, shutil, subprocess, sys, time
@@ -14,6 +15,8 @@ import collections, json, os, secrets, shutil, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); VM = os.environ.get('VMDIR', '/vm'); SIZE = 512
 SSH = ['-i', VM + '/key', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=5']
 OVMF = '/usr/share/OVMF/OVMF_CODE_4M.fd'
+DISKS = {'sata': ['-device', 'ide-hd,drive=w,bus=ide.1,write-cache=on'],                      # Windows sends it no FUA: harsher than a real disk
+         'scsi': ['-device', 'mptsas1068,id=s', '-device', 'scsi-hd,drive=w,bus=s.0,dpofua=on,write-cache=on']}   # QEMU flushes everything at each FUA write: milder
 
 def sh(*a, **k): return subprocess.run(a, check=True, **k)
 def ssh(command, check=True, timeout=1800):
@@ -75,7 +78,7 @@ def run(name, seed, batches, variant=''):
     d = f'{VM}/{name}'; shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
     open(d + '/data', 'wb').truncate(SIZE << 20); open(d + '/log', 'wb').close()
     q = start(overlay(), '-blockdev', f'driver=file,filename={d}/data,node-name=d,discard=unmap', '-blockdev', f'driver=file,filename={d}/log,node-name=l',
-              '-blockdev', 'driver=blklogwrites,file=d,log=l,node-name=w,discard=unmap', '-device', 'ide-hd,drive=w,bus=ide.1,write-cache=on')
+              '-blockdev', 'driver=blklogwrites,file=d,log=l,node-name=w,discard=unmap', *DISKS[os.environ.get('DISK', 'sata')])
     try:
         wait_ssh(q, 10); copy(HERE + '/crash.py', HERE + '/disks.ps1'); print(ssh('powershell -NoProfile -File C:\\syncia\\disks.ps1 new'))
         l = subprocess.Popen([sys.executable, HERE + '/cut.py', 'listen', '7100', d + '/log', d + '/acks.json']); time.sleep(1); t = time.time()

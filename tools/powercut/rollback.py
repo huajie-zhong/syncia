@@ -1,0 +1,47 @@
+"""Fast check of crash.py's recovery without a VM:  rollback.py <first seed> <last seed>
+
+After a power cut NTFS may have forgotten every rename since its last own flush, while the
+packs are whole. This puts the files of an earlier batch next to the packs of a later one,
+makes some files written since the last checkpoint unreadable, and lets crash.py recover.
+"""
+import contextlib, io, json, os, random, shutil, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import crash
+
+def one(seed, root, batches=25):
+    script = crash.Script(seed, batches); rng = random.Random(seed); live = root + '/live'; side = crash.Side(live, ''); snaps = {}; undone = []; bad = []; last = 0
+    for p in crash.USER + crash.FILES + crash.GROUP: os.makedirs(os.path.dirname(side.live(p)), exist_ok=True)
+    side.checkpoint(); end = rng.randint(6, batches); stops = {rng.randint(1, end) for _ in range(3)}
+    for n in range(1, end + 1):
+        ops, undo = script.batches[n]
+        if side.apply(n, ops, undo, undone): undone.append(n)
+        if n in stops: side.checkpoint(); snaps = {}; last = n           # what a checkpoint flushed cannot be forgotten
+        snaps[n] = f'{root}/{n}'; shutil.copytree(live, snaps[n], ignore=shutil.ignore_patterns('packs'))
+    side.db.close(); side.ring.file.close(); plain = crash.read
+    for n, folder in snaps.items():
+        shutil.copy(live + '/.data/packs', folder + '/.data/packs'); damaged = set()
+        for top in ('.data/work', 't', 'g'):
+            for d, _, names in os.walk(f'{folder}/{top}'):
+                for f in names:
+                    b = plain(os.path.join(d, f)).split(b' ')            # '<path> batch <n> ...'
+                    if len(b) > 3 and int(b[2]) > last and rng.random() < .15: s = os.stat(os.path.join(d, f)); damaged.add((s.st_dev, s.st_ino))
+        def read(p):
+            try: s = os.stat(p)
+            except FileNotFoundError: return None
+            return crash.UNREADABLE if (s.st_dev, s.st_ino) in damaged else plain(p)
+        crash.read = read; out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out): crash.check(folder, seed, batches, end, '')
+        finally: crash.read = plain
+        r = json.loads(out.getvalue())
+        if not r['ok']: bad.append((seed, n, end, r['bad'][:2]))
+    return len(snaps), bad
+
+if __name__ == '__main__':
+    total = 0; bad = []
+    for seed in range(int(sys.argv[1]), int(sys.argv[2]) + 1):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root: n, b = one(seed, root)
+        total += n; bad += b
+    print(total, 'rollbacks,', len(bad), 'bad')
+    for b in bad[:8]: print('  BAD', b)
+    sys.exit(bool(bad))

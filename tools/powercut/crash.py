@@ -54,10 +54,13 @@ else:
         d = os.open(path, os.O_RDONLY); os.fsync(d); os.close(d)
 
 def digest(b): return None if b is None else hashlib.sha256(b).hexdigest()[:20]
+UNREADABLE = b'\0unreadable'
 def read(p):
     try:
         with open(p, 'rb') as f: return f.read()
     except FileNotFoundError: return None
+    except PermissionError: raise
+    except OSError: return UNREADABLE                                    # NTFS found the file damaged
 def write(p, b):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, 'wb') as f: f.write(b)
@@ -145,8 +148,13 @@ class Side:
     def work(self, n): return f'{self.data}work/{n}/'
     def live(self, p): return self.root + p
     def held(self): return {**self.flushed, **self.fresh}
-    def drop(self, n, p):                                                # never delete and reuse a name: a scanner may still hold it
-        self.drops += 1; rename(self.live(p), f'{self.work(n)}drop{self.drops}')
+    def aside(self, n, f):                                               # never delete and reuse a name: a scanner may still hold it
+        self.drops += 1; rename(f, f'{self.work(n)}drop{self.drops}')
+    def drop(self, n, p): self.aside(n, self.live(p))
+    def fill(self, n, f, b=None, source=None):                           # what is there may be damaged: replace it, do not write into it
+        if source is None: source = f + '.fill'; write(source, b)
+        if os.path.exists(f): self.aside(n, f)
+        rename(source, f)
 
     def apply(self, n, ops, undo, undone):
         void = [v for v in undone if v in self.held()]
@@ -223,7 +231,7 @@ class Side:
             elif os.path.exists(self.work(n)): note['released'] += 1; self.release(n, ops)
         self.released = [n for n in found if n < oldest]
         for d in os.listdir(self.data + 'work'):
-            if not d.isdigit() or int(d) not in packs: shutil.rmtree(self.data + 'work/' + d)
+            if not d.isdigit() or int(d) not in packs: shutil.rmtree(self.data + 'work/' + d, ignore_errors=True)
         void = {v for _, plan in packs.values() for v in plan['void']}
         if self.variant == 'novoid': void = set()
         else: void |= {n for n in packs if os.path.exists(self.work(n) + 'undone')}
@@ -233,6 +241,11 @@ class Side:
         for p in sorted(paths):
             chain = [n for n in sorted(packs) if p in packs[n][0]]
             real = [n for n in chain if not (n in void and p.startswith('g/'))]
+            def keep_first():                                           # a file as it was before all these packs goes to the first one's slot
+                if not real: return
+                i = list(packs[real[0]][0]).index(p); slot = f'{self.work(real[0])}{i}.old'; was = packs[real[0]][1]['ops'][i][2]
+                if was is not None and digest(read(slot)) != was and digest(read(self.live(p))) == was: self.fill(real[0], slot, source=self.live(p))
+            keep_first()
             for n in reversed(chain):   # finish undoing landings that were given up,
                 if n in real: continue                                  # also below later batches: their history needs the old version
                 i = list(packs[n][0]).index(p); old = f'{self.work(n)}{i}.old'; was = packs[n][1]['ops'][i][2]; now = read(self.live(p))
@@ -241,9 +254,10 @@ class Side:
                     if now is not None: self.drop(n, p)
                     rename(old, self.live(p))
                 elif was is None and now is not None: self.drop(n, p)
+            keep_first()
             for a, b in zip(real, real[1:]):                            # a version only an earlier pack still holds
                 v = packs[a][0][p]; old = f'{self.work(b)}{list(packs[b][0]).index(p)}.old'
-                if v is not None and read(old) != v and read(self.live(p)) != v: write(old, v)
+                if v is not None and read(old) != v: self.fill(b, old, v)
             if not real: continue
             n = real[-1]; ops = packs[n][0]; i = list(ops).index(p); want = ops[p]; now = read(self.live(p)); rows[p] = want
             if now == want: continue
@@ -303,9 +317,9 @@ def check(folder, seed, batches, acked, variant):
     for p, h, size, mtime, v in side.db.execute('select * from user').fetchall():
         b = read(side.live(p)); versions = user_versions(seed, p, v + 60)
         if b is not None and b in versions[v:]: continue
-        kind = ('missing' if b is None else 'empty' if not b else 'zeros' if not b.strip(b'\0') else 'older version' if b in versions
+        kind = ('missing' if b is None else 'unreadable' if b == UNREADABLE else 'empty' if not b else 'zeros' if not b.strip(b'\0') else 'older version' if b in versions
                 else 'part of a version' if any(x and x.startswith(b.rstrip(b'\0')) for x in versions) else 'mixed')
-        caught = last - mtime < 600e9 if b is None else kind in ('empty', 'zeros') or os.stat(side.live(p)).st_mtime_ns <= mtime
+        caught = last - mtime < 600e9 if b is None else kind in ('empty', 'zeros', 'unreadable') or os.stat(side.live(p)).st_mtime_ns <= mtime
         key = kind + (', found' if caught else ', NOT FOUND'); user[key] = user.get(key, 0) + 1
     note = side.recover(); side.settle(); tree = {}
     for top in ('t', 'g'):
