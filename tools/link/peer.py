@@ -10,7 +10,7 @@ import ctypes, hashlib, hmac, json, os, select, socket, struct, subprocess, sys,
 
 WINDOWS = os.name == 'nt'; PORT = 47653; KEY = b'test'; MAGIC = b'SYN1'; CHUNK = 65536
 HELLO, USE, PING, PONG, DATA, GOT, URGENT, ECHO, BULK = range(9)
-now = time.monotonic
+now = time.perf_counter if WINDOWS else time.monotonic                     # Python 3.12's monotonic() stands still for 15.6 ms on Windows: an answer looked as old as its question
 
 if WINDOWS:
     class Row(ctypes.Structure): _fields_ = [('addr', ctypes.c_uint32), ('index', ctypes.c_uint32), ('mask', ctypes.c_uint32), ('bcast', ctypes.c_uint32), ('reasm', ctypes.c_uint32), ('unused', ctypes.c_ushort), ('type', ctypes.c_ushort)]
@@ -21,6 +21,9 @@ if WINDOWS:
         n = struct.unpack('I', b[:4])[0]; rows = (Row * n).from_buffer(b, 4)
         return [(struct.pack('I', r.addr), struct.pack('I', r.mask)) for r in rows]
     def wait_change(): ip.NotifyAddrChange(None, None)
+    def no_reset(s):                                                        # SIO_UDP_CONNRESET off: an unreachable host must not break the socket. Python's own ioctl() refuses it
+        f = ctypes.WinDLL('ws2_32').WSAIoctl; f.argtypes = [ctypes.c_size_t, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+        if f(s.fileno(), 0x9800000C, ctypes.byref(ctypes.c_int(0)), 4, None, 0, ctypes.byref(ctypes.c_uint32()), None, None): raise OSError('SIO_UDP_CONNRESET')
 else:
     def interfaces():
         r = json.loads(subprocess.run(['ip', '-j', '-4', 'addr', 'show', 'up'], capture_output=True, text=True).stdout or '[]')
@@ -49,10 +52,11 @@ class Peer:
         self.control.connect(control if control[0] == '/' else (control.rsplit(':', 1)[0], int(control.rsplit(':', 1)[1]))); self.said = bytearray()
         self.tcp = socket.socket(); self.tcp.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE if WINDOWS else socket.SO_REUSEADDR, 1); self.tcp.bind(('0.0.0.0', PORT)); self.tcp.listen(4)
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); self.udp.bind(('0.0.0.0', PORT)); self.udp.setblocking(False); self.tcp.setblocking(False)
-        if WINDOWS: self.udp.ioctl(0x9800000C, False)                       # SIO_UDP_CONNRESET: an unreachable host must not break the socket
+        if WINDOWS: no_reset(self.udp)
+        self.asking = []                                                    # (until, socket): beacons go out here and answers come back, even past a firewall without a rule
         self.conns = []; self.use = None; self.known = []; self.beacons = []; self.dials = []; self.last_dial = {}; self.idle = now(); self.alone = 300 if plain else 60; self.tick = now(); self.window_open = False
         self.changed = threading.Event(); threading.Thread(target=self.watch, daemon=True).start()
-        self.total = 0; self.next = 0; self.credited = 0; self.have = 0; self.rate = 5e6; self.mark = None; self.rtts = []; self.urgent = 0; self.twice = 0; self.top = 0; self.hash = hashlib.sha256(); self.want = 0
+        self.total = 0; self.next = 0; self.credited = 0; self.have = 0; self.rate = 5e6; self.sent_at = {}; self.delay = 0; self.mark = None; self.rtts = []; self.urgent = 0; self.twice = 0; self.top = 0; self.hash = hashlib.sha256(); self.want = 0
         self.say('start', nets=networks()); self.trigger('start')
     def watch(self):
         while True: wait_change(); self.changed.set(); time.sleep(.2)
@@ -62,11 +66,13 @@ class Peer:
     def trigger(self, why):
         t = now(); self.beacons = [t, t + 1, t + 4]; self.dials = [t + x for x in ((0, 1, 2, *range(5, 121, 5)) if why == 'down' else (0, 1, 2, 5, 10, *range(30, 121, 20)))]; self.idle = t + self.alone; self.say('trigger', why=why)
         if self.use: self.use.asked = (t, 1); self.use.send(PING)
+    def packet(self, answer=0): b = MAGIC + os.urandom(16) + struct.pack('>HH', PORT, self.lower | answer); return b + hmac.new(KEY, b, 'sha256').digest()[:16]
     def beacon(self):
         for own, everyone in networks():
-            b = MAGIC + os.urandom(16) + struct.pack('>HH', PORT, self.lower); b += hmac.new(KEY, b, 'sha256').digest()[:16]
             try:
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s: s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1); s.bind((own, 0)); s.sendto(b, (everyone, PORT))
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setblocking(False); s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1); s.bind((own, 0))
+                if WINDOWS: no_reset(s)
+                s.sendto(self.packet(), (everyone, PORT)); self.asking.append((now() + 5, s))
             except OSError as e: self.say('beacon failed', error=str(e))
     def dial(self, addr, why):
         if now() - self.last_dial.get(addr, -9) < (2 if why == 'heard' else .5) or any(c.dialled and not c.open and c.addr == addr for c in self.conns): return
@@ -74,16 +80,21 @@ class Peer:
         try: s.connect_ex((addr, PORT))
         except OSError: s.close(); return
         c = Conn(s, True); c.addr = addr; self.conns.append(c)
-    def hear(self):
-        try: b, (addr, _) = self.udp.recvfrom(200)
+    def hear(self, s):
+        try: b, a = s.recvfrom(200)
         except OSError: return
-        if len(b) == 40 and b[:4] == MAGIC and hmac.compare_digest(hmac.new(KEY, b[:24], 'sha256').digest()[:16], b[24:]) and struct.unpack('>H', b[22:24])[0] != self.lower:
-            self.say('heard', addr=addr)
-            # Added by this test: whoever sends beacons has no connection, so ours is probably dead even if nothing told us.
-            if not self.use or not self.plain: self.dial(addr, 'heard')
+        if len(b) != 40 or b[:4] != MAGIC or not hmac.compare_digest(hmac.new(KEY, b[:24], 'sha256').digest()[:16], b[24:]): return
+        flags = struct.unpack('>H', b[22:24])[0]
+        if flags & 1 == self.lower: return
+        self.say('answered' if flags & 2 else 'heard', addr=a[0])
+        if not flags & 2 and not self.plain:                                # added by this test: a side whose firewall lets nothing in can still dial out
+            try: self.udp.sendto(self.packet(2), a)
+            except OSError: pass
+        # Added by this test: whoever sends beacons has no connection, so ours is probably dead even if nothing told us.
+        if not self.use or not self.plain: self.dial(a[0], 'heard')
 
     # One connection: 12-14
-    def opened(self, c): c.open = True; c.heard = now(); c.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1); c.send(HELLO, struct.pack('>BQ', self.lower, self.run))
+    def opened(self, c): c.open = True; c.heard = now(); c.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1); self.plain or c.s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20); c.send(HELLO, struct.pack('>BQ', self.lower, self.run))
     def drop(self, c, why):
         if c in self.conns: self.conns.remove(c)
         c.s.close()
@@ -122,6 +133,7 @@ class Peer:
             if self.want and self.have == self.want: self.say('received', hash=self.hash.hexdigest(), chunks=self.have); self.want = self.have = 0; self.hash = hashlib.sha256()
         elif kind == GOT:
             self.credited = max(self.credited, struct.unpack('>I', body)[0]); t = now()
+            if s := self.sent_at.pop(self.credited - 1, None): self.delay = min(self.delay or 9, t - s)      # the shortest answer time: without our own queue
             if t - self.mark[0] > .25: self.rate = .5 * self.rate + .5 * (self.credited - self.mark[1]) * CHUNK / (t - self.mark[0]); self.mark = (t, self.credited)
             if self.total and self.credited >= self.total:
                 h = hashlib.sha256(); [h.update(self.chunk(i)) for i in range(self.total)]; r = sorted(self.rtts) or [0]
@@ -152,9 +164,10 @@ class Peer:
             elif not c.asked and t - c.heard > (2 if waiting else 30): c.asked = (t, 3); c.send(PING)
             elif self.total:
                 if t > self.urgent: self.urgent = t + .1; c.send(URGENT, struct.pack('>d', t))
-                window = min(4 << 20, max(256 << 10, self.rate * .05))      # 27: content under way
-                while self.next < self.total and (self.next - self.credited) * CHUNK < window: c.send(DATA, self.chunk(self.next)); self.next += 1; self.top = max(self.top, self.next)
-        r, w, x = select.select([self.control, self.tcp, self.udp, *[c for c in self.conns if c.open]], [c for c in self.conns if c.out or not c.open], [c for c in self.conns if not c.open], .02)
+                window = min(4 << 20, max(256 << 10, self.rate * (.05 + (0 if self.plain else self.delay))))      # 27: content under way
+                while self.next < self.total and (self.next - self.credited) * CHUNK < window: c.send(DATA, self.chunk(self.next)); self.sent_at[self.next] = t; self.next += 1; self.top = max(self.top, self.next)
+        [s.close() for u, s in self.asking if u < t]; self.asking = [x for x in self.asking if x[0] >= t]; asking = [s for _, s in self.asking]
+        r, w, x = select.select([self.control, self.tcp, self.udp, *asking, *[c for c in self.conns if c.open]], [c for c in self.conns if c.out or not c.open], [c for c in self.conns if not c.open], .02)
         for c in x: self.drop(c, 'refused')
         for c in w:
             if c not in self.conns: continue
@@ -166,7 +179,7 @@ class Peer:
             except OSError as e: self.drop(c, f'send: {e.errno}')
         for c in r:
             if c is self.control: self.command()
-            elif c is self.udp: self.hear()
+            elif c is self.udp or c in asking: self.hear(c)
             elif c is self.tcp:
                 try: s, a = self.tcp.accept()
                 except OSError: continue
@@ -191,7 +204,7 @@ class Peer:
             elif m['do'] == 'open': self.window_open = m['on']
             elif m['do'] == 'quit': sys.exit()
             elif m['do'] == 'bulk':
-                self.total = m['mb'] * 16; self.next = self.credited = self.top = self.twice = 0; self.rtts = []; self.began = now(); self.mark = (now(), 0); self.use and self.use.send(BULK, struct.pack('>II', self.total, 0))
+                self.total = m['mb'] * 16; self.next = self.credited = self.top = self.twice = 0; self.rtts = []; self.sent_at = {}; self.delay = 0; self.began = now(); self.mark = (now(), 0); self.use and self.use.send(BULK, struct.pack('>II', self.total, 0))
 
 if __name__ == '__main__':
     p = Peer(int(sys.argv[1] == 'lower'), sys.argv[2], 'plain' in sys.argv)

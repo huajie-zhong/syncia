@@ -109,8 +109,8 @@ def scenarios(a, b, net):
         e = s[1]; return {'finished': True, 'same': e['hash'] == r[1]['hash'], 'seconds': e['seconds'], 'mb_s': e['mb_s'], 'urgent ms (median, p95, worst)': e['urgent_ms'], 'mb twice': round(e['twice'] / 1e6, 1)}
 
     yield 'first contact', 5, lambda: {'after': connected(T0[0], 30)}
-    for name, kw in (('good Wi-Fi', {}), ('weak Wi-Fi', dict(mb_s=4, delay=.015, jitter=.03, loss=.005)), ('crowded Wi-Fi', dict(mb_s=10, delay=.01, jitter=.02, loss=.02))):
-        def f(kw=kw): calm(); net.set(**kw); return bulk(40 if kw else 200, 180)
+    for name, kw in (('good Wi-Fi', {}), ('fast but far', dict(mb_s=60, delay=.04)), ('weak Wi-Fi', dict(mb_s=4, delay=.015, jitter=.03, loss=.005)), ('crowded Wi-Fi', dict(mb_s=10, delay=.01, jitter=.02, loss=.02))):
+        def f(kw=kw): calm(); net.set(**kw); return bulk(40 if 'loss' in kw else 200, 240)
         yield f'transfer, {name}', None, f
     def cut(seconds):
         calm(); back = [0]
@@ -138,7 +138,7 @@ def scenarios(a, b, net):
     yield 'app restarted on one side', 8, lambda: restart(True)
     yield 'app restarted, broadcasts blocked', 25, lambda: restart(False)
     def freeze():
-        calm(); t = time.monotonic(); b.freeze(True); d = a.wait(('down',), t, 45); time.sleep(20); b.freeze(False); back = time.monotonic(); r = a.wait(('up', 'replaced'), back, 60); return {'noticed after': round(d[0] - t, 1) if d else None, 'after': round(r[0] - back, 1) if r else None}
+        calm(); t = time.monotonic(); b.freeze(True); d = a.wait(('down',), t, 45); time.sleep(20); back = time.monotonic(); b.freeze(False); r = a.wait(('up', 'replaced'), back, 60); return {'noticed after': round(d[0] - t, 1) if d else None, 'after': round(r[0] - back, 1) if r else None}
     yield 'one laptop frozen for a while', 10, freeze
     def isolated():
         calm(); net.set(on=False); lost(time.monotonic(), 45); time.sleep(130); net.set(); t = time.monotonic(); r = connected(t, 15); time.sleep(.5)
@@ -149,7 +149,7 @@ def scenarios(a, b, net):
         calm()
         if not a.firewall(rule) or both and not b.firewall(rule): return None
         b.kill(); a.kill(); time.sleep(1); t = time.monotonic(); a.begin(); b.begin(); r = connected(t, 40); a.firewall(None); b.firewall(None); return {'after': r}
-    yield 'Windows firewall on, no rule, one side', None, lambda: wall(False, False)
+    yield 'Windows firewall on, no rule, one side', 10, lambda: wall(False, False)
     yield 'Windows firewall on, no rule, both sides', None, lambda: wall(False, True)
     yield "Windows firewall on, setup's rules, both sides", 8, lambda: wall(True, True)
 
