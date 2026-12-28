@@ -46,7 +46,8 @@ function Step($name, [scriptblock]$body) {
     "== $name"
     try { & $body } catch { "FAILED: $($_.Exception.Message)" }
     $after = Read-Programs
-    $d = foreach ($p in 'MsMpEng', 'vmmemWSL', 'syncthing') { if ($after[$p] -and $before[$p]) { '{0} {1:F1}' -f $p, ($after[$p][0] - $before[$p][0]) } }
+    $used = foreach ($p in $after.Keys) { if ($before[$p]) { [pscustomobject]@{ P = $p; S = $after[$p][0] - $before[$p][0] } } }
+    $d = $used | Sort-Object S -Descending | Select-Object -First 8 | ForEach-Object { '{0} {1:F1}' -f $_.P, $_.S }
     "   ({0:F0} s; CPU seconds: {1})" -f $w.Elapsed.TotalSeconds, ($d -join ', ')
 }
 
