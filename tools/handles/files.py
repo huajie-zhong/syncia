@@ -50,7 +50,21 @@ else:
         try: fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_RDLCK); return f    # refused while anybody has it open for writing
         except OSError: f.close(); return None
     def listed(folder): return {n: sig(f'{folder}/{n}') for n in os.listdir(folder)}
+class View:
+    """A mapping as a C program makes it: every handle is closed, only the view is left."""
+    def __init__(self, path, size):
+        self.size = size
+        if not WINDOWS: self.m = mapped(path, size); return
+        k.CreateFileMappingW.restype = w.HANDLE; k.CreateFileMappingW.argtypes = [w.HANDLE, w.LPVOID, w.DWORD, w.DWORD, w.DWORD, w.LPCWSTR]
+        k.MapViewOfFile.restype = ctypes.c_void_p; k.MapViewOfFile.argtypes = [w.HANDLE, w.DWORD, w.DWORD, w.DWORD, ctypes.c_size_t]; k.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+        h = handle(path, READ | WRITE); s = k.CreateFileMappingW(h, None, 4, 0, 0, None); self.at = k.MapViewOfFile(s, 2, 0, 0, size); assert self.at; k.CloseHandle(s); k.CloseHandle(h)
+    def write(self, b):
+        if WINDOWS: ctypes.memmove(self.at, b, len(b))
+        else: self.m[:len(b)] = b
+    def close(self):
+        if WINDOWS: k.UnmapViewOfFile(self.at)
+        else: self.m.close()
 def content(f): f.seek(0); return f.read()
 def mapped(path, size):
-    """A writable view whose file handle is already closed."""
+    """A writable mapping. Python keeps a handle of its own open for it."""
     f = shared(path, True); m = mmap.mmap(f.fileno(), size); f.close(); return m

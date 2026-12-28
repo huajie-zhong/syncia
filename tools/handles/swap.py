@@ -30,11 +30,12 @@ def swap(folder, edit):
         if os.path.exists(p): os.remove(p)
     for p, b in ((live, b'A' * 64), (new, b'B' * 64)):
         with open(p, 'wb') as f: f.write(b)
-    held = shared(live, True) if edit.startswith('handle') else mapped(live, 64) if edit.startswith('mapped') else None
+    held = shared(live, True) if edit.startswith('handle') else mapped(live, 64) if edit.startswith('mapped') else View(live, 64) if edit.startswith('view') else None
     was = sig(live)                                                       # the last comparison: all in order
     def save():
         if edit.startswith('handle'): held.seek(0); held.write(b'E' * 64)
         elif edit.startswith('mapped'): held[:] = b'E' * 64
+        elif edit.startswith('view'): held.write(b'E' * 64)
         elif edit == 'atomic':
             with open(live + '~', 'wb') as f: f.write(b'E' * 64)
             os.replace(live + '~', live)
@@ -54,7 +55,7 @@ def swap(folder, edit):
 folder = tempfile.mkdtemp(prefix='syncia-swap-')
 try:
     visible(folder); print('An edit just before the swap; "late": after all checks of the file that came out')
-    for edit in ('plain', 'atomic', 'restore', 'handle', 'mapped', 'handle late', 'mapped late'):
+    for edit in ('plain', 'atomic', 'restore', 'handle', 'mapped', 'handle late', 'mapped late', 'view', 'view late'):
         try: swap(folder, edit)
         except OSError as e: print(f'  {edit:12} swap refused by the system: {e}')
 finally: shutil.rmtree(folder, ignore_errors=True)
