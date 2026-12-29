@@ -109,7 +109,7 @@ fn exchange(w: &mut World, s: usize, notes: Vec<Note>, fresh: bool) -> R<()> {
 fn record(db: &mut Db, l: usize, notes: &[Note], items: &[Item], id: u32) {
     for n in notes { match n {
         Note::Base(p, c) => { db.agree(*p, Some(*c), id); db.rows[*p].free() }
-        Note::Hold { p, sides, forget } => { if *forget { db.agree(*p, None, id) } db.rows[*p].hold(sides[1 - l]); db.rows[*p].ask = false; if db.rows[*p].lost.is_some_and(|b| sides.iter().flatten().any(|s| s.c == b.c)) { db.rows[*p].lost = None } }
+        Note::Hold { p, sides, forget } => { if *forget { db.agree(*p, None, id) } db.rows[*p].hold(sides[1 - l]); db.rows[*p].ask = false; if db.rows[*p].lost.is_some_and(|b| sides.iter().any(|s| s.map_or(0, |s| s.c) == b.c)) { db.rows[*p].lost = None } }
         Note::Put(_) => {}
     } }
     for i in items { if i.refused { db.rows[i.p].hold((i.blob.c != 0).then_some(i.blob)) } else { db.agree(i.p, Some(i.blob.c), id) } }
@@ -189,7 +189,7 @@ fn recover(w: &mut World, l: usize) -> R<()> {
         let should = sent.or(db.rows[p].agreed); if (!done[p] || sent.is_some()) && (!db.rows[p].card() || !w.has("cardask")) && should.is_some() && should != Some(w.d[l].live(p)) { db.rows[p].ask = true }
         let gone = w.d[l].live(p) == 0 && db.rows[p].agreed.is_some_and(|c| c != 0) && db.offer.as_ref().is_some_and(|o| o.notes.iter().any(|n| matches!(n, Note::Base(q, 0) if *q == p)));
         let missing = w.d[l].live(p) == 0; let had = if missing { should } else if w.has("setback") { None } else { db.rows[p].agreed.filter(|&c| c != w.d[l].live(p)) };      // a save that was never confirmed and went with the power is not worth a question
-        if let (true, Some(c)) = (db.rows[p].ask && !w.has("vanished"), had.filter(|&c| c != 0)) { db.rows[p].lost = Some(Blob { c, ..w.blank() }) }      // if the other side lacks it too, that is not agreement
+        if let (true, Some(c)) = (db.rows[p].ask && !w.has("vanished"), had.filter(|&c| c != 0 || !missing)) { db.rows[p].lost = Some(Blob { c, ..w.blank() }) }      // if the other side lacks it too, that is not agreement
         if gone && !done[p] && !w.has("absent") { db.rows[p].ask = true }      // "agreed: none" also stands for "new, about to be copied", so it does not explain a missing file
     } }
     if w.has("forget") { w.op(l)?; w.d[l].forget_packs(u32::MAX) }
