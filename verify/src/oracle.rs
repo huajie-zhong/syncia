@@ -68,6 +68,8 @@ impl Oracle {
     pub fn tell(&mut self, p: usize, v: u16, heard: bool) { let now = self.side[0].now[p]; if !heard { self.all[now as usize].seen[0] = self.all[now as usize].by == Some(0) && !self.all[now as usize].joined } self.side[0].now[p] = v; self.all[v as usize].seen[0] = true }
     /// After a power cut, a return to the older text looks like a landing that was undone. Only the file's times would tell, and they are not modelled.
     pub fn same_as_undone(&mut self, l: usize, p: usize, base: u8) { let v = self.side[l].now[p]; let x = &mut self.all[v as usize]; if x.content == base && x.undoes.is_some() && x.by == Some(l) { x.loose = true } }
+    /// After a power cut l shows what a durable batch was bringing anyway: no matter how it got there, it has landed.
+    pub fn landed(&mut self, l: usize, p: usize, t: Tag) -> Option<Tag> { let (v, now) = (self.lift(t.0, 1 - l), self.side[l].now[p]); (v != now && self.content(v) == self.content(now) && !self.from(now, v)).then(|| { self.side[l].now[p] = v; self.all[v as usize].seen[l] = true; Tag(v) }) }
     /// Everything since the last flush was lost.
     pub fn back(&mut self, l: usize, p: usize, v: u16) -> Option<Tag> { let v = self.lift(v, l); let now = self.side[l].now[p]; if v != now && ((v + 1..=now).any(|x| self.all[x as usize].path == p && self.all[x as usize].by == Some(l)) || self.all[v as usize].by == Some(l)) { self.excused[p] = true } self.side[l].now[p] = v;
         let x = (v + 1..self.all.len() as u16).rev().find(|&x| { let y = &self.all[x as usize]; y.path == p && y.by == Some(l) && !y.joined && y.content == self.content(v) })?;      // the same text as a later save that was lost: either
