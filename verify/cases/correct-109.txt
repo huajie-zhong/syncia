@@ -1,6 +1,9 @@
 # mistake: correct
-# laptop 0, path 1 was set back from 3 to the older 2
-save 1 1 New
-sync @5 cut
-sync @0 power 0 1 1 false
-save 0 1 New
+# laptop 1, path 0: confirmed version 2 is gone without a word
+sync @0 power 1 1 1 false
+save 0 0 New
+sync @20 power 1 3 1 false
+save 1 0 New
+sync @3 power 1 1 1 false
+sync @10 power 0 0 1 false
+sync @0 save 1 0 First

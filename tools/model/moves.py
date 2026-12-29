@@ -13,7 +13,7 @@ Planted mistakes: see BUGS.
 import collections, sys
 BUGS = {'occupied': 'renames although the new name is taken', 'forget': 'renames the folder, not its records', 'twice': 'ignores that the folder was renamed here too',
         'apart': 'takes a move apart into "gone here" and "new there" if the folder changed on the other laptop',
-        'target': 'forgets that a folder with the new name was deleted just before', 'blind': 'applies a file without comparing versions'}
+        'target': 'forgets that a folder with the new name was deleted just before', 'path': 'deletes under the old name although the folder was renamed there', 'blind': 'applies a file without comparing versions'}
 NAMES = 'pqr'; FILES = 'ab'
 W = collections.namedtuple('W', 'laps agreed moves truth dropped cards')  # laps, agreed: sorted ((folder, file), instance)   moves: pending rename per laptop   dropped: instances deleted by hand per laptop
 def T(d): return tuple(sorted(d.items()))
@@ -57,9 +57,10 @@ def exchanges(w, bug):
             left = [k for k in under(ag, b) if k not in w.cards]          # files of an older folder with the new name, deleted here: first
             if left:
                 for k in left:
-                    y2 = {x: v for x, v in you.items() if x != k}; a2 = {x: v for x, v in ag.items() if x != k}
-                    if you.get(k) not in (None, ag[k]): yield f'{i}: card for {"/".join(k)}', w._replace(cards=w.cards | {k}), None
-                    else: yield f'{i}: {"/".join(k)} deleted', w._replace(laps=at(w.laps, j, T(y2)), agreed=T(a2)), (j, you, y2, i, me)
+                    his = w.moves[j]; there = (his[1], k[1]) if his and his[0] == b and bug != 'path' else k        # it may already be under a new name there
+                    y2 = {x: v for x, v in you.items() if x != there}; a2 = {x: v for x, v in ag.items() if x != k}
+                    if you.get(there) not in (None, ag[k]): yield f'{i}: card for {"/".join(k)}', w._replace(cards=w.cards | {k}), None
+                    else: yield f'{i}: {"/".join(k)} deleted', w._replace(laps=at(w.laps, j, T(y2)), agreed=T(a2), moves=at(w.moves, j, None) if there != k and not under(a2, b) else w.moves), (j, you, y2, i, me)
             elif under(ag, b): pass
             elif w.moves[j] == mv: yield f'{i}: both renamed {a} to {b}', w._replace(agreed=T(renamed(ag, a, b)), moves=(None, None)), None
             elif bug == 'apart' and under(you, a) != under(ag, a): yield f'{i}: move {a} to {b} taken apart', w._replace(moves=at(w.moves, i, None)), None

@@ -1,8 +1,12 @@
 # mistake: correct
-# deleted file came back on laptop 1, path 0: content 1
+# deleted file came back on laptop 0, path 0: content 3
+save 0 0 New
 save 1 0 New
+sync
+choose 0 1
+sync @5 cut @11 save 0 0 New
 save 0 0 Delete
-sync
-save 1 0 Delete
-sync
-power 0 2 3 false
+sync @0 save 1 0 Delete
+restore 0 5
+save 0 0 New
+power 0 0 1 false

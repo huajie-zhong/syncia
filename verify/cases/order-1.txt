@@ -1,10 +1,8 @@
 # mistake: order
-# needless question about path 0: one version was made from the other
-sync @0 power 0 1 1 false
-save 0 0 Delete
+# needless question about path 1: one version was made from the other
+save 1 1 New
 sync
-save 1 0 Delete
+save 0 0 New
+sync @7 power 1 1 3 false
 sync
-save 1 0 New
-sync @7 power 0 1 2 false
-save 1 0 New
+sync @0 save 1 1 New

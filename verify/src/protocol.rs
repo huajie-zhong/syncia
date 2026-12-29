@@ -106,7 +106,7 @@ fn exchange(w: &mut World, s: usize, notes: Vec<Note>, fresh: bool) -> R<()> {
 fn record(db: &mut Db, l: usize, notes: &[Note], items: &[Item], id: u32) {
     for n in notes { match n {
         Note::Base(p, c) => { db.agree(*p, Some(*c), id); db.rows[*p].free() }
-        Note::Hold { p, sides, forget } => { if *forget { db.agree(*p, None, id) } db.rows[*p].hold(sides[1 - l]); db.rows[*p].ask = false; if db.rows[*p].lost.is_some_and(|b| sides.iter().any(|s| s.map_or(0, |s| s.c) == b.c)) { db.rows[*p].lost = None } }
+        Note::Hold { p, sides, forget } => { if *forget { db.agree(*p, None, id) } db.rows[*p].hold(sides[1 - l]); db.rows[*p].ask = false; }
         Note::Put(_) => {}
     } }
     for i in items { if i.refused { db.rows[i.p].hold((i.blob.c != 0).then_some(i.blob)) } else { db.agree(i.p, Some(i.blob.c), id) } }
@@ -154,7 +154,7 @@ fn recover(w: &mut World, l: usize) -> R<()> {
         if crashed || !recorded {
             let began = w.d[l].get(Name::Ready(k.id)).is_some();
             if !began { for i in &k.items { if !i.refused && i.blob.c != 0 { w.op(l)?; w.d[l].write(Name::New(k.id, i.p), i.blob) } } w.op(l)?; w.d[l].write(Name::Ready(k.id), k.items[0].blob); }
-            for i in &k.items { if !i.refused && !finish(w, l, k.id, i, began)? { left.push(*i) } }
+            for i in &k.items { let asked = db.rows[i.p].card() && !w.has("asked"); if !i.refused && !finish(w, l, k.id, i, began, asked)? { left.push(*i) } }
         }
         if !recorded { let items: Vec<Item> = k.items.iter().map(|i| Item { refused: i.refused || left.contains(i), ..*i }).collect(); record(&mut db, l, &[], &items, k.id); db.offer = None }
     }
@@ -170,10 +170,10 @@ fn recover(w: &mut World, l: usize) -> R<()> {
     w.op(l)?; w.d[l].flush_files(); w.op(l)?; if let Some(k) = pack { db.released = k.id } w.d[l].commit(db); w.op(l)?; w.d[l].flush_db(); w.op(l)?; w.d[l].forget_packs(u32::MAX); w.op(l)?; w.d[l].release(u32::MAX); Ok(())
 }
 /// One file of an interrupted batch. false: the disk shows something that no swap leaves behind.
-fn finish(w: &mut World, l: usize, id: u32, i: &Item, began: bool) -> R<bool> {
+fn finish(w: &mut World, l: usize, id: u32, i: &Item, began: bool, asked: bool) -> R<bool> {
     let (live, new, out) = (Name::Live(i.p), Name::New(id, i.p), Name::Out(id, i.p)); let mut now = w.d[l].live(i.p); let slot = w.d[l].get(out).map(|b| b.c);
     if now == 0 && slot.is_some_and(|c| c != i.base) && !w.has("out") { w.op(l)?; w.d[l].rename(out, live, false); return Ok(false) }      // somebody's save came out, and the power went before it was put back
-    if now == i.blob.c { return Ok(true) }
+    if now == i.blob.c || asked { return Ok(true) }                                                      // a file with an open question is not touched
     let damaged = now >= GARBAGE; let landed = began && i.blob.c != 0 && w.d[l].get(new).is_none();
     if landed && !damaged && !w.has("noprep") { return Ok(false) }                         // the new file had left its slot: what is here now came later
     if damaged {                                                                                        // half written before the cut

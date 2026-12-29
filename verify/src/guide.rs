@@ -38,10 +38,10 @@ fn kind(e: &Event) -> u32 { match e { Save(..) => 1, Sync([None, None]) => 2, Sy
 fn ours(bug: &'static str, e: &[Event]) -> bool { bug.is_empty() || crate::events::run("", e).is_none() }
 
 /// `start`: kept cases to go on from, empty for a fair comparison. One thread until `end` or the first finding. `runs` counts checked ends.
-pub fn search(how: How, bug: &'static str, seed: u64, end: Duration, longest: usize, start: &[Vec<Event>]) -> (u64, Duration, Option<(Vec<Event>, String)>) {
+pub fn search(how: How, bug: &'static str, seed: u64, end: Duration, longest: usize, start: &[Vec<Event>], most: u64) -> (u64, Duration, Option<(Vec<Event>, String)>) {
     let t = Instant::now(); let mut runs = 0; let r = &mut Rng::new(seed.wrapping_mul(1_000_003).wrapping_add(77)); let mut map = Map { seen: HashMap::new(), kept: vec![], most: 4000 }; let guided = matches!(how, How::Feedback | How::Snapshot);
     if guided { for list in start { let mut w = World::new(bug); w.watch = true; for i in 0..list.len() { w.apply(list[i]); if w.wrong.is_some() { break } let new = map.learn(&mut w, kind(&list[i])); if !new.is_empty() { map.keep(&list[..=i], (how == How::Snapshot).then_some(&w), new) } } } }
-    while t.elapsed() < end {
+    while t.elapsed() < end && runs < most {
         runs += 1;
         if how == How::Swarm { let e = crate::hunt::random(&mut Rng::new((seed << 32) + runs), longest); if let Some(w) = crate::events::run(bug, &e).filter(|_| ours(bug, &e)) { return (runs, t.elapsed(), Some((e, w))) } continue }
         let (allowed, paths, calm) = kinds(r); let mut w = World::new(bug); w.watch = guided; let mut e: Vec<Event> = vec![]; let mut old: Vec<Event> = vec![];

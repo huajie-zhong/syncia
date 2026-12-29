@@ -1,15 +1,18 @@
 # mistake: correct
-# a decision came undone; first found by TLC, then carried over
-save 0 0 New
+# x
+save 0 1 New
 sync
-save 0 0 New
-sync
-save 0 0 New
-sync
-save 0 0 New
+save 0 1 New
+sync @5 power 0 0 1 false
 losedb 1
+sync @0 power 1 2 1 false
+sync @0 cut
+losedb 1
+save 0 0 New
 sync
-choose 0 1
-sync
-restore 0 7
-sync
+save 1 0 New
+restore 1 7
+sync @7 save 0 0 First
+sync @2 save 1 0 First @9 save 1 0 Delete
+restore 0 0
+sync @14 cut

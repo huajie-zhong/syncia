@@ -3,8 +3,5 @@
 save 0 1 New
 sync
 save 0 1 New
-sync @5 power 0 0 1 false
-losedb 1
+sync @5 power 0 0 1 false @12 save 1 1 New
 sync @0 power 1 2 1 false
-sync @0 cut
-losedb 1

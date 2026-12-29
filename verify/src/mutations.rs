@@ -28,6 +28,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("vanished", "a file that power cuts took from both laptops counts as agreed to be gone (found by this search)"),
     ("twopacks", "a second batch starts before the first one is finished on disk"),
     ("stale", "an offer that never arrived is still used to judge files after a power cut"),
+    ("asked", "recovery finishes a file that already has an open question (found by the guided search)"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
 ];
 
