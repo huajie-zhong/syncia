@@ -160,6 +160,7 @@ pub mod fs {
         let path = plain(at.as_ref());
         call("list", |c, _| {
             let n = c.find(1, &path, true)?;
+            c.may_open(n, crate::kernel::READ)?;
             let all = list(c, n)?.into_iter().map(|(name, n)| Ok(DirEntry { at: at.as_ref().into(), name, kind: kind(c, n), meta: meta(c, n) })).collect::<Vec<_>>();
             Ok(all.into_iter())
         })

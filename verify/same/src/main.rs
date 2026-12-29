@@ -149,7 +149,9 @@ macro_rules! windows_calls { ($name:ident, $fs:path, $windows:path, $system:path
         let mut b = vec![0u16; 2000];
         let n = unsafe { GetFinalPathNameByHandleW(f.as_raw_handle(), b.as_mut_ptr(), 2000, 0) };
         if n == 0 { return error(&std::io::Error::last_os_error()) }
-        String::from_utf16_lossy(&b[..n as usize]).replace(&top.to_string_lossy()[..], "").replace('\\', "/")
+        let name = String::from_utf16_lossy(&b[..n as usize]);
+        if name.contains(r"$Extend\$Deleted") { return "deleted".into() }
+        name.replace(&top.to_string_lossy()[..], "").replace('\\', "/")
     }
     pub fn rename_new(a: &Path, b: &Path) -> std::io::Result<()> {
         let w = |p: &Path| p.to_string_lossy().replace('/', "\\").encode_utf16().chain([0]).collect::<Vec<u16>>();

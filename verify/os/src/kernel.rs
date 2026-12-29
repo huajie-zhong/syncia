@@ -332,7 +332,11 @@ impl Computer {
     fn put(&mut self, dir: u64, name: &[u8], id: u64) { if let What::Dir(d) = &mut self.edit(dir).what { d.insert(name.to_vec(), id); } }
     fn take(&mut self, dir: u64, name: &[u8]) { if let What::Dir(d) = &mut self.edit(dir).what { d.remove(name); } }
     fn may_remove(&self, id: u64) -> Res<()> {
-        if self.windows && self.open.values().any(|h| h.node == id && h.access != 0 && h.share & DELETE == 0) { return Err(Sharing) }
+        self.may_open(id, DELETE)
+    }
+    /// Whether every program that has it open shares this.
+    pub fn may_open(&self, id: u64, what: u8) -> Res<()> {
+        if self.windows && self.open.values().any(|h| h.node == id && h.access != 0 && h.share & what == 0) { return Err(Sharing) }
         Ok(())
     }
     pub fn remove(&mut self, dir: u64, name: &[u8], folder: bool, now: i64) -> Res<()> {
@@ -340,7 +344,7 @@ impl Computer {
         let key = self.key(dir, name)?.unwrap();
         match &self.node(id).what {
             What::Dir(_) if !folder => return Err(IsDir),
-            What::Dir(d) => { if !d.is_empty() { return Err(NotEmpty) } }
+            What::Dir(d) => { self.may_remove(id)?; if !d.is_empty() { return Err(NotEmpty) } }
             _ if folder => return Err(NotFolder),
             _ => {}
         }
@@ -371,9 +375,12 @@ impl Computer {
         let (a, an) = place(self, from)?;
         if self.windows {
             let id = self.child(a, &an)?;
+            self.may_remove(id)?;
+            let b = place(self, to)?.0;
+            self.may_open(b, WRITE)?;
+            if b == id || self.dir(b).is_err() { return Err(Invalid) }
             self.may_move(id)?;
-            let (from, to): (Vec<_>, Vec<_>) = (names(from).map(lower).collect(), names(to).map(lower).collect());
-            if to.len() > from.len() && to.starts_with(&from) { return Err(Invalid) }
+            if self.under(b, id) { return Err(Access) }
         }
         let (b, bn) = place(self, to)?;
         self.rename((a, &an), (b, &bn), replace, now)
@@ -393,7 +400,7 @@ impl Computer {
                 if !replace { return Err(Exists) }
                 match &self.node(*old).what {
                     What::Dir(d) => { if !self.windows && self.under(id, *old) { return Err(NotEmpty) } if !folder { return Err(IsDir) } if !d.is_empty() { return Err(NotEmpty) } }
-                    _ => { if folder && !self.windows { return Err(NotDir) } if self.windows && self.open.values().any(|h| h.node == *old && h.access != 0 && h.share & DELETE == 0) { return Err(Access) } }
+                    _ => { if folder && !self.windows { return Err(NotDir) } if self.windows && self.open.values().any(|h| h.node == *old && h.access != 0 && (folder || h.share & DELETE == 0)) { return Err(Access) } }
                 }
                 self.take(b, key);
                 self.reap(*old);

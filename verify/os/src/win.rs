@@ -57,7 +57,7 @@ pub unsafe fn GetFileInformationByHandleEx(h: HANDLE, class: fs::FILE_INFO_BY_HA
 /// # Safety
 /// The buffer has `len` units.
 pub unsafe fn GetFinalPathNameByHandleW(h: HANDLE, out: *mut u16, len: u32, _: u32) -> u32 {
-    let name = call("name", |c, _| c.path(c.open.get(&id(h)).ok_or(Code::Broken)?.node).ok_or(Code::NoEntry));
+    let name = call("name", |c, _| { let n = c.open.get(&id(h)).ok_or(Code::Broken)?.node; Ok(c.path(n).unwrap_or_else(|| format!("/$Extend/$Deleted/{n:X}").into())) });
     match name {
         Err(e) => { set_error(&e); 0 }
         Ok(name) => {

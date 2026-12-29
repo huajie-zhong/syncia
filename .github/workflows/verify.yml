@@ -15,6 +15,7 @@ jobs:
       - uses: actions/cache@v4
         with: { path: "~/.cargo/registry\ntarget", key: "verify-${{ hashFiles('Cargo.lock') }}" }
       - run: cargo test --release --workspace && cargo run --release -- quick
+      - run: gunzip -c same/windows.txt.gz > small.txt && cargo run --release -p same -- check small.txt
       - run: cargo run --release -p whole -- cases && cargo run --release -p whole -- random 120 $GITHUB_RUN_NUMBER
       - run: sh tla/check.sh
       - uses: actions/upload-artifact@v4
@@ -48,7 +49,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo run --release -p same -- 60 ${{ github.run_number }} windows.txt
-      - run: cargo run --release -p same -- 2 1 small.txt && python -c "import base64, gzip; print('SMALL', base64.b64encode(gzip.compress(open('small.txt', 'rb').read(), 9)).decode())"
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: verify/windows.txt }
   same:
