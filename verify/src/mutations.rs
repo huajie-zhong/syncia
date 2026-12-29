@@ -37,16 +37,10 @@ pub const ALL: &[(&str, &str)] = &[
 /// Changes by cargo-mutants in recovery that the tests did not notice at first. `stages gaps` shows how far each gets.
 pub const GAPS: &[&str] = &["stopped", "again", "aside"];
 
-/// Not found by a fresh search of 2 million runs, and why. `mutants` fails if any other mistake is missed.
+/// Not found by the guided searches in 12 s each, and why. `mutants` fails if any other mistake is missed.
 pub const SURVIVE: &[(&str, &str)] = &[
-    ("count", "a real hole that needs about 12 events; TLC finds it in seconds, and cases/count-1.txt keeps it"),
-    ("open", "learned deletions are flushed at once now; without that, cases/open-1.txt shows it"),
-    ("open+teach", "a real hole, about one in 10 million random runs; cases/open-1.txt keeps it"),
-    ("teach", "a real hole, about one in 10 million random runs; cases/teach-1.txt keeps it"),
-    ("decided", "a real hole that Proptest finds in seconds, hunt.rs rarely; cases/decided-1.txt keeps it"),
-    ("reuse", "the receiver still compares its file with the version the batch names; without that, reuse+trust is found"),
-    ("trust", "checkpoints already tell that the agreed versions are equal; without them, count+trust is found"),
+    ("open", "learned deletions are flushed at once now; without that, open+teach is found"),
     ("choice", "the next synchronization makes a checkpoint anyway, and until then the outcome is the decision or a card"),
-    ("choice+trust", "the same"),
-
+    ("setback", "rare: a power cut on one laptop and an old image on the other; cases/setback-*.txt keep it"),
+    ("unflushed", "rare: found in 16 s once; cases/unflushed-*.txt keep it"),
 ];
