@@ -54,7 +54,7 @@ class Machine(Laptop):
         self.ssh(f"powershell -NoProfile -Command \"$a = Get-NetAdapter | Where-Object MacAddress -eq '52-54-00-09-00-0{i + 1}'; New-NetIPAddress -InterfaceIndex $a.ifIndex -IPAddress {self.address} -PrefixLength 24 | Out-Null; "
                  f"New-NetFirewallRule -DisplayName syncia -Program C:\\syncia\\syncia.exe -Action Allow | Out-Null\""); self.agent()
     def boot(self):
-        self.q = subprocess.Popen(['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '2560', '-drive', f'if=pflash,format=raw,readonly=on,file={vm.OVMF}', '-drive', f'if=pflash,format=raw,file={self.dir}/vars.fd',
+        self.q = subprocess.Popen(['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '1536', '-drive', f'if=pflash,format=raw,readonly=on,file={vm.OVMF}', '-drive', f'if=pflash,format=raw,file={self.dir}/vars.fd',
             '-drive', f'if=none,id=sys,file={self.dir}/disk.qcow2,format=qcow2,discard=unmap,cache=none', '-device', 'ide-hd,drive=sys,bus=ide.0,bootindex=1',
             '-netdev', f'user,id=n,hostfwd=tcp:127.0.0.1:{2230 + self.i}-:22', '-device', 'e1000e,netdev=n,mac=52:54:00:08:00:0' + str(self.i + 1),
             '-netdev', 'socket,id=lan,mcast=230.0.0.9:12390,localaddr=127.0.0.1', '-device', f'e1000e,id=wifi,netdev=lan,mac=52:54:00:09:00:0{self.i + 1}',
