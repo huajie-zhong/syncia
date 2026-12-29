@@ -13,8 +13,13 @@ pub struct Version {
     /// The power went before it was on disk, and no other laptop had it.
     gone: bool,
 }
+/// The person's list of what is not synced: a comment, and one line.
+pub const LIST: &str = ".synciaignore";
+fn hides(line: &str, path: &str) -> bool { match line.strip_prefix('/') { Some(dir) => path.strip_prefix(dir).is_some_and(|r| r.starts_with('/')), None => !line.is_empty() && path.split('/').any(|n| n == line) } }
 #[derive(Default)]
 pub struct Judge {
+    /// Every line that was in the list once. What it hid counts as new on both laptops afterwards.
+    pub lists: Vec<&'static str>,
     pub all: Vec<Version>,
     /// Paths where it is not clear what the person saw, for example in the moment when Syncia replaced the file. Nothing
     /// may be lost there, but Syncia may ask.
@@ -22,12 +27,15 @@ pub struct Judge {
     /// Which versions each laptop showed while all was quiet, and which the person replaced there.
     shown: [BTreeSet<usize>; 2],
     replaced: [BTreeSet<usize>; 2],
-    /// After a power cut Syncia may ask once more than needed.
+    /// After a power cut Syncia may ask once more than needed. Also if a line leaves the list while a change still waits,
+    /// for example for a large file: then everything is compared, and that cannot tell a change from an old version.
     pub cut: bool,
     /// So many versions there were when it was quiet the last time.
     old: usize,
     /// Syncia did not run here, or could not. What a person does then comes before it knows what it had put in place.
     pub unsure: [bool; 2],
+    /// Something cannot be read. If Syncia is also interrupted then, it may ask.
+    pub shut: bool,
 }
 impl Judge {
     fn find(&self, path: &str, text: &str) -> Option<usize> { self.all.iter().rposition(|v| v.path == path && v.text.as_deref() == Some(text)) }
@@ -54,15 +62,27 @@ impl Judge {
         let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
         for p in paths { if before.get(p) != after.get(p) { self.vague.insert(p.clone()); } }
         for &i in &self.shown[l] { let v = &self.all[i]; if !own.contains(v.text.as_ref().unwrap()) || after.get(&v.path) != v.text.as_ref() { self.replaced[l].insert(i); } }
-        for v in &mut self.all { match &v.text { Some(t) if !left.contains(t) => v.gone = true, None if v.by == l && !v.over => { self.vague.insert(v.path.clone()); } _ => {} } }
+        for v in &mut self.all { match &v.text { Some(t) if !left.contains(t) => v.gone = true,
+            // It was moved here, and that is undone.
+            Some(t) if v.by == l && before.get(&v.path) == Some(t) && after.get(&v.path) != Some(t) && after.values().any(|x| x == t) => v.gone = true, None if v.by == l && !v.over => { self.vague.insert(v.path.clone()); } _ => {} } }
     }
     /// The other laptop changed it at the same time. If a person moves it in the moment when that arrives, it may count as before or after.
-    pub fn racing(&self, l: usize, path: &str) -> bool { self.all[self.old..].iter().any(|v| v.path == path && v.by != l) }
+    pub fn racing(&self, l: usize, path: &str) -> bool { self.all.iter().enumerate().any(|(i, v)| v.path == path && v.by != l && v.text.is_some() && !self.shown[l].contains(&i) && (i >= self.old || !v.over)) }
     /// Syncia fails or ends on `l`, before it knows what a person did just now.
-    pub fn stops(&mut self, l: usize) { self.unsure[l] = true; for v in &self.all[self.old..] { if v.by == l { self.vague.insert(v.path.clone()); } } }
-    pub fn stuck(&mut self, dir: &str, here: &Files) { for v in &self.all { if v.path.strip_prefix(dir).is_some_and(|r| r.starts_with('/')) && v.text.is_some() && !v.over && !here.contains_key(&v.path) { self.vague.insert(v.path.clone()); } } }
+    pub fn stops(&mut self, l: usize) { self.unsure[l] = true; self.cut |= self.shut; for v in &self.all[self.old..] { if v.by == l { self.vague.insert(v.path.clone()); } } }
+    /// These are not there just now, because Syncia replaces them.
+    pub fn stuck(&mut self, dir: &str, here: &Files) -> Vec<String> {
+        let all: Vec<String> = self.all.iter().filter(|v| v.path.strip_prefix(dir).is_some_and(|r| r.starts_with('/')) && v.text.is_some() && !v.over && !here.contains_key(&v.path)).map(|v| v.path.clone()).collect();
+        self.vague.extend(all.iter().cloned());
+        all
+    }
     pub fn excuse(&mut self, path: &str) { self.vague.insert(path.into()); }
 
+    /// The list says that it is not synced. While there is a question about the list, all lines count that were in it.
+    pub fn hidden(&self, files: [&Files; 2], path: &str) -> bool {
+        let same = files[0].get(LIST) == files[1].get(LIST);
+        files[0].get(LIST).and_then(|t| t.lines().nth(1)).into_iter().filter(|_| same).chain(self.lists.iter().copied().filter(|_| !same)).any(|line| hides(line, path))
+    }
     /// At the very end, when both laptops had time to finish.
     pub fn check(&self, files: [&Files; 2], left: [&BTreeSet<String>; 2], asked: &BTreeSet<String>) -> Result<(), String> {
         let all = |t: &String| left.iter().any(|l| l.contains(t));
@@ -71,13 +91,15 @@ impl Judge {
         let paths: BTreeSet<&String> = files[0].keys().chain(files[1].keys()).chain(self.all.iter().map(|v| &v.path)).collect();
         for p in paths {
             let now = files.map(|f| f.get(p));
+            if self.hidden(files, p) { continue }
+            let vague = self.vague.contains(p) || self.lists.iter().any(|line| hides(line, p));
             if asked.contains(p) {
                 let heads: BTreeSet<&Option<String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| &v.text).collect();
-                if heads.len() < 2 && !self.cut && !self.vague.contains(p) { return Err(format!("ASKED without a reason: {p}: {:?} and {:?}", now[0], now[1])) }
+                if heads.len() < 2 && !self.cut && self.lists.len() < 2 && !vague { return Err(format!("ASKED without a reason: {p}: {:?} and {:?}", now[0], now[1])) }
                 continue
             }
             if now[0] != now[1] { return Err(format!("DIFFERENT: {p}: {:?} and {:?}", now[0], now[1])) }
-            if self.vague.contains(p) { continue }
+            if vague { continue }
             let heads: BTreeSet<Option<&String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| v.text.as_ref()).collect();
             if !heads.contains(&now[0]) && !(heads.is_empty() && now[0].is_none()) { return Err(format!("WRONG: {p} is {:?}, the person's last versions are {heads:?}", now[0])) }
             if heads.len() > 1 && heads.iter().filter(|h| h.is_some()).count() > 1 { return Err(format!("NOT TOLD: {p}: {heads:?}")) }

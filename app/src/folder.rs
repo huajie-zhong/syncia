@@ -16,6 +16,8 @@ const QUIET: Time = Duration::from_secs(2);
 const MOST: Time = Duration::from_secs(10);
 /// A file that a program has open is tried again after this time.
 const RETRY: Time = Duration::from_secs(30);
+/// Every further time takes twice as long, up to this.
+const PATIENT: Time = Duration::from_secs(300);
 /// For files that may be open in a program: NTFS says late what is written into them.
 const AGAIN: Time = Duration::from_secs(60);
 /// How long after the last round what landed is made durable, and the old files go to history.
@@ -102,6 +104,8 @@ struct Timers {
     /// The first change that was not looked at.
     since: Option<Time>,
     retry: Option<Time>,
+    /// How long that waits.
+    wait: Time,
     settle: Option<Time>,
     tidy: Option<Time>,
     reopen: Option<Time>,
@@ -375,8 +379,9 @@ impl Folder {
                     self.again |= news && left != self.left;
                     // One of these changed while the round ran, so the other laptop shows an old version.
                     self.again |= left.iter().any(|(path, row)| row.card.is_some() && self.shown.iter().any(|was| was.0 == *path && was.1 != row.here()));
+                    self.timers.wait = if left == self.left { (self.timers.wait * 2).clamp(RETRY, PATIENT) } else { RETRY };
                     self.left = left;
-                    self.timers.retry = news.then_some(now + RETRY)
+                    self.timers.retry = news.then_some(now + self.timers.wait)
                 }
             }
             Talk::Round(..) => {}

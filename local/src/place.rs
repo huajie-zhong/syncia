@@ -378,7 +378,10 @@ impl Place {
         for path in std::mem::take(&mut self.denied) {
             let row = self.records.row(&path)?;
             match self.root.stat(path.bytes()) {
-                Ok(None) => {}
+                Ok(None) if row.seen.is_none() => {}
+                Ok(None) => {
+                    self.pending.insert(path);
+                }
                 Ok(sig) if row.seen.is_some_and(|s| s.sig == sig) => {
                     if row.open() && self.root.read(path.bytes()).is_err() {
                         self.denied.insert(path);

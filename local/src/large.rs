@@ -128,10 +128,17 @@ impl Place {
         Ok(())
     }
 
+    /// The person's file. `None` also if it cannot be read now.
+    fn readable_now(&mut self, path: &Path) -> Result<Option<crate::files::Open>> {
+        match self.root.read(path.bytes()) {
+            Err(e) if e.one_file => Ok(None),
+            other => other,
+        }
+    }
     /// The person's file, if it still is what was offered.
     fn offered(&mut self, want: &Want) -> Result<Option<crate::files::Open>> {
         let Some(Seen { sig: Some(sig), hash }) = self.records.row(&want.path)?.seen else { return Ok(None) };
-        let file = self.root.read(want.path.bytes())?;
+        let file = self.readable_now(&want.path)?;
         Ok(match file {
             Some(file) if hash == want.hash && file.sig()? == sig => Some(file),
             _ => None,
@@ -156,7 +163,7 @@ impl Place {
     pub fn missing(&mut self, want: &Want, first: u32, sums: &[Sum]) -> Result<Vec<u32>> {
         let mut part = self.part(want)?;
         part.set_len(want.len)?;
-        let own = self.root.read(want.path.bytes())?;
+        let own = self.readable_now(&want.path)?;
         let mut missing = vec![];
         for (i, want) in (first..).zip(sums) {
             let at = i as u64 * BLOCK as u64;

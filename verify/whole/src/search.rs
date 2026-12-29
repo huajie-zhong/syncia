@@ -12,13 +12,14 @@ const DIRS: &[Name] = &["d", "e", "e/f", "h"];
 /// What people and programs do.
 pub fn edit(d: &mut Dice) -> Op {
     let (l, p) = (d.roll(2) as usize, d.one(FILES));
-    match d.roll(16) {
+    match d.roll(17) {
         0..=6 => Save { l, p, how: d.one(&[How::Over, How::New, How::Large]) },
         7..=8 => Delete { l, p },
         9 => Move { l, p, to: d.one(FILES) },
         10..=11 => Move { l, p: d.one(DIRS), to: d.one(DIRS) },
         12 => DeleteDir { l, p: d.one(DIRS) },
         13..=14 => Open { l, p, kind: d.roll(2) == 0 },
+        15 => List { l, what: d.one(&["", "/d", "b", "/e/f"]) },
         _ => Close { l },
     }
 }

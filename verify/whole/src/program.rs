@@ -8,7 +8,7 @@ pub const BESIDE: &str = "home/files.syncia";
 pub const LARGE: usize = 40;
 
 pub enum What { Changed, Up(u32), Down, Peer(Vec<u8>), Tick, Answer(Keep) }
-pub struct State { pub done: bool, pub questions: Vec<Vec<u8>>, pub denied: Vec<Vec<u8>>, pub error: Option<String> }
+pub struct State { pub done: bool, pub waits: u32, pub questions: Vec<Vec<u8>>, pub denied: Vec<Vec<u8>>, pub error: Option<String> }
 trait Runs { fn step(&mut self, now: Duration, what: What) -> Vec<Vec<u8>>; fn next(&self) -> Option<Duration>; fn state(&self) -> State; fn show(&self, m: &[u8]) -> String; fn close(self: Box<Self>) -> Result<(), String>; }
 
 macro_rules! system { ($name:ident, $folder:ident, $local:ident, $top:literal) => { mod $name {
@@ -29,7 +29,7 @@ macro_rules! system { ($name:ident, $folder:ident, $local:ident, $top:literal) =
             self.0.step(now, event).iter().map(|t| postcard::to_stdvec(t).unwrap()).collect()
         }
         fn next(&self) -> Option<Duration> { self.0.next() }
-        fn state(&self) -> State { State { done: self.0.done(), questions: self.0.questions().iter().map(|q| q.path.bytes().to_vec()).collect(), denied: self.0.denied().iter().map(|p| p.bytes().to_vec()).collect(), error: self.0.error.clone() } }
+        fn state(&self) -> State { State { done: self.0.done(), waits: self.0.state().open, questions: self.0.questions().iter().map(|q| q.path.bytes().to_vec()).collect(), denied: self.0.denied().iter().map(|p| p.bytes().to_vec()).collect(), error: self.0.error.clone() } }
         fn show(&self, m: &[u8]) -> String { format!("{:?}", postcard::from_bytes::<Talk>(m).unwrap()) }
         fn close(self: Box<Self>) -> Result<(), String> { self.0.close() }
     }

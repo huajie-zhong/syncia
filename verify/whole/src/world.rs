@@ -1,5 +1,5 @@
 //! Two laptops, the network between them, and all that people, programs and the hardware do meanwhile.
-use crate::{judge::{Files, Judge}, program::{Program, What, BESIDE, LARGE, ROOT}};
+use crate::{judge::{Files, Judge, LIST}, program::{Program, What, BESIDE, LARGE, ROOT}};
 use sim_os::kernel::{self, computer, world, Code, Computer, Verdict, TOP};
 use std::{cell::RefCell, collections::{BTreeSet, VecDeque}, rc::Rc, time::Duration};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,8 @@ pub type Name = &'static str;
 #[serde(bound(deserialize = "'de: 'static"))]
 pub enum Op {
     Save { l: usize, p: Name, how: How },
+    /// The person's list of what is not synced gets this line.
+    List { l: usize, what: Name },
     Delete { l: usize, p: Name },
     /// A file or a folder.
     Move { l: usize, p: Name, to: Name },
@@ -110,11 +112,13 @@ impl Now {
     /// `Err`: later.
     fn act(&mut self, op: &Op) -> Result<(), Code> {
         // Nobody works in a folder that is not there.
-        if let Save { l, .. } | Delete { l, .. } | Move { l, .. } | DeleteDir { l, .. } | Open { l, .. } | Close { l } = op { if computer(*l, |c, _| c.off) || !self.quiet && computer(*l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { return Err(Code::NoEntry) } }
+        if let Save { l, .. } | List { l, .. } | Delete { l, .. } | Move { l, .. } | DeleteDir { l, .. } | Open { l, .. } | Close { l } = op { if computer(*l, |c, _| c.off) || !self.quiet && computer(*l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { return Err(Code::NoEntry) } }
         match op.clone() {
-            Save { l, p, how } => {
+            Save { .. } | List { .. } => {
+                let (l, p, how) = match *op { Save { l, p, how } => (l, p, how), List { l, .. } => (l, LIST, How::New), _ => unreachable!() };
                 let saw = self.saw(l, p);
-                let text = self.text(l);
+                let mut text = self.text(l);
+                if let List { what, .. } = op { text = format!("# {text}\n{what}\n"); self.judge.lists.push(what) }
                 let bytes = if how == How::Large { long(&text) } else { text.clone() };
                 let id = kernel::handle();
                 computer(l, |c, now| {
@@ -143,9 +147,10 @@ impl Now {
             Move { l, p, to } => {
                 let (before, from) = computer(l, |c, _| (files(c, ROOT), c.find(TOP, full(p).as_bytes(), false)));
                 from?;
+                for path in self.judge.stuck(p, &before) { self.judge.excuse(&path.replacen(p, to, 1)) }
                 computer(l, |c, now| { let (a, an) = split(p); let (b, bn) = split(to); let a = c.find(TOP, full(a).as_bytes(), true)?; if c.child(a, an.as_bytes()).is_err() { return Err(Code::NoEntry) } let b = dir(c, &full(b), now)?; c.rename((a, an.as_bytes()), (b, bn.as_bytes()), false, now) })?;
                 let below = format!("{p}/");
-                for (path, text) in &before { let new = if path == p { to.to_string() } else if let Some(rest) = path.strip_prefix(&below) { format!("{to}/{rest}") } else { continue }; if new.contains("~.swp") { continue } if self.judge.racing(l, path) { self.judge.excuse(&new) } self.judge.act(l, path, Some(text), None); self.judge.act(l, &new, None, Some(text)); for h in &mut self.held { if h.0 == l && h.1 == *path { self.judge.excuse(path); self.judge.excuse(&new); h.1 = new.clone() } } }
+                for (path, text) in &before { let new = if path == p { to.to_string() } else if let Some(rest) = path.strip_prefix(&below) { format!("{to}/{rest}") } else { continue }; if new.contains("~.swp") { continue } if self.judge.racing(l, path) { self.judge.excuse(&new); self.judge.excuse(path) } self.judge.act(l, path, Some(text), None); self.judge.act(l, &new, None, Some(text)); for h in &mut self.held { if h.0 == l && h.1 == *path { self.judge.excuse(path); self.judge.excuse(&new); h.1 = new.clone() } } }
             }
             DeleteDir { l, p } => {
                 let below = format!("{p}/");
@@ -176,7 +181,8 @@ impl Now {
                 computer(l, |c, now| { let n = c.find(TOP, full(p).as_bytes(), true)?; c.rights(n, 0, now) })?;
                 // Syncia is just replacing one of its files, and can neither go on nor back.
                 let here = computer(l, |c, _| files(c, ROOT));
-                self.judge.stuck(p, &here)
+                self.judge.stuck(p, &here);
+                self.judge.shut = true
             }
             Free { l, p } => computer(l, |c, now| { let n = c.find(TOP, full(p).as_bytes(), true)?; let m = if matches!(c.node(n).what, kernel::What::Dir(_)) { 0o755 } else { 0o644 }; c.rights(n, m, now) })?,
             Full { l } => computer(l, |c, _| c.full = true),
@@ -337,14 +343,21 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
     let hours = 3;
     all.until(now, trace, Duration::from_secs(3600 * hours), clock() + Duration::from_secs(3600 * hours));
     let calls = now.borrow().calls - calls;
-    if calls > 100 * hours { return Err(format!("BUSY: {calls} calls in {hours} hours without any change")) }
+    // Unless something waits for a file that is in use, or for an answer about the list.
+    let most = if states.iter().all(|s| s.waits == 0) { 100 } else { 4000 };
+    if calls > most * hours { return Err(format!("BUSY: {calls} calls in {hours} hours without any change")) }
     // A person answers, and then both are the same.
     if !asked.is_empty() {
-        all.step(0, What::Answer(Keep::Mine));
-        let end = clock() + Duration::from_secs(900);
-        while !all.until(now, trace, Duration::from_secs(100), end) || !all.on.iter().flatten().all(|p| p.state().done) { if now.borrow().endless { return Ok(()) } if clock() > end { return Err("NOT DONE after the answers".into()) } }
+        // An answer about the list can bring up other questions.
+        let end = clock() + Duration::from_secs(9000);
+        let finished = |all: &Laptops| all.on.iter().flatten().all(|p| p.state().done);
+        while !finished(&all) {
+            all.step(0, What::Answer(Keep::Mine));
+            all.until(now, trace, Duration::from_secs(100), end); if now.borrow().endless { return Ok(()) } if clock() > end { return Err("NOT DONE after the answers".into()) }
+        }
         let g = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));
-        if g[0] != g[1] { return Err(format!("DIFFERENT after the answers: {:?} and {:?}", g[0], g[1])) }
+        let shown = |l: usize| -> Files { g[l].iter().filter(|(p, _)| !now.borrow().judge.hidden([&g[0], &g[1]], p)).map(|(p, t)| (p.clone(), t.clone())).collect() };
+        if shown(0) != shown(1) { return Err(format!("DIFFERENT after the answers: {:?} and {:?}", g[0], g[1])) }
         for p in &asked { if g[0].get(p) != f[0].get(p) { return Err(format!("WRONG ANSWER: {p} is {:?}, not {:?}", g[0].get(p), f[0].get(p))) } }
     }
     for p in all.on { p.unwrap().close().map_err(|e| format!("END: {e}"))? }
