@@ -378,6 +378,7 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
     let states: Vec<_> = all.on.iter().flatten().map(|p| p.state()).collect();
     if trace { println!("  laptop 0: {:?}\n  laptop 1: {:?}", f[0], f[1]) }
     let asked: BTreeSet<String> = states.iter().flat_map(|s| &s.questions).map(|q| String::from_utf8_lossy(q).into_owned()).collect();
+    if trace && !asked.is_empty() { println!("  questions: {asked:?}") }
     if let Some(d) = states.iter().flat_map(|s| &s.denied).next() { return Err(format!("STILL DENIED: {}", String::from_utf8_lossy(d))) }
     now.borrow().judge.check([&f[0], &f[1]], [&left[0], &left[1]], &asked)?;
     // From now on nothing happens, so Syncia has almost nothing to do.
@@ -401,7 +402,7 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
             all.until(now, trace, Duration::from_secs(100), end); if now.borrow().endless { return Ok(()) } if real() > end { return Err("NOT DONE after the answers".into()) }
         }
         let g = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));
-        let shown = |l: usize| -> Files { g[l].iter().filter(|(p, _)| !now.borrow().judge.hidden([&g[0], &g[1]], p)).map(|(p, t)| (p.clone(), t.clone())).collect() };
+        let shown = |l: usize| -> Files { g[l].iter().filter(|(p, _)| !now.borrow().judge.hidden([&g[0], &g[1]], p, false)).map(|(p, t)| (p.clone(), t.clone())).collect() };
         if shown(0) != shown(1) { return Err(format!("DIFFERENT after the answers: {:?} and {:?}", g[0], g[1])) }
         for p in &asked { if g[0].get(p) != f[0].get(p) { return Err(format!("WRONG ANSWER: {p} is {:?}, not {:?}", g[0].get(p), f[0].get(p))) } }
     }

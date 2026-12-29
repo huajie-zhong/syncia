@@ -87,8 +87,9 @@ impl Judge {
     pub fn excuse(&mut self, path: &str) { self.vague.insert(path.into()); }
 
     /// The list says that it is not synced. While there is a question about the list, all lines count that were in it.
-    pub fn hidden(&self, files: [&Files; 2], path: &str) -> bool {
-        let same = files[0].get(LIST) == files[1].get(LIST);
+    /// `asked`: a question about the list itself. Until somebody answers, what the old one hid stays hidden.
+    pub fn hidden(&self, files: [&Files; 2], path: &str, asked: bool) -> bool {
+        let same = !asked && files[0].get(LIST) == files[1].get(LIST);
         files[0].get(LIST).and_then(|t| t.lines().nth(1)).into_iter().filter(|_| same).chain(self.lists.iter().copied().filter(|_| !same)).any(|line| hides(line, path))
     }
     /// At the very end, when both laptops had time to finish.
@@ -99,7 +100,7 @@ impl Judge {
         let paths: BTreeSet<&String> = files[0].keys().chain(files[1].keys()).chain(self.all.iter().map(|v| &v.path)).collect();
         for p in paths {
             let now = files.map(|f| f.get(p));
-            if self.hidden(files, p) { continue }
+            if self.hidden(files, p, asked.contains(LIST)) { continue }
             let vague = self.vague.contains(p) || self.lists.iter().any(|line| hides(line, p));
             if asked.contains(p) {
                 let heads: BTreeSet<&Option<String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| &v.text).collect();
