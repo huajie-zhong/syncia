@@ -63,7 +63,7 @@ impl Oracle {
     /// A file made in the moment between "old one out" and "new one in", and deleted again before Syncia ran: nothing on the disk tells it from an unfinished swap.
     pub fn never_was(&mut self, l: usize, p: usize, aside: Tag) { self.side[l].now[p] = self.lift(aside.0, l) }
     /// A power cut undid the deletion that a batch had started from, and the person deleted the file again before Syncia ran: the disk looks as if the batch had never begun.
-    pub fn never_there(&mut self, l: usize, p: usize) { let now = self.side[l].now[p]; if let Some(v) = (0..now).rev().find(|&v| { let x = &self.all[v as usize]; x.path == p && x.content == 0 && x.seen == [true; 2] }) { self.side[l].now[p] = v; self.side[l].promised[p] = None } }
+    pub fn never_there(&mut self, l: usize, p: usize) { let now = self.side[l].now[p]; if let Some(v) = (0..now).rev().find(|&v| { let x = &self.all[v as usize]; x.path == p && x.content == 0 && x.seen == [true; 2] && self.from(now, v) }) { self.side[l].now[p] = v; self.side[l].promised[p] = None } }
     /// What laptop 0 knows of path p. `heard` false: the version that both became is not known there yet.
     pub fn tell(&mut self, p: usize, v: u16, heard: bool) { let now = self.side[0].now[p]; if !heard { self.all[now as usize].seen[0] = self.all[now as usize].by == Some(0) && !self.all[now as usize].joined } self.side[0].now[p] = v; self.all[v as usize].seen[0] = true }
     /// After a power cut, a return to the older text looks like a landing that was undone. Only the file's times would tell, and they are not modelled.
