@@ -17,20 +17,29 @@ class Laptop:
         try:
             for line in lines:
                 x = json.loads(line)
-                if x['ev'] == 'over': self.must.discard(x['token'])
+                if x['ev'] in ('over', 'drop'): self.must.discard(x['token'])
                 if x['ev'] == 'saved': self.must.add(x['token']); saves[0] += 1
                 if x['ev'] == 'out': out.put(x['out'])
-                else: self.tell('ack')
+                elif x['ev'] != 'drop': self.tell('ack')
         except (OSError, ValueError): pass
     def tell(self, do, **x):
         try: self.wire.sendall((json.dumps(dict(x, do=do)) + '\n').encode())
         except OSError: pass
     def ask(self, do, limit=120, **x): self.tell(do, **x); return self.out.get(timeout=limit)
+    def quiet(self, do, **x): self.ask('pause'); self.ask(do, **x); self.ask('go')
+    def away(self, seconds): self.quiet('away', seconds=min(seconds, 12))     # the folder is renamed and comes back
+    def most(self, _): self.quiet('most')                                 # nearly all files are deleted
+    def wipe(self, seconds):                                              # the folder is removed; later a person connects the new one
+        other = laptops[1 - self.i]; other.ask('pause'); self.ask('pause'); time.sleep(4); had = other.ask('dump')['files']      # what is on its way arrives first
+        self.ask('wipe'); time.sleep(3 + min(seconds, 12)); error = self.say('status')[1]; gone = set(had) - set(other.ask('dump')['files']); other.ask('go')
+        if gone: problems.append(f'laptop {self.i} lost its folder, and {len(gone)} of {len(had)} files are gone from the other')
+        if 'is not there' not in error: problems.append(f'laptop {self.i} has no folder and says: {error}')
+        self.ask('kill'); self.say('remove', 'Work'); self.say('add', 'Work', self.root); self.ask('start'); self.ask('go')
     def say(self, *args): return self.ask('say', args=args)
 
 class Local(Laptop):
-    kinds = ['kill', 'sleep']; host = '127.0.0.1'
-    def __init__(self, i, exe): super().__init__(i); self.exe, self.top = exe, f'{TOP}/{i}'; self.address = '127.0.0.1'; self.port = 47311 + i; self.agent()
+    kinds = ['kill', 'sleep', 'away', 'wipe', 'most', 'full']; host = '127.0.0.1'
+    def __init__(self, i, exe): super().__init__(i); self.exe, self.top = exe, f'{TOP}/{i}'; self.address = '127.0.0.1'; self.port = 47311 + i + 10 * int(os.environ.get('PORTS', 0)); self.root = self.top + '/Work'; self.agent()
     def agent(self):
         self.here.clear(); wrap = f'{TOP}/run{self.i}'; open(wrap, 'w').write(f'#!/bin/sh\n[ "$1" = run ] && set -- run --port {self.port}\nexec {self.exe} "$@"\n'); os.chmod(wrap, 0o700)
         self.p = subprocess.Popen([sys.executable, HERE + '/agent.py', f'127.0.0.1:{port}', str(self.i), wrap, self.top]); self.here.wait(20)
@@ -39,17 +48,25 @@ class Local(Laptop):
         for p in pid: os.kill(p, signal.SIGSTOP)
         time.sleep(seconds)
         for p in pid: os.kill(p, signal.SIGCONT)
+    def full(self, seconds):                                              # only if TMPDIR is a small disk
+        if shutil.disk_usage(TOP).total > 1 << 30: return
+        with open(TOP + '/filler', 'wb', buffering=0) as f:
+            try:
+                while f.write(bytes(1 << 16)): pass
+            except OSError: pass
+            time.sleep(seconds)
+        os.remove(TOP + '/filler')
     def child(self, p):
         try: return int(open(f'/proc/{p}/stat').read().rsplit(')', 1)[1].split()[1]) == self.p.pid
         except OSError: return False
     def end(self): self.tell('kill'); time.sleep(.5); self.p.kill(); self.p.wait()
 
 class Machine(Laptop):
-    kinds = ['kill', 'sleep', 'net', 'net', 'power']; host = '10.0.2.2'
+    kinds = ['kill', 'sleep', 'net', 'net', 'power', 'away', 'wipe', 'most']; host = '10.0.2.2'
     def __init__(self, i, exe):
-        super().__init__(i); self.dir = f'{vm.VM}/two{i}'; self.address = f'10.9.0.{i + 1}'; self.port = 47653; shutil.rmtree(self.dir, ignore_errors=True); os.makedirs(self.dir)
+        super().__init__(i); self.dir = f'{vm.VM}/two{i}'; self.address = f'10.9.0.{i + 1}'; self.port = 47653; self.root = 'C:/two/Work'; shutil.rmtree(self.dir, ignore_errors=True); os.makedirs(self.dir)
         shutil.copy(vm.VM + '/vars.fd', self.dir + '/vars.fd'); vm.sh('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', vm.VM + '/windows.qcow2', '-F', 'qcow2', self.dir + '/disk.qcow2')
-        self.boot(); self.ssh('attrib -R C:\\syncia\\*.*'); vm.sh('scp', *vm.SSH, '-P', str(2230 + i), exe, HERE + '/agent.py', 'Administrator@127.0.0.1:C:/syncia/')
+        self.boot(); self.ssh('attrib -R C:\\syncia\\*.*'); vm.sh('scp', *vm.SSH, '-P', str(2230 + i), exe, HERE + '/agent.py', HERE + '/../compare/compare.py', 'Administrator@127.0.0.1:C:/syncia/')
         if os.path.basename(exe) != 'syncia.exe': raise SystemExit('the program must be named syncia.exe')
         self.ssh(f"powershell -NoProfile -Command \"$a = Get-NetAdapter | Where-Object MacAddress -eq '52-54-00-09-00-0{i + 1}'; New-NetIPAddress -InterfaceIndex $a.ifIndex -IPAddress {self.address} -PrefixLength 24 | Out-Null; "
                  f"New-NetFirewallRule -DisplayName syncia -Program C:\\syncia\\syncia.exe -Action Allow | Out-Null\""); self.agent()
@@ -92,7 +109,9 @@ def settle(laptops):
         if code == 13: laptops[0].say('answer', '1', rng.choice(['here', 'there'])); asked += 1
         else: time.sleep(.3)
         if time.time() - t > 180: print(text, laptops[1].say('status')[1], *(l.ask('dump')['log'] for l in laptops)); return False
-    dumps = [l.ask('dump') for l in laptops]; bad = []
+    dumps = [l.ask('dump') for l in laptops]; bad = list(problems)
+    before = [l.ask('cpu') for l in laptops]; time.sleep(2); used = [l.ask('cpu') - b for l, b in zip(laptops, before)]
+    if max(used) > .2: bad.append(('CPU time in 2 s without changes', used))
     if dumps[0]['files'] != dumps[1]['files']: bad.append(('different', [sorted(set(a['files'].items()) - set(b['files'].items()))[:4] for a, b in (dumps, dumps[::-1])]))
     for l, d in zip(laptops, dumps):
         there = {*d['files'].values(), *d['kept']}; lost = l.must - there
@@ -104,7 +123,7 @@ def settle(laptops):
     return not bad
 
 def main(kind, exe, seconds='60', seed='1'):
-    global TOP, port, vm, rng
+    global TOP, port, vm, rng, laptops
     rng = random.Random(int(seed)); s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(4); port = s.getsockname()[1]
     TOP = tempfile.mkdtemp(prefix='two-') if kind == 'local' else None
     if kind == 'vm': import vm
@@ -113,14 +132,15 @@ def main(kind, exe, seconds='60', seed='1'):
             wire, _ = s.accept(); lines = wire.makefile('r', encoding='utf-8')
             threading.Thread(target=people[json.loads(lines.readline())['me']].listen, args=(wire, lines), daemon=True).start()
     threading.Thread(target=accept, daemon=True).start(); make = Local if kind == 'local' else Machine
+    pairing = 47001 + int(os.environ.get('PORTS', 0))
     try:
         ts = [threading.Thread(target=make, args=(i, os.path.abspath(exe))) for i in (0, 1)]; [t.start() for t in ts]; [t.join() for t in ts]
         laptops = [people[0], people[1]]; assert all(l.here.is_set() for l in laptops)
-        code = laptops[0].ask('show', args=['pair', '--port', '47001']).split()[-1]; at = [f'{laptops[0].address}:47001'] if kind == 'local' else []
+        code = laptops[0].ask('show', args=['pair', '--port', str(pairing)]).split()[-1]; at = [f'{laptops[0].address}:{pairing}'] if kind == 'local' else []
         print(laptops[1].say('pair', code, *at)[1].strip())            # on the network of the machines it finds the other by itself
         for l in laptops:
             if kind == 'local': print(l.say('at', f'127.0.0.1:{laptops[1 - l.i].port}')[1].strip())
-            print(l.say('add', 'Work', ('C:/two' if kind == 'vm' else l.top) + '/Work')[1].strip())
+            print(l.say('add', 'Work', l.root)[1].strip())
         laptops[0].ask('put', files=3000); t = time.time()
         for l in laptops: l.ask('start')
         while laptops[1].ask('count') < 3000 and time.time() - t < 170: time.sleep(.2)
@@ -140,5 +160,6 @@ def main(kind, exe, seconds='60', seed='1'):
             except Exception as e: print(e)
         if TOP: shutil.rmtree(TOP, ignore_errors=True)
 
+problems, laptops = [], []
 saves, done, people = [0], collections.Counter(), {}
 if __name__ == '__main__': sys.exit(main(*sys.argv[1:]) if len(sys.argv) > 2 else __doc__)

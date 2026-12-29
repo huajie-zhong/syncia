@@ -14,7 +14,7 @@ if ($Kind -eq 'new') {
     fsutil fsinfo ntfsinfo T: | Select-Object -First 8
     exit
 }
-$env:CUT_MISTAKE = "$Variant".Split(':')[1]; if (-not $env:CUT_MISTAKE) { Remove-Item env:CUT_MISTAKE }
+$env:CUT_MISTAKE = "$Variant".Split(':')[1]; if (-not $env:CUT_MISTAKE) { Remove-Item env:CUT_MISTAKE -ErrorAction Ignore }
 if ($Kind -eq 'write') {
     $env:CUT_DIR = 'T:\'; $env:CUT_SEED = $Seed; $env:CUT_STEPS = $Batches; $env:CUT_HOST = $More
     C:\syncia\cut.exe cut_write --exact --ignored --nocapture

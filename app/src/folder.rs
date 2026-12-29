@@ -1,7 +1,7 @@
 //! One synced folder: decides when to look, when to talk, and what to do about large files. It has no thread and no
 //! clock of its own: `step` is told what happened and when, and `next` says when it wants to be called again.
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
     time::Duration,
 };
@@ -411,9 +411,12 @@ impl Folder {
     }
     pub fn questions(&self) -> Vec<Question> {
         let Some((place, _)) = &self.on else { return vec![] };
+        // An answer waits until the round has ended.
+        let given: BTreeSet<&Path> = self.answers.iter().flat_map(|a| &a.0).map(|q| &q.path).collect();
         let question = |(path, row): (Path, Row)| {
             let there = row.card?;
-            Some(Question { path, here: row.here(), there, answered: row.choice.is_some() })
+            let answered = row.choice.is_some() || given.contains(&path);
+            Some(Question { path, here: row.here(), there, answered })
         };
         place.open_rows().into_iter().filter_map(question).collect()
     }

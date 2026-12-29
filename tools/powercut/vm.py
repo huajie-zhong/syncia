@@ -86,6 +86,7 @@ def run(name, seed, batches, variant=''):
     open(d + '/data', 'wb').truncate(SIZE << 20); open(d + '/log', 'wb').close()
     q = start(overlay(), '-blockdev', f'driver=file,filename={d}/data,node-name=d,discard=unmap', '-blockdev', f'driver=file,filename={d}/log,node-name=l',
               '-blockdev', 'driver=blklogwrites,file=d,log=l,node-name=w,discard=unmap', *DISKS[os.environ.get('DISK', 'sata')])
+    l = None
     try:
         wait_ssh(q, 10); copy(HERE + '/crash.py', HERE + '/disks.ps1'); print(ssh('powershell -NoProfile -File C:\\syncia\\disks.ps1 new'))
         l = subprocess.Popen([sys.executable, HERE + '/cut.py', 'listen', '7100', d + '/log', d + '/acks.json']); time.sleep(1); t = time.time()
@@ -94,7 +95,9 @@ def run(name, seed, batches, variant=''):
         else: ssh(f'C:\\syncia\\python\\python.exe C:\\syncia\\crash.py run T:/ {seed} {batches} 10.0.2.2:7100 {variant}')
         l.wait(30)
         print(f'{batches} batches in {time.time() - t:.0f} s')
-    finally: q.kill(); q.wait()
+    finally:
+        q.kill(); q.wait()
+        if l: l.kill()
     json.dump({'seed': seed, 'batches': batches, 'variant': variant}, open(d + '/run.json', 'w'))
 
 def look(name, count, k):

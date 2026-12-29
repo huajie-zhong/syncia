@@ -2,7 +2,10 @@
 
 The host decides; this reports each save before and after it, so that the host knows what must survive.
 """
-import json, os, queue, random, socket, subprocess, sys, threading, time, zlib
+import json, os, queue, random, shutil, socket, subprocess, sys, threading, time, zlib
+
+sys.path += [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.abspath(__file__)) + '/../compare']
+from compare import cost
 
 host, me, exe, top = sys.argv[1], sys.argv[2], sys.argv[3], os.path.abspath(sys.argv[4])
 root, env = top + '/Work', dict(os.environ, SYNCIA_HOME=top + '/home'); os.makedirs(root, exist_ok=True)
@@ -30,7 +33,11 @@ def one(n):
         return
     os.makedirs(os.path.dirname(at), exist_ok=True)
     where = at if kind < 5 else at + '.tmp~'                         # programs write in place, or beside and then rename
-    with open(where, 'wb') as f: f.write(full(new)); f.flush(); os.fsync(f.fileno())
+    try:
+        with open(where, 'wb') as f: f.write(full(new)); f.flush(); os.fsync(f.fileno())
+    except OSError as e:
+        if e.errno == 28: os.remove(where)                       # the disk is full: programs do not leave half a file
+        raise
     if where != at:
         send(ev='over', token=read(at)); acks.get(); os.replace(where, at)
     send(ev='saved', token=new); acks.get()
@@ -43,7 +50,7 @@ def work():
                 n += 1
                 try: one(n)
                 except OSError as e:
-                    if e.errno not in (2, 13, 22): raise             # another program has it: a person would try again
+                    if e.errno not in (2, 13, 22, 28): raise             # another program has it: a person would try again
 threading.Thread(target=work, daemon=True).start()
 
 send(ev='hello', me=int(me))
@@ -64,6 +71,13 @@ for line in lines:
     if do == 'put':
         for i in range(x['files']):
             at = f'{root}/many/{i % 50}/{i}'; os.makedirs(os.path.dirname(at), exist_ok=True); open(at, 'wb').write(full(f'many-{i}'))
+    if do == 'cpu': out = cost(program.pid)[0]
+    # The person stops working for these; `pause` came before.
+    if do == 'away': os.rename(root, root + '.away'); time.sleep(x['seconds']); os.rename(root + '.away', root)
+    if do in ('wipe', 'most'):
+        for path, t in tree(root).items():
+            if do == 'wipe' or rng.random() < .97: send(ev='drop', token=t); os.remove(f'{root}/{path}')
+        if do == 'wipe': shutil.rmtree(root, ignore_errors=True)
     if do == 'count': out = sum(len(f) for _, _, f in os.walk(root + '/many'))
     if do == 'dump':
         side = f'{top}/.syncia/Work'; out = {'files': tree(root), 'kept': [t for d in ('history', 'work') for t in tree(f'{side}/{d}').values()], 'log': open(top + '/log').read()[-1500:]}
