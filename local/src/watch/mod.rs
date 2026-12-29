@@ -71,7 +71,7 @@ impl Watch {
     pub fn take(&self) -> Marks {
         let mut state = lock(&self.0);
         let State { source, marks, .. } = &mut *state;
-        source.drain(marks);
+        source.drain_all(marks);
         std::mem::take(marks)
     }
 }

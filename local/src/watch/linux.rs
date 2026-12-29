@@ -85,6 +85,10 @@ impl Source {
             let _ = inotify::remove_watch(&self.events, id); // it may be gone
         }
     }
+    /// An event is there before the call that caused it returns.
+    pub fn drain_all(&mut self, marks: &mut Marks) {
+        self.drain(marks)
+    }
     pub fn drain(&mut self, marks: &mut Marks) {
         marks.lost |= self.too_many;
         let mut buffer = [MaybeUninit::uninit(); 1 << 16];

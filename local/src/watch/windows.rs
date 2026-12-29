@@ -72,6 +72,20 @@ impl Source {
         let ok = unsafe { ReadDirectoryChangesW(self.root.as_raw_handle(), self.buffer.as_mut_ptr() as _, bytes, 1, WHAT, std::ptr::null_mut(), &mut *self.request, None) };
         if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
     }
+    /// Everything that happened before this call. Windows fills in the answer to a request only when the thread that
+    /// made it runs again, so a change that is over may still look like none. Taking the request back waits for that,
+    /// and what comes after it is kept for the next one.
+    pub fn drain_all(&mut self, marks: &mut Marks) {
+        let mut n = 0;
+        if !self.dead && std::env::var("NO_BARRIER").is_err() {
+            // SAFETY: the request was made with this handle; it may have ended already.
+            unsafe {
+                CancelIoEx(self.root.as_raw_handle(), &*self.request);
+                GetOverlappedResult(self.root.as_raw_handle(), &*self.request, &mut n, 1);
+            }
+        }
+        self.drain(marks)
+    }
     pub fn drain(&mut self, marks: &mut Marks) {
         while !self.dead {
             let mut n = 0;
@@ -79,6 +93,10 @@ impl Source {
             if unsafe { GetOverlappedResult(self.root.as_raw_handle(), &*self.request, &mut n, 0) } == 0 {
                 match io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32 {
                     ERROR_IO_INCOMPLETE => return,
+                    ERROR_OPERATION_ABORTED => {
+                        self.dead = self.ask().is_err();
+                        continue;
+                    }
                     ERROR_NOTIFY_ENUM_DIR => n = 0,
                     _ => self.dead = true,
                 }

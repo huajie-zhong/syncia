@@ -9,13 +9,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with: { path: "~/.cargo/registry\ntarget", key: "windows-${{ hashFiles('Cargo.lock') }}" }
-      - run: cargo test --release -p syncia-local --test two_folders --no-run
-      - shell: bash
+      - run: cargo test --release -p syncia-local --no-run
+      - shell: bash {0}
         run: |
-          exe=$(ls -t target/release/build/syncia-local/*/out/two_folders-*.exe target/release/deps/two_folders-*.exe 2>/dev/null | head -1); echo $exe
-          for part in 1 2 3 4; do (for i in $(seq 1 100); do
-            [ $SECONDS -gt 420 ] && break
-            SEED=$((part * 1000 + i)) ROUNDS=150 $exe moved_folders --nocapture > log.$part.$i 2>&1 || echo "FAILED $part $i"
-          done; echo "$part: $i runs") & done; wait
+          two=$(find target/release -name "two_folders-*.exe" -printf "%T@ %p\n" | sort -n | tail -1 | cut -d" " -f2); lib=$(find target/release -name "syncia_local-*.exe" -printf "%T@ %p\n" | sort -n | tail -1 | cut -d" " -f2); echo $two $lib
+          run() { # name, seconds, test program, test
+            for i in $(seq 1 1000); do
+              [ $SECONDS -gt $2 ] && break
+              SEED=$i ROUNDS=150 $3 $4 --nocapture > log.$1.$i 2>&1 || echo "FAILED $1 $i"
+            done; echo "$1: $((i - 1)) runs"; }
+          (export NO_BARRIER=1; run old-lib 200 $lib nothing_is_missed & run old-two 200 $two moved_folders & run old-lib2 200 $lib nothing_is_missed & run old-two2 200 $two moved_folders & wait)
+          SECONDS=0
+          run new-lib 200 $lib nothing_is_missed & run new-two 200 $two moved_folders & run new-lib2 200 $lib nothing_is_missed & run new-two2 200 $two moved_folders & wait
           grep -h DEBUG log.* | sort | uniq -c | sort -rn | head -40
-          for f in $(grep -l panicked log.*); do echo "== $f"; tail -60 $f; done
+          grep -H "test result" log.old-lib.1 log.new-lib.1 log.old-two.1 log.new-two.1
+          for f in $(grep -l panicked log.*| head -12); do echo "== $f"; grep -v "^DEBUG" $f | tail -70 | cut -c1-250; done
