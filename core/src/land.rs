@@ -270,9 +270,12 @@ impl Engine {
                 leave.push((at, path))
             }
         }
-        let rest: Vec<At> = env.leftovers()?.into_iter().filter(|at| !matches!(at, At::Old(..)) && done(number(at))).collect();
+        let files = env.leftovers()?;
+        let rest: Vec<At> = files.iter().cloned().filter(|at| !matches!(at, At::Old(..)) && done(number(at))).collect();
         let mut draft = Draft::new(env);
-        draft.head().released = no;
+        // Without the old records only the files know which numbers were used, and a power cut can bring one back.
+        let used = if planted("number") { 0 } else { files.iter().map(number).max().unwrap_or(0) };
+        draft.head().released = no.max(used);
         let was = (self.unsure, self.unflushed);
         self.commit(env, draft)?;
         (self.unsure, self.unflushed) = was; // losing this only repeats work, so it waits for the next flush

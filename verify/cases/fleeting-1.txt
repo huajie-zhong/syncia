@@ -1,0 +1,6 @@
+# mistake: fleeting
+save 0 0 New
+sync @0 save 1 0 New
+sync @1 save 0 0 New @1 save 0 1 New
+sync @27 power 1 1 4 false
+save 1 1 Delete

@@ -1,5 +1,3 @@
 # mistake: sig
-# laptop 1, path 1: confirmed version 2 is gone without a word
-save 0 1 New
-sync @23 power 1 6 2 false
-restore 0 0
+# path 1 differs after a quiet synchronization and nobody says so
+sync @0 save 1 1 New @24 save 0 1 New

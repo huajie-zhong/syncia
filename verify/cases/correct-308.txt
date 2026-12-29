@@ -1,0 +1,8 @@
+# mistake: correct
+save 1 1 New
+sync @0 open 1 1 @0 save 0 1 New
+save 0 0 New
+choose 1 0
+sync
+sync
+sync @0 save 1 0 Same

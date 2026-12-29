@@ -270,12 +270,13 @@ impl Engine {
         let mut got: BTreeMap<Path, Got> = answer.got.into_iter().collect();
         let results: Vec<_> = offer.puts.iter().map(|p| (p.path.clone(), p.new, got.remove(&p.path).unwrap_or(Got::Later))).collect();
         let mut draft = Draft::new(env);
-        // A doubt from a power cut since then stays, unless the comparison was about the version that is here now.
+        // A doubt from a power cut since then stays, unless the comparison was about the version that is here now, and
+        // no other version is missing.
         let doubts: Vec<Path> = env.open_rows().into_iter().filter(|(_, r)| r.doubt && late && !planted("unask")).map(|r| r.0).collect();
         draft.record(env, self.me, &offer, &results);
         for path in doubts {
             let mut row = draft.row(env, &path);
-            if !offer.notes.iter().any(|n| matches!(n, Note::Same { path: p, version } if *p == path && *version == row.here())) {
+            if !row.lost.is_empty() || !offer.notes.iter().any(|n| matches!(n, Note::Same { path: p, version } if *p == path && *version == row.here())) {
                 row.doubt = true;
                 draft.put(&path, row)
             }

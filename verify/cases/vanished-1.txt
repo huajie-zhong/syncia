@@ -1,7 +1,8 @@
 # mistake: vanished
-# laptop 1, path 1: confirmed version 2 is gone without a word
-sync @8 save 0 1 New
-sync @26 power 0 1 1 true
-sync @0 power 1 1 4 true
-sync @8 power 1 1 1 true
-power 0 6 2 false
+# laptop 0, path 1: confirmed version 2 is gone without a word
+save 1 1 New
+sync @14 power 1 1 1 false
+save 1 1 Delete
+prune 0
+sync @0 power 0 6 1 false
+sync @10 save 0 1 New

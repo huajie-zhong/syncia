@@ -38,7 +38,9 @@ impl Engine {
         for (path, hash) in left {
             let mut row = draft.row(env, &path);
             // The sender was told that this one is safe. If an ordinary change is here instead, that is all right.
-            if row.doubt {
+            // Without a record of its arrival, a file that is gone again looks like one that never came.
+            if row.doubt || row.agreed.flatten().is_none() && row.here().is_none() && !planted("fleeting") {
+                row.doubt = true;
                 row.lose(hash);
                 draft.put(&path, row)
             }
@@ -72,8 +74,8 @@ impl Engine {
             let row = env.row(&item.path);
             // Recorded, but not as landed: it was refused, or decided since.
             let asked = (row.card.is_some() || recorded && row.agreed != Some(slot.new)) && !planted("asked");
-            // It was in use and went back, or was about to.
-            let waits = recorded && row.card.is_none() && row.agreed == Some(slot.base) && slot.base != slot.new;
+            // It was in use and went back, and that rename may be lost.
+            let waits = recorded && row.card.is_none() && row.agreed == Some(slot.base) && row.here() == slot.base && slot.base != slot.new;
             if crashed && waits && !item.refused && !planted("waits") {
                 if env.look(&slot.live)?.is_none() && env.look(&slot.old)?.map(|s| s.hash) == slot.base {
                     env.rename(&slot.old, &slot.live)?;
@@ -90,6 +92,8 @@ impl Engine {
         if !recorded && (env.head().point == pack.after || planted("behind")) {
             let batch = Offer { id: pack.id, whole: false, notes: vec![], puts: vec![] };
             draft.record(env, self.me, &batch, &results)
+        } else if !recorded {
+            left = results.into_iter().filter_map(|(path, new, _)| Some((path, new?))).collect()
         }
         Ok(left)
     }
@@ -192,7 +196,8 @@ impl Engine {
         // The other laptop may lack that version too, and that would not be agreement. A save that was never confirmed
         // and went with the power is not worth a question.
         let had = match here {
-            None => should.flatten(),
+            // Both laptops know a version that is in an open question, even if they never agreed on it.
+            None => should.flatten().or(before.filter(|_| row.card.is_some() && !planted("questioned"))),
             Some(_) if planted("setback") => None,
             Some(_) => row.agreed.flatten().filter(|&h| Some(h) != here),
         };

@@ -1,0 +1,9 @@
+# mistake: correct
+losedb 1
+sync
+save 0 1 New
+sync
+losedb 1
+sync
+save 0 1 New
+sync @16 power 1 0 1 false

@@ -31,6 +31,8 @@ impl Oracle {
             if !gone.is_empty() && (0..=new).any(|d| self.content(d) == 0 && self.from(new, d) && gone.iter().all(|&x| self.from(d, x) || self.all[d as usize].parents.iter().any(|&q| self.content(q) != 0 && self.from(x, q)))) { return true }
         }      // a new file, made after the same version was deleted there too
         if let (true, Some(m)) = (self.all[old as usize].loose, self.all[old as usize].undoes) { if self.follows(new, self.all[old as usize].parents[0], l) || self.follows(new, m, l) { return true } }
+        // a person decided for a version that `new` was made from, against this one; the disk that got the answer may have been set back since
+        if self.all.iter().any(|j| j.joined && j.content != self.content(old) && j.parents.contains(&old) && j.parents.iter().any(|&w| self.content(w) == j.content && self.from(new, w))) { return true }
         // the same text written independently on both: whoever continues from one of them has seen the text of the other
         if self.content(old) != 0 && (0..=new).any(|z| self.all[z as usize].path == self.all[old as usize].path && self.content(z) == self.content(old) && self.from(new, z) && !self.from(old, z) && !self.from(z, old)) { return true }
         // a decision that only confirmed a version which `new` was made from, against one that `new` has nothing of (`chose` in Syncia.tla)
@@ -89,6 +91,8 @@ impl Oracle {
     /// A power cut took back the file of a decision, but not the decision.
     fn undone_choice(&mut self, l: usize, p: usize, v: u16) -> Option<Tag> { let now = self.side[l].now[p]; if !self.all[now as usize].joined || !self.from(now, v) || self.content(now) == self.content(v) { return None }
         let e = self.add(vec![now], self.content(v), false, l, p); self.all[e as usize].undoes = Some(v); self.all[e as usize].loose = true; self.excused[p] = true; self.side[l].now[p] = e; Some(Tag(e)) }
+    /// The power went right after a person had answered, and took the answer: the version of w counts as it did before.
+    pub fn unanswered(&mut self, w: usize, p: usize) { let v = &self.all[self.side[w].now[p] as usize]; if v.joined && v.parents.len() == 2 && self.content(v.parents[0]) != self.content(v.parents[1]) { self.side[w].now[p] = v.parents[0]; self.excused[p] = true } }
     /// Syncia's own records and packs on l are gone: it can keep no promise made there.
     pub fn no_promise(&mut self, l: usize) { self.side[l].promised.iter_mut().for_each(|x| *x = None) }
     /// The disk lost the file itself. That is damage, never a deletion that the other laptop may follow.
@@ -140,6 +144,8 @@ impl Oracle {
     /// Nothing is being swapped on l: a missing file now means a deletion.
     pub fn missing(&mut self, l: usize, p: usize, kept: impl Fn(u8) -> bool) -> Result<(), String> {
         let now = self.side[l].now[p]; let a = self.content(now); if a == 0 || a >= GARBAGE && !self.all[now as usize].joined { return Ok(()) }      // damage: `gone_too` decides when both have met
+        // It had lost a decision and was already taken out, and then the version that was to come was lost with a disk image.
+        if self.excused[p] && a < GARBAGE && kept(a) && self.all.iter().any(|j| j.joined && j.content != a && j.parents.contains(&now)) && self.content(self.side[1 - l].now[p]) == 0 { self.side[l].now[p] = self.side[1 - l].now[p]; self.side[l].promised[p] = None; return Ok(()) }
         let Some(v) = (0..self.all.len() as u16).rev().find(|&v| self.content(v) == 0 && (a < GARBAGE || v == self.side[1 - l].now[p]) && (self.all[v as usize].seen[1 - l] || self.all[v as usize].by == Some(l) && self.from(v, now)) && (self.follows(v, now, l) || (0..now).any(|z| { let x = &self.all[z as usize]; x.path == p && x.content == a && self.from(v, z) }) || a >= GARBAGE && self.follows(v, self.all[now as usize].parents[0], l))) else { return if a >= GARBAGE { Ok(()) } else { Err(format!("laptop {l}, path {p}: {a} deleted, nobody deleted that version")) } };
         if a < GARBAGE && !kept(a) { return Err(format!("laptop {l}, path {p}: deleted version {a} was not kept")) }
         self.carry(l, p, now, v); self.side[l].now[p] = v; self.all[v as usize].seen[l] = true; Ok(())
