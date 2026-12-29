@@ -40,6 +40,28 @@ jobs:
       - run: cargo test --release -p syncia-local --test two_folders -- --nocapture --test-threads 1 ended lost
         if: always()
         env: { SEEDS: "8" }
+  # What the simulated computers do is compared with real ones, step by step.
+  record:
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo run --release -p same -- 60 ${{ github.run_number }} windows.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: verify/windows.txt }
+  same:
+    if: github.event_name == 'push'
+    needs: record
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: verify }
+      - run: cargo run --release -p same -- 60 ${{ github.run_number }}
+      - run: cargo run --release -p same -- check windows.txt
+        if: always()
   deep:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest

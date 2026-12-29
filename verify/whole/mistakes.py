@@ -19,7 +19,7 @@ ALL = [
     ("seen-by-checkpoint", "simulator", [(FOLDER, "        if place.open_rows() != self.left {\n            self.timers.look = Some(now)", "        if false {\n            self.timers.look = Some(now)")]),
     ("denied-for-ever", "simulator", [(PLACE, "for path in std::mem::take(&mut self.denied) {", "for path in std::collections::BTreeSet::<Path>::new() {")]),
     ("silent-watcher", "simulator", [(PLACE, "        if marks.over {", "        if false {")]),
-    ("no-answer", "simulator", [(FOLDER, "                self.out.push(Talk::Sums(want, first, sums.as_ref().map_or(None, |s| s.clone().flatten())));", "                if let Some(s) = &sums {\n                    self.out.push(Talk::Sums(want, first, s.clone().unwrap_or(None)))\n                }")]),
+    ("no-answer", "simulator", [(FOLDER, "                self.out.push(Talk::Sums(want, first, sums.as_ref().map_or(None, |s| s.clone().flatten())));", "                if let Ok(Some(s)) = &sums {\n                    self.out.push(Talk::Sums(want, first, s.clone()))\n                }")]),
     ("old-version-shown", "simulator", [(FOLDER, "self.again |= left.iter().any(", "self.again |= false && left.iter().any(")]),
     ("question-for-shut-folder", "simulator", [("core/src/land.rs", "return Ok(if here == slot.base { Swap::Busy } else { Swap::Edited });", "let _ = here;\n                    return Ok(Swap::Edited);")]),
     ("large-again-and-again", "simulator", [(FOLDER, "                self.timers.retry = Some(now + RETRY)\n", "                self.again = true\n")]),

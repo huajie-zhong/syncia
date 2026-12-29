@@ -101,7 +101,7 @@ pub mod fs {
         pub(crate) fn read_from(&self, bytes: &mut [u8], at: u64) -> io::Result<usize> {
             call("read", |c, _| {
                 let h = c.open.get(&self.0.id).ok_or(Code::Broken)?;
-                if h.path_only || h.access & READ == 0 { return Err(Code::Access) }
+                if h.path_only || h.access & READ == 0 { return Err(Code::Handle) }
                 if matches!(c.node(h.node).what, What::Dir(_)) { return Err(Code::IsDir) }
                 let all = c.bytes(h.node);
                 let from = (at as usize).min(all.len());

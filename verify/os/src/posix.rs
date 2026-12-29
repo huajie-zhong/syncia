@@ -102,7 +102,7 @@ impl PollFd { pub fn new<T: AsFd>(_: &T, _: rustix::event::PollFlags) -> Self { 
 pub fn poll(_: &mut [PollFd], _: Option<&rustix::fs::Timespec>) -> Result<usize> { unreachable!("nothing waits here") }
 pub fn eventfd(_: u32, _: rustix::event::EventfdFlags) -> Result<OwnedFd> { let id = handle(); kernel::computer(me(), |c, _| c.open.insert(id, nothing())); Ok(OwnedFd { m: me(), id }) }
 /// An open thing that is no file.
-fn nothing() -> kernel::Handle { kernel::Handle { node: kernel::TOP, access: 0, share: 7, lease: None, locked: false, pos: 0, path_only: true, person: false, late: false } }
+fn nothing() -> kernel::Opened { kernel::Opened { node: kernel::TOP, access: 0, share: 7, lease: None, locked: false, pos: 0, path_only: true, person: false, late: false } }
 
 pub mod inotify {
     use super::*;

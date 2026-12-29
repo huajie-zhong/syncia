@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 /// Why a call failed. Each system has its own number for it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Code { NoEntry, NotDir, Loop, Exists, NotEmpty, Access, Owner, Full, Broken, IsDir, Sharing, Again, Invalid, BadName, TooMany }
+pub enum Code { NoEntry, NotDir, Loop, Exists, NotEmpty, Access, Owner, Full, Broken, IsDir, Sharing, Again, Invalid, BadName, TooMany, Handle }
 use Code::*;
 impl Code {
     pub fn number(self, windows: bool) -> i32 {
@@ -25,6 +25,7 @@ impl Code {
             Invalid => (libc::EINVAL, 87),
             BadName => (libc::EINVAL, 123),
             TooMany => (libc::ENOSPC, 8),
+            Handle => (libc::EBADF, 5),
         };
         if windows { ntfs } else { linux }
     }
@@ -85,7 +86,7 @@ pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
 pub const DELETE: u8 = 4;
 #[derive(Clone, Debug)]
-pub struct Handle {
+pub struct Opened {
     pub node: u64,
     pub access: u8,
     /// What others may do at the same time. Only Windows cares.
@@ -135,7 +136,7 @@ pub struct Computer {
     pub windows: bool,
     pub nodes: Nodes,
     content: BTreeMap<u64, Content>,
-    pub open: BTreeMap<u32, Handle>,
+    pub open: BTreeMap<u32, Opened>,
     pub reports: BTreeMap<u32, Reports>,
     next: u64,
     /// The names as the disk may show them after a power cut: the first for certain, the last is the present.
@@ -269,7 +270,7 @@ impl Computer {
             for h in self.open.values_mut().filter(|h| h.node == node) { if let Some(l) = &mut h.lease { *l = false; waits = true } }
             if waits { return Err(Again) } // the caller has to wait
         }
-        self.open.insert(id, Handle { node, access, share, lease: None, locked: false, pos: 0, path_only, person: false, late: false });
+        self.open.insert(id, Opened { node, access, share, lease: None, locked: false, pos: 0, path_only, person: false, late: false });
         Ok(())
     }
     pub fn close(&mut self, id: u32) {
@@ -288,6 +289,7 @@ impl Computer {
     pub fn lease(&mut self, id: u32, on: bool) -> Res<()> {
         let h = self.open.get(&id).ok_or(Broken)?.clone();
         if on {
+            if matches!(self.node(h.node).what, What::Dir(_)) { return Err(Invalid) }
             if !self.node(h.node).mine { return Err(Access) }
             if self.open.values().any(|x| x.node == h.node && x.access & WRITE != 0) { return Err(Again) }
         }
@@ -351,17 +353,19 @@ impl Computer {
     }
     /// `replace`: a file in the way goes.
     pub fn rename(&mut self, (a, from): (u64, &[u8]), (b, to): (u64, &[u8]), replace: bool, now: i64) -> Res<()> {
+        if !self.windows { self.dir(b)?; }
         let id = self.child(a, from)?;
         let from = self.key(a, from)?.unwrap();
         if !self.nodes.contains_key(&b) || self.parent(b).is_none() && b != TOP { return Err(NoEntry) }
         if !self.may(a, 3) || !self.may(b, 3) { return Err(Access) }
         let folder = matches!(self.node(id).what, What::Dir(_));
+        if !self.windows && self.under(b, id) { return Err(if !replace && self.key(b, to)?.is_some() { Exists } else { Invalid }) }
         let there = self.key(b, to)?.map(|k| (self.dir(b).unwrap()[&k], k));
         if let Some((old, key)) = &there {
             if *old != id {
                 if !replace { return Err(Exists) }
                 match &self.node(*old).what {
-                    What::Dir(d) => { if !folder { return Err(IsDir) } if self.windows || !d.is_empty() { return Err(NotEmpty) } }
+                    What::Dir(d) => { if !self.windows && self.under(id, *old) { return Err(NotEmpty) } if !folder { return Err(IsDir) } if self.windows || !d.is_empty() { return Err(NotEmpty) } }
                     _ => { if folder { return Err(NotDir) } if self.windows && self.open.values().any(|h| h.node == *old && h.share & DELETE == 0) { return Err(Access) } }
                 }
                 self.take(b, key);
@@ -412,7 +416,7 @@ impl Computer {
     }
     pub fn write_at(&mut self, h: u32, at: u64, bytes: &[u8], now: i64) -> Res<()> {
         let handle = self.open.get(&h).ok_or(Broken)?.clone();
-        if handle.access & WRITE == 0 { return Err(Access) }
+        if handle.access & WRITE == 0 { return Err(Handle) }
         if bytes.is_empty() { return Ok(()) }
         self.write(handle.node, Write::At(at, bytes.to_vec()), now)?;
         self.written(h);
@@ -420,7 +424,7 @@ impl Computer {
     }
     pub fn set_len(&mut self, h: u32, len: u64, now: i64) -> Res<()> {
         let handle = self.open.get(&h).ok_or(Broken)?.clone();
-        if handle.access & WRITE == 0 { return Err(Access) }
+        if handle.access & WRITE == 0 { return Err(if self.windows { Access } else { Invalid }) }
         if self.node(handle.node).len != len { self.write(handle.node, Write::Len(len), now)?; self.written(h) }
         Ok(())
     }

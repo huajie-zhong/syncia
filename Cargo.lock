@@ -1082,6 +1082,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "same"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "sim-os",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
