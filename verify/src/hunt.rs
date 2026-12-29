@@ -33,7 +33,7 @@ fn simpler(e: Event) -> Vec<Event> {
 /// What kind of failure it is: the message without laptops, paths and versions.
 pub fn kind(why: &str) -> String { let mut out = String::new(); for c in why.chars() { if c.is_ascii_digit() { if !out.ends_with('#') { out.push('#') } } else { out.push(c) } } out }
 /// Made small without turning into a different failure.
-pub fn small(bug: &'static str, e: &[Event], why: &str) -> (Vec<Event>, String) { let k = kind(why); let s = shrink(e.to_vec(), &mut |t| crate::events::run(bug, t).is_some_and(|w| kind(&w) == k)); let why = crate::events::run(bug, &s).unwrap(); (s, why) }
+pub fn small(bug: &'static str, e: &[Event], why: &str) -> (Vec<Event>, String) { let k = kind(why); let s = shrink(e.to_vec(), &mut |t| crate::events::run(bug, t).is_some_and(|w| kind(&w) == k) && (bug.is_empty() || crate::events::run("", t).is_none())); let why = crate::events::run(bug, &s).unwrap(); (s, why) }
 /// The first failing run of a seed, made small. Returns the number of runs, the first finding and the small one.
 pub fn hunt(bug: &'static str, seed: u64, runs: u64, longest: usize, stop: &std::sync::atomic::AtomicBool) -> (u64, Option<(Vec<Event>, Vec<Event>, String)>) {
     for n in 0..runs { if stop.load(std::sync::atomic::Ordering::Relaxed) { return (n, None) } let e = random(&mut Rng::new(seed.wrapping_add(n).wrapping_add(1)), longest); if let Some(why) = crate::events::run(bug, &e) { stop.store(true, std::sync::atomic::Ordering::Relaxed); let (small, why) = small(bug, &e, &why); return (n + 1, Some((e, small, why))) } }

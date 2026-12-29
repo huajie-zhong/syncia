@@ -1,0 +1,10 @@
+# mistake: correct
+# damaged content spread to laptop 1, path 0
+save 1 0 New
+sync @11 power 0 1 1 false @2 save 1 0 First
+losedb 0
+sync @7 save 0 0 First
+prune 0
+sync @0 power 1 1 1 false
+sync @10 power 0 1 1 true
+sync @8 power 0 4 1 false

@@ -66,7 +66,7 @@ impl Oracle {
     pub fn never_there(&mut self, l: usize, p: usize) { let now = self.side[l].now[p]; if self.content(now) == 0 && self.all[now as usize].seen == [true; 2] { return } if let Some(v) = (0..now).rev().find(|&v| { let x = &self.all[v as usize]; x.path == p && x.content == 0 && x.seen == [true; 2] && self.from(now, v) }) { let e = self.add(vec![now], 0, false, l, p); let x = &mut self.all[e as usize]; x.undoes = Some(v); x.loose = true; self.side[l].now[p] = e; self.side[l].promised[p] = None } }
     /// l lost the memory of a deletion made by the other laptop: as if the file had never been there.
     pub fn forgot(&mut self, l: usize, p: usize) { let now = self.side[l].now[p]; if self.content(now) != 0 || self.all[now as usize].by == Some(l) { return } if let Some(v) = (0..now).find(|&v| { let x = &self.all[v as usize]; x.path == p && x.content == 0 && self.from(now, v) }) { let e = self.add(vec![now], 0, false, l, p); let x = &mut self.all[e as usize]; x.undoes = Some(v); x.loose = true; self.side[l].now[p] = e } }
-    /// Only laptop 1 knew that both had the same, and an old disk image took that away: what laptop 0 made since then was made from its own file alone.
+    /// Old disk images took both laptops back to before they learned that they had the same: what was made since then was made from one file alone.
     pub fn unjoin(&mut self, v: u16) { for x in &mut self.all { if x.parents.len() > 1 && x.by == Some(0) { x.parents.retain(|&q| q != v) } } }
     pub fn knows(&self) -> Vec<bool> { self.all.iter().map(|x| x.seen[0]).collect() }
     /// Laptop 0 offered version a as the same on both. Until the answer arrives it knows only what it knew before.

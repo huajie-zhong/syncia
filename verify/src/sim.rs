@@ -80,8 +80,9 @@ impl World {
         if c == 0 { self.d[l].log(Op::Remove(live)) } else { self.d[l].write(live, Blob { c, tag }) }
         if self.up[l] { let blind = self.has("local"); crate::protocol::noticed(&mut self.d[l], p, blind) }
     }
-    /// Keeps a first part of the renames and of the commits. 0: none, 1: all, 2: all but the last, 3: half.
+    /// Keeps a first part of the renames and of the commits. 0: none, 1: all, 2: all but the last, 3: half. files 4: only the program ends.
     pub fn power(&mut self, l: usize, files: u8, db: u8, torn: bool) {
+        if files == 4 { let d = &self.d[l]; let open: Vec<usize> = d.packs.iter().filter(|k| !d.db().chain.contains(&k.0.id)).flat_map(|k| k.0.items.iter().map(|i| i.p)).collect(); for p in open { self.oracle.excuse_path(p) } self.up[l] = false; self.dead[l] = true; return }      // only the program was ended: nothing is lost, but a save on top of an unrecorded landing may be asked about
         self.cuts = (self.cuts + 1).min(3); if self.cuts == 3 { self.oracle.excuse() }      // from the third power cut on only losses count, not unneeded questions
         let bases: Vec<(usize, u8)> = self.d[l].packs.iter().flat_map(|k| k.0.items.iter().filter(|i| i.base != 0).map(|i| (i.p, i.base))).collect(); for (p, b) in bases { self.oracle.same_as_undone(l, p, b) }
         self.torn |= torn; self.note_flushes(); let part = |n: usize, k: u8| match k { 0 => 0, 1 => n, 2 => n.saturating_sub(1), _ => n / 2 };
@@ -111,7 +112,7 @@ impl World {
     pub fn looked(&mut self) { self.look(); self.compared = (self.oracle.count(), (0..PATHS).map(|p| self.oracle.now(p)).collect()) }
 /// The receiver recorded that both show the same. The offering laptop 0 only knows it once the answer has arrived.
     pub fn recorded(&mut self, p: usize, id: u32) { let (a, b) = self.compared.1[p]; let was = self.oracle.now(p).0; let knew = self.oracle.knows(); self.oracle.join(p, a, b, self.compared.0); let v = self.oracle.now(p).0; if a != b { self.joins.push((id, self.oracle.now(p).1)) } if was == a && v != a { self.oracle.unheard(p, a, &knew); self.untold.push((id, p, a, v)) } }
-    pub fn answered(&mut self, id: u32) { self.joins.retain(|x| x.0 != id); for (i, p, a, v) in std::mem::take(&mut self.untold) { if i != id { self.untold.push((i, p, a, v)) } else if self.oracle.now(p).0 == a { self.oracle.heard(p, v) } } }
+    pub fn answered(&mut self, id: u32) { for (i, p, a, v) in std::mem::take(&mut self.untold) { if i != id { self.untold.push((i, p, a, v)) } else if self.oracle.now(p).0 == a { self.oracle.heard(p, v) } } }
     /// The receiver found the content already there.
     pub fn matched(&mut self, r: usize, p: usize, sent: Tag) { self.look(); if self.d[r].live(p) == 0 { let (a, b) = self.compared.1[p]; let now = self.oracle.now(p); if r == 1 { self.oracle.join(p, a, now.1, self.compared.0) } else { self.oracle.join(p, now.0, b, self.compared.0) } } else { self.oracle.matched(r, p, sent, self.compared.0) } }
     /// Nothing is being swapped on l. A missing file now means a deletion, unless Syncia itself shows the path as undecided.
@@ -138,7 +139,7 @@ impl World {
     pub fn remember(&mut self) { for l in 0..2 { let s = Arc::new((self.image(l), self.oracle.side[l].clone(), self.crashed[l])); if !self.past[l].contains(&s) { self.past[l].push(s) } } }
     fn image(&self, l: usize) -> Disk { let mut d = self.d[l].clone(); d.flush_files(); d.flush_db(); d.flush_packs(); d }
     pub fn images(&self, l: usize) -> usize { self.past[l].len() }
-    pub fn restore(&mut self, l: usize, n: usize) { if let Some(s) = self.past[l].get(n).cloned() { self.d[l] = s.0.clone(); self.oracle.side[l] = s.1.clone(); if l == 1 { let chain = self.d[1].db().chain.clone(); for (id, v) in std::mem::take(&mut self.joins) { if !chain.contains(&id) { self.oracle.unjoin(v) } } self.untold.retain(|x| chain.contains(&x.0)) } self.up[l] = false; self.crashed[l] = s.2; self.at_flush[l] = (self.d[l].flushes, s.1.now.clone()); self.oracle.excuse() } }
+    pub fn restore(&mut self, l: usize, n: usize) { if let Some(s) = self.past[l].get(n).cloned() { self.d[l] = s.0.clone(); self.oracle.side[l] = s.1.clone(); if l == 1 { let chain = self.d[1].db().chain.clone(); self.untold.retain(|x| chain.contains(&x.0)) } for (id, v) in std::mem::take(&mut self.joins) { if self.d.iter().all(|d| d.db().point.is_some_and(|x| x < id)) { self.oracle.unjoin(v) } else { self.joins.push((id, v)) } } self.up[l] = false; self.crashed[l] = s.2; self.at_flush[l] = (self.d[l].flushes, s.1.now.clone()); self.oracle.excuse() } }
     pub fn lose_db(&mut self, l: usize) { for p in 0..PATHS { if self.d[l].live(p) == 0 && (self.cards()[p] || self.d[l].db().rows[p].lost.is_some()) { self.oracle.accepts_gone(l, p) } } self.d[l].db = vec![Db::empty(PATHS)]; self.d[l].packs.clear(); self.up[l] = false; self.crashed[l] = false; self.oracle.no_promise(l); self.oracle.excuse() }
     pub fn start(&mut self, plan: Vec<(u32, Fault)>) { self.plan = plan; self.ops = 0; self.cut = false; self.interrupted = false; self.dead = [false; 2] }
     pub fn retag(&mut self, l: usize, p: usize, tag: Tag) { let d = &mut self.d[l]; let c = d.live(p); for f in [&mut d.files, &mut d.safe] { if let Some(b) = f.get_mut(&Name::Live(p)) { if b.c == c { b.tag = tag } } } for o in &mut d.log { if let Op::Write(n, b) = o { if *n == Name::Live(p) && b.c == c { b.tag = tag } } } }

@@ -48,7 +48,10 @@ pub fn sync(w: &mut World) -> R<()> {
 fn gone(w: &World, s: usize, p: usize) -> Blob { Blob { c: 0, ..w.d[s].get(Name::Live(p)).or(w.d[1 - s].get(Name::Live(p))).unwrap_or(w.d[s].db().rows[p].held.unwrap_or(w.blank())) } }
 
 /// The other laptop did it, only its answer was lost.
-fn settle(w: &mut World, l: usize) -> R<()> { let at: Vec<u8> = (0..PATHS).map(|p| w.d[l].live(p)).collect(); if let Some(o) = w.d[l].db().offer.clone() { if Some(o.id) == w.d[1 - l].db().point && !w.has("nodup") { let ask: Vec<bool> = w.d[l].db().rows.iter().map(|r| r.ask).collect(); let notes = o.notes.clone(); adopt(w, l, o)?; let mut db = w.d[l].db().clone(); for p in 0..PATHS { let equal = notes.iter().any(|n| matches!(n, Note::Base(q, c) if *q == p && *c == at[p])); db.rows[p].ask |= ask[p] && !equal && !w.has("unask") } w.d[l].commit(db) } } Ok(()) }
+fn settle(w: &mut World, l: usize) -> R<()> {
+    let Some(o) = w.d[l].db().offer.clone().filter(|o| Some(o.id) == w.d[1 - l].db().point && !w.has("nodup")) else { return Ok(()) };
+    let doubt = (0..PATHS).map(|p| w.d[l].db().rows[p].ask && !w.has("unask") && !o.notes.iter().any(|n| matches!(n, Note::Base(q, c) if *q == p && *c == w.d[l].live(p)))).collect(); adopt(w, l, o, doubt)      // doubt stays, in the same commit
+}
 fn known(w: &World) -> bool { let (a, b) = (w.d[0].db(), w.d[1].db()); a.point.is_some() && b.point.is_some() && (a.point == b.point || w.has("count") && a.count == b.count || w.has("blind")) }
 
 /// Changed by hand since the last agreement.
@@ -101,7 +104,7 @@ fn exchange(w: &mut World, s: usize, notes: Vec<Note>, fresh: bool) -> R<()> {
     record(&mut db, r, &offer.notes, &items, id); db.offer = None; w.d[r].commit(db); if items.is_empty() { w.op(r)?; w.d[r].flush_db() }
     for n in &offer.notes { if let Note::Base(p, _) = n { w.recorded(*p, id) } }
     w.send(r)?; if fresh { let mut db = w.d[s].db().clone(); db.count = 0; w.d[s].commit(db) }
-    adopt(w, s, offer)?; for i in &items { if !i.refused && i.blob.c != 0 { w.oracle.promise(r, i.p, i.blob.tag) } } Ok(())
+    adopt(w, s, offer, vec![false; PATHS])?; for i in &items { if !i.refused && i.blob.c != 0 { w.oracle.promise(r, i.p, i.blob.tag) } } Ok(())
 }
 fn record(db: &mut Db, l: usize, notes: &[Note], items: &[Item], id: u32) {
     for n in notes { match n {
@@ -113,11 +116,11 @@ fn record(db: &mut Db, l: usize, notes: &[Note], items: &[Item], id: u32) {
     db.pass(id);
 }
 /// The sender records what the receiver did.
-fn adopt(w: &mut World, s: usize, o: Offer) -> R<()> {
+fn adopt(w: &mut World, s: usize, o: Offer, doubt: Vec<bool>) -> R<()> {
     let r = &w.d[1 - s].clone(); w.op(s)?; let mut db = w.d[s].db().clone();      // r: what the answer said; the other laptop may lose power right after it
     let mut late = vec![];
     let items: Vec<Item> = o.notes.iter().filter_map(|n| if let Note::Put(i) = n { let no = r.db().rows[i.p].card(); if no { late.push((i.p, r.get(Name::Live(i.p)))) } Some(Item { refused: no, ..*i }) } else { None }).collect();
-    record(&mut db, s, &o.notes, &items, o.id); for (p, b) in late { db.rows[p].hold(b) } db.offer = None; let known: Vec<usize> = w.d[s].db().past.iter().map(|x| x.0).collect(); if o.memory.is_some() { db.merge(&r.db().memory(&(0..PATHS).map(|p| r.live(p)).collect::<Vec<_>>(), o.id)) }
+    record(&mut db, s, &o.notes, &items, o.id); for (p, b) in late { db.rows[p].hold(b) } for (p, d) in doubt.into_iter().enumerate() { db.rows[p].ask |= d } db.offer = None; let known: Vec<usize> = w.d[s].db().past.iter().map(|x| x.0).collect(); if o.memory.is_some() { db.merge(&r.db().memory(&(0..PATHS).map(|p| r.live(p)).collect::<Vec<_>>(), o.id)) }
     let taught = r_past(r).any(|p| !known.contains(&p)); w.d[s].commit(db); if s == 0 { w.answered(o.id) } if taught && !w.has("teach") { w.op(s)?; w.d[s].flush_db() } Ok(())      // a deletion this laptop had never heard of must not be forgotten in a power cut
 }
 
@@ -130,7 +133,7 @@ fn swap(w: &mut World, r: usize, id: u32, i: &Item) -> R<bool> {
     if w.d[r].live(i.p) != i.base && !w.has("nocheck") { return Ok(false) }
     if w.d[r].get(live).is_some() {
         w.op(r)?; w.d[r].rename(live, out, false);
-        w.op(r)?; if w.d[r].get(out).map_or(0, |b| b.c) != i.base && !w.has("nocheck") { w.op(r)?; if !w.d[r].rename(out, live, w.has("gap")) { w.d[r].put_aside(out); } return Ok(false) }
+        w.op(r)?; if w.d[r].get(out).map_or(0, |b| b.c) != i.base && !w.has("nocheck") { w.op(r)?; let back = w.d[r].rename(out, live, w.has("gap")); if w.pick("aside", !back, back) { w.d[r].put_aside(out); } return Ok(false) }
     }
     if i.blob.c != 0 { w.op(r)?; return Ok(w.d[r].rename(new, live, w.has("gap"))) }
     Ok(true)                                                                                        // a file created from here on is an edit after the deletion
@@ -148,10 +151,11 @@ fn checkpoint(w: &mut World, l: usize) -> R<()> {
 /// any other: file by file, only where the disk shows exactly the steps of a swap. Everything else stays as it is, and
 /// what differs from the records is doubted. May itself be cut at every step.
 fn recover(w: &mut World, l: usize) -> R<()> {
-    let mut db = w.d[l].db().clone(); let crashed = w.crashed[l]; let pack = w.d[l].packs().into_iter().filter(|p| p.id > db.released).last(); let mut left: Vec<Item> = vec![];
+    if !w.has("unflushed") { w.op(l)?; w.d[l].flush_db(); w.op(l)?; w.d[l].flush_packs() }                      // if only the program ended, what it wrote is there but may not be on disk yet
+    let mut db = w.d[l].db().clone(); let crashed = w.crashed[l]; let pack = w.d[l].packs().into_iter().filter(|p| w.pick("again", p.id > db.released, p.id >= db.released)).last(); let mut left: Vec<Item> = vec![];
     if db.point.is_none() && !w.has("slots") { for (id, p) in w.d[l].outs() { if w.d[l].live(p) == 0 { db.rows[p].lost = w.d[l].get(Name::Out(id, p)); } } }      // records lost in the middle of a swap: nobody knows whether the file was being replaced or deleted, so it is shown
     if let Some(k) = &pack { let recorded = db.chain.contains(&k.id);
-        if crashed || !recorded {
+        if crashed || w.pick("stopped", !recorded, recorded) {
             let began = w.d[l].get(Name::Ready(k.id)).is_some();
             if !began { for i in &k.items { if !i.refused && i.blob.c != 0 { w.op(l)?; w.d[l].write(Name::New(k.id, i.p), i.blob) } } w.op(l)?; w.d[l].write(Name::Ready(k.id), k.items[0].blob); }
             for i in &k.items { let asked = db.rows[i.p].card() && !w.has("asked"); if !i.refused && !finish(w, l, k.id, i, began, asked)? { left.push(*i) } }
@@ -167,7 +171,7 @@ fn recover(w: &mut World, l: usize) -> R<()> {
     } }
     for i in &left { if i.blob.c != 0 { db.rows[i.p].lost = Some(i.blob) } }                            // the sender was told that this one is safe
     if w.has("forget") { w.op(l)?; w.d[l].forget_packs(u32::MAX) }
-    w.op(l)?; w.d[l].flush_files(); w.op(l)?; if let Some(k) = pack { db.released = k.id } w.d[l].commit(db); w.op(l)?; w.d[l].flush_db(); w.op(l)?; w.d[l].forget_packs(u32::MAX); w.op(l)?; w.d[l].release(u32::MAX); Ok(())
+    w.op(l)?; w.d[l].flush_files(); w.op(l)?; if let Some(k) = pack { db.released = k.id } w.d[l].commit(db); let blind = w.has("local"); for p in 0..PATHS { noticed(&mut w.d[l], p, blind) } w.op(l)?; w.d[l].flush_db(); w.op(l)?; w.d[l].forget_packs(u32::MAX); w.op(l)?; w.d[l].release(u32::MAX); Ok(())
 }
 /// One file of an interrupted batch. false: the disk shows something that no swap leaves behind.
 fn finish(w: &mut World, l: usize, id: u32, i: &Item, began: bool, asked: bool) -> R<bool> {

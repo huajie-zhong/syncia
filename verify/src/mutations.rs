@@ -29,11 +29,13 @@ pub const ALL: &[(&str, &str)] = &[
     ("twopacks", "a second batch starts before the first one is finished on disk"),
     ("stale", "an offer that never arrived is still used to judge files after a power cut"),
     ("asked", "recovery finishes a file that already has an open question (found by the guided search)"),
+    ("unflushed", "after the program ended in the middle of a batch, recovery builds on records and packs that are not on disk yet (found by the guided search)"),
+    ("stopped", "after the program alone ended, an unfinished batch is recorded without finishing it (found by cargo-mutants)"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
 ];
 
-/// Changes by cargo-mutants in recovery that the tests did not notice.
-pub const GAPS: &[&str] = &["prep-refused", "torn-any", "torn-other", "taken-and", "gone-late", "hold-gone"];
+/// Changes by cargo-mutants in recovery that the tests did not notice at first. `stages gaps` shows how far each gets.
+pub const GAPS: &[&str] = &["stopped", "again", "aside"];
 
 /// Not found by a fresh search of 2 million runs, and why. `mutants` fails if any other mistake is missed.
 pub const SURVIVE: &[(&str, &str)] = &[
