@@ -1,7 +1,7 @@
 //! Windows: every file is opened, and its full name then says whether that is the file that was meant. This finds
 //! links, short names (`PROGRA~1`) and names that differ only in case.
 use super::{split, usable, Renamed};
-use crate::{Error, Result};
+use crate::{ignore::ignored, Error, Result};
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions},
@@ -295,7 +295,7 @@ impl Tree {
         self.flush_disk()
     }
 
-    /// Every ordinary file below `path`, in no order.
+    /// Every ordinary file below `path` that is not ignored, in no order.
     pub fn list(&mut self, path: &[u8]) -> Result<Vec<Vec<u8>>> {
         let mut out = vec![];
         let mut left = vec![path.to_vec()];
@@ -308,7 +308,7 @@ impl Tree {
             for entry in entries {
                 let entry = entry?;
                 let (name, kind) = (entry.file_name(), entry.file_type()?);
-                let Some(name) = name.to_str().filter(|n| possible(n.as_bytes())) else { continue };
+                let Some(name) = name.to_str().filter(|n| possible(n.as_bytes()) && !ignored(n.as_bytes())) else { continue };
                 let full = if path.is_empty() { name.as_bytes().to_vec() } else { [&path[..], b"/", name.as_bytes()].concat() };
                 if kind.is_dir() {
                     left.push(full)

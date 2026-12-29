@@ -3,6 +3,7 @@ use crate::{
     files::{absolute, boot, flush_dir, prepare_program, Body, Clock, Lease, Renamed, Tree},
     packs::{self, Packs},
     records::Records,
+    watch::{Marks, Watch},
     Error, Result,
 };
 use std::{cell::RefCell, collections::{BTreeSet, HashMap}, fs, path::Path as File, time::Duration};
@@ -27,6 +28,13 @@ impl Default for Options {
 pub struct Place {
     pub(crate) root: Tree,
     pub(crate) side: Tree,
+    watch: Option<Watch>,
+    /// The next look is at everything.
+    all: bool,
+    /// Files with an event in the last minutes.
+    recent: HashMap<Path, std::time::Instant>,
+    /// The path of `root`.
+    at: std::path::PathBuf,
     /// The path of `side`.
     pub(crate) beside: std::path::PathBuf,
     packs: Packs,
@@ -92,12 +100,22 @@ impl Place {
         crate::large::forget_old(&side)?;
         let clock = Clock::new(&side.join("clock"))?;
         let fine = !options.coarse && clock.fine()?;
-        let beside = side.clone();
+        let (at, beside) = (root.clone(), side.clone());
         let (root, side) = (Tree::open(&root)?, Tree::open(&side)?);
         if root.device()? != side.device()? {
             return Err(Error::new("Syncia's own folder must be on the same file system as the synced one"));
         }
-        Ok(Place { root, side, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), placed: false, error: RefCell::new(None), _alone: alone })
+        Ok(Place { root, side, watch: None, all: false, recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), placed: false, error: RefCell::new(None), _alone: alone })
+    }
+    /// From now on only what changes is looked at. `told` is called after every change, from another thread.
+    pub fn watch(&mut self, told: impl Fn() + Send + 'static) -> Result<()> {
+        self.watch = Some(Watch::new(&self.at, told)?);
+        self.all = true;
+        Ok(())
+    }
+    /// The next round looks at every file: once a day, and after sleep.
+    pub fn look_at_all(&mut self) {
+        self.all = true
     }
     /// Repairs what was interrupted. Until that is done, a power cut before it still counts as one.
     pub fn start(&mut self, me: Side) -> Res<Engine> {
@@ -238,6 +256,47 @@ impl Place {
         }
     }
 
+    /// Everything after a start and after lost events. Otherwise what was named, and for a folder all files that are in
+    /// it or were.
+    fn try_changes(&mut self) -> Result<Changes> {
+        let marks = match &self.watch {
+            Some(watch) => watch.take(),
+            None => Marks { lost: true, ..Marks::default() },
+        };
+        let short = |name: &[u8]| cfg!(windows) && name.windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit());
+        let mut lost = marks.lost || std::mem::take(&mut self.all);
+        let mut paths = BTreeSet::new();
+        for (name, moved) in marks.names {
+            if lost {
+                break;
+            }
+            let path = Path::new(&name);
+            if !matches!(self.root.stat(&name), Ok(None)) {
+                paths.insert(path);
+                continue;
+            }
+            // Events may use the short form of a name, which says nothing about a file that is gone.
+            lost |= short(&name) && self.records.row(&path)?.seen.is_none();
+            if moved {
+                paths.extend(self.root.list(&name)?.iter().map(|p| Path::new(p)));
+                paths.extend(self.records.below(&name)?)
+            }
+            paths.insert(path);
+        }
+        if lost {
+            self.recent.clear();
+            return Ok(Changes::All(self.root.list(b"")?.iter().map(|p| Path::new(p)).collect()));
+        }
+        if cfg!(windows) {
+            // NTFS reports what is written through an open file only some time later, but it tells whoever asks.
+            let now = std::time::Instant::now();
+            self.recent.retain(|_, at| now - *at < Duration::from_secs(600));
+            self.recent.extend(paths.iter().map(|p| (p.clone(), now)));
+            paths.extend(self.recent.keys().cloned())
+        }
+        Ok(Changes::Some(paths.into_iter().collect()))
+    }
+
     fn try_rename(&mut self, from: &At, to: &At) -> Result<Moved> {
         let (tree, a) = self.find(from)?;
         let Some(before) = tree.stat(&a)? else { return Ok(Moved::No) };
@@ -276,6 +335,18 @@ impl Place {
             _ => Ok(()),
         }
     }
+    /// A folder goes with its last file, as in git.
+    fn leave(&mut self, path: &Path) -> Result<()> {
+        let mut path = path.bytes();
+        if self.root.stat(path)?.is_some() {
+            return Ok(());
+        }
+        while let Some(i) = path.iter().rposition(|&b| b == b'/') {
+            path = &path[..i];
+            self.root.remove_dir(path)?
+        }
+        Ok(())
+    }
     fn try_keep(&mut self, from: &At, path: Option<&Path>) -> Result<Option<At>> {
         let a = self.find(from)?.1;
         let name = path.map_or(&b"unknown"[..], |p| p.bytes());
@@ -288,6 +359,9 @@ impl Place {
                 Renamed::Yes => {
                     self.kept.insert(n, b);
                     self.tidy(from)?;
+                    if let (At::Old(..), Some(path)) = (from, path) {
+                        self.leave(path)?
+                    }
                     return Ok(Some(to));
                 }
                 Renamed::Busy => return Ok(None), // it stays where it is
@@ -367,10 +441,9 @@ fn date() -> String {
 
 impl Disk for Place {
     type Body = Body;
-    /// Until there is a watcher, every call lists the whole folder.
     fn changes(&mut self) -> Res<Changes> {
-        let files = self.root.list(b"");
-        Ok(Changes::All(self.keep_error(files)?.iter().map(|p| Path::new(p)).collect()))
+        let r = self.try_changes();
+        self.keep_error(r)
     }
     fn stat(&mut self, at: &At) -> Res<Option<Sig>> {
         let r = self.find(at).and_then(|(tree, path)| tree.stat(&path));

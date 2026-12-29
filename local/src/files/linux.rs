@@ -1,6 +1,6 @@
 //! Linux: every folder on the way is opened by itself and must not be a link.
 use super::{split, usable, Renamed};
-use crate::Result;
+use crate::{ignore::ignored, Result};
 use rustix::{
     fd::{AsFd, OwnedFd},
     fs::*,
@@ -211,7 +211,7 @@ impl Tree {
         Ok(())
     }
 
-    /// Every ordinary file below `path`, in no order.
+    /// Every ordinary file below `path` that is not ignored, in no order.
     pub fn list(&mut self, path: &[u8]) -> Result<Vec<Vec<u8>>> {
         let mut out = vec![];
         let mut left = vec![path.to_vec()];
@@ -225,7 +225,7 @@ impl Tree {
             for entry in Dir::read_from(&dir)? {
                 let entry = entry?;
                 let name = entry.file_name().to_bytes();
-                if name == b"." || name == b".." {
+                if name == b"." || name == b".." || ignored(name) {
                     continue;
                 }
                 let full = if path.is_empty() { name.to_vec() } else { [&path[..], b"/", name].concat() };

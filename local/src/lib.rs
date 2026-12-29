@@ -15,10 +15,12 @@
 //! `<side>` must be on the same file system as `<root>`, because every move is a rename.
 
 mod files;
+mod ignore;
 mod large;
 mod packs;
 mod place;
 mod records;
+mod watch;
 
 pub use files::Body;
 pub use large::{Want, BLOCK};

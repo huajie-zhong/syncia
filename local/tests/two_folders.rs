@@ -108,6 +108,8 @@ struct Pair {
     laptops: [Laptop; 2],
     session: u64,
     options: Options,
+    /// Only what the system names is looked at, not every file each time.
+    watched: bool,
     /// Large files that a laptop lacked in the last round.
     wants: Vec<(usize, Want)>,
     /// Blocks that were sent.
@@ -115,7 +117,9 @@ struct Pair {
 }
 impl Pair {
     fn new(coarse: bool) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::inside(tempfile::tempdir().unwrap(), coarse)
+    }
+    fn inside(dir: tempfile::TempDir, coarse: bool) -> Self {
         let laptops = ["valeria", "aria"].map(|name| {
             let (root, side) = (dir.path().join(name), dir.path().join(format!("{name}.syncia")));
             fs::create_dir(&root).unwrap();
@@ -125,7 +129,7 @@ impl Pair {
         for l in &laptops {
             Place::open(&l.root, &l.side, options).unwrap().pair(Id(1)).unwrap()
         }
-        Pair { _dir: dir, laptops, session: 0, options, wants: vec![], blocks: 0 }
+        Pair { _dir: dir, laptops, session: 0, options, watched: true, wants: vec![], blocks: 0 }
     }
     fn save(&self, l: usize, path: &str, text: &str) {
         let at = self.laptops[l].root.join(path);
@@ -159,10 +163,18 @@ impl Pair {
     fn step<T>(&mut self, l: usize, left: &mut u32, f: impl FnOnce(&mut Engine, &mut Stopping) -> Res<T>) -> Res<T> {
         let laptop = &mut self.laptops[l];
         if laptop.on.is_none() {
-            let mut place = Place::open(&laptop.root, &laptop.side, self.options).unwrap();
+            let place = Place::open(&laptop.root, &laptop.side, self.options);
+            if let (Err(e), true) = (&place, std::env::var("SMALL_DISK").is_ok()) {
+                println!("not opened: {e}");
+                return Err(Stop);
+            }
+            let mut place = place.unwrap();
             let engine = Engine::start(&mut Stopping { place: &mut place, left, crashed: laptop.crashed }, SIDES[l]);
             check(&place, engine.is_err(), left);
             laptop.on = Some((place, engine?));
+            if self.watched {
+                laptop.on.as_mut().unwrap().0.watch(|| ()).unwrap()
+            }
             laptop.crashed = false
         }
         let (place, engine) = laptop.on.as_mut().unwrap();
@@ -208,7 +220,11 @@ impl Pair {
             let mut all = true;
             for i in here.missing(&want, 0, &sums).unwrap() {
                 match there.block(&want, i).unwrap().filter(|_| left > 0) {
-                    Some(block) => here.add_block(&want, i, &block).unwrap(),
+                    Some(block) => {
+                        let r = here.add_block(&want, i, &block);
+                        all &= r.is_ok();
+                        assert!(r.is_ok() || std::env::var("SMALL_DISK").is_ok(), "{r:?}")
+                    }
                     None => all = false,
                 }
                 left = left.saturating_sub(1);
@@ -228,9 +244,13 @@ impl Pair {
         assert!(self.step(l, &mut u32::MAX.clone(), |e, env| e.choose(env, &Path::new(path.as_bytes()), keep)).unwrap())
     }
 }
-fn check(place: &Place, stopped: bool, left: &u32) {
+fn check(place: &Place, stopped: bool, left: &mut u32) {
     if let Some(e) = place.error() {
-        panic!("{e}")
+        assert!(std::env::var("SMALL_DISK").is_ok(), "{e}");
+        if std::env::var("SHOW").is_ok() {
+            println!("{e}")
+        }
+        *left = 0
     }
     assert!(!stopped || *left == 0, "stopped without a reason")
 }
@@ -558,6 +578,43 @@ impl Locked {
     }
 }
 
+/// Whole folders come, go and move, and only events say so.
+#[test]
+fn moved_folders() {
+    let mut p = Pair::new(false);
+    let mut dice = Dice(5);
+    let rounds = std::env::var("ROUNDS").map_or(150, |s| s.parse().unwrap());
+    let mut n = 0;
+    p.sync();
+    for i in 0..rounds {
+        let l = dice.roll(2) as usize;
+        for _ in 0..1 + dice.roll(4) {
+            let root = p.laptops[l].root.clone();
+            let mut folder = || root.join(["a", "b", "a/c", "b/c", "a/c/d"][dice.roll(5) as usize]);
+            let (one, two) = (folder(), folder());
+            match dice.roll(5) {
+                0..3 => {
+                    n += 1;
+                    fs::create_dir_all(&one).unwrap();
+                    fs::write(one.join(format!("{}", n % 7)), n.to_string()).unwrap()
+                }
+                3 => {
+                    let _ = fs::create_dir_all(two.parent().unwrap());
+                    let _ = fs::rename(&one, &two);
+                }
+                _ => {
+                    let _ = fs::remove_dir_all(&one);
+                }
+            }
+        }
+        for _ in 0..2 {
+            p.round(&mut u32::MAX.clone()).unwrap()
+        }
+        assert!(p.cards().is_empty(), "round {i}: {:?}", p.cards());
+        assert_eq!(p.files(0), p.files(1), "round {i}")
+    }
+}
+
 /// More than one batch can hold goes in several, in the same round, and the space for batches does not grow.
 #[test]
 fn many_batches() {
@@ -620,6 +677,64 @@ fn large_files() {
     let kept = fs::read_dir(p.laptops[0].side.join("history")).unwrap().next().unwrap().unwrap().path();
     assert!(fs::read_dir(kept).unwrap().any(|f| fs::read(f.unwrap().path()).unwrap() == mine));
     assert_eq!(fs::read_dir(p.laptops[0].side.join("large")).unwrap().count(), 0)
+}
+
+/// The disk fills up at any moment. `SMALL_DISK=<folder on a disk with some 50 MB, used for nothing else>`
+#[test]
+#[ignore = "needs a small disk"]
+fn full_disk() {
+    use std::io::Write;
+    let disk = PathBuf::from(std::env::var("SMALL_DISK").unwrap());
+    let ballast = disk.join("ballast");
+    let _ = fs::remove_file(&ballast);
+    let mut dice = Dice(std::env::var("SEEDS").map_or(1, |s| s.parse().unwrap()));
+    let mut stopped = 0;
+    for run in 0..60 {
+        let mut p = Pair::inside(tempfile::tempdir_in(&disk).unwrap(), run % 2 == 1);
+        let mut held: [BTreeSet<String>; 2] = Default::default();
+        for step in 0..12 {
+            for l in 0..2 {
+                for _ in 0..3 {
+                    let path = ["a", "b/c", "b/d", "e/f/g"][dice.roll(4) as usize];
+                    if let Some(old) = p.text(l, path) {
+                        held[l].remove(&old);
+                    }
+                    p.save(l, path, &format!("{run}.{step}.{l}{}", ".".repeat(dice.roll(60_000) as usize)));
+                }
+                held[l].extend(p.files(l).into_values())
+            }
+            // Everything but a little.
+            let mut file = fs::File::create(&ballast).unwrap();
+            while file.write_all(&[1; 4096]).is_ok() {}
+            let _ = file.sync_all();
+            let full = file.metadata().unwrap().len();
+            file.set_len(full.saturating_sub(dice.roll(600_000))).unwrap();
+            for _ in 0..2 {
+                if p.round(&mut u32::MAX.clone()).is_err() {
+                    stopped += 1;
+                    p.end()
+                }
+            }
+            drop(file);
+            fs::remove_file(&ballast).unwrap();
+            for _ in 0..3 {
+                p.sync();
+                for (path, row) in p.cards() {
+                    if row.choice.is_none() {
+                        let _ = p.step(0, &mut u32::MAX.clone(), |e, env| e.choose(env, &path, Keep::Mine));
+                    }
+                }
+            }
+            assert!(p.cards().is_empty(), "run {run}, step {step}: {:?}", p.cards());
+            assert_eq!(p.files(0), p.files(1), "run {run}, step {step}");
+            for l in 0..2 {
+                let all = p.anywhere(l);
+                assert!(held[l].iter().all(|x| all.contains(x)), "run {run}, step {step}: lost on {l}")
+            }
+        }
+    }
+    println!("stopped {stopped} times");
+    assert!(stopped > 0)
 }
 
 /// `cargo test --release -p syncia-local --test two_folders speed -- --ignored --nocapture`

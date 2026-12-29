@@ -87,6 +87,12 @@ impl Records {
     pub fn rows(&self) -> Result<Vec<(Path, Row)>> {
         self.files("ORDER BY path", [])
     }
+    /// Of all files in this folder.
+    pub fn below(&self, dir: &[u8]) -> Result<Vec<Path>> {
+        let mut s = self.0.prepare_cached("SELECT path FROM files WHERE path > ? AND path < ?")?;
+        let rows = s.query_map([[dir, b"/"].concat(), [dir, b"0"].concat()], |r| path(r, 0))?; // '0' comes right after '/'
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
     pub fn open_rows(&self) -> Result<Vec<(Path, Row)>> {
         self.files("WHERE open ORDER BY path", [])
     }
