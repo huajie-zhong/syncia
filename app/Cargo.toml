@@ -7,8 +7,12 @@ description = "Keeps folders on two laptops the same."
 [dependencies]
 syncia-core = { path = "../core", features = ["serde"] }
 syncia-local = { path = "../local" }
+blake3 = "1"
+getrandom = "0.3"
+if-addrs = "0.13"
 postcard = { version = "1", features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
+snow = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
