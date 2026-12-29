@@ -1,0 +1,214 @@
+//! The program itself, twice on this machine: killed at any moment, its connection cut, and files changed all the time.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+struct Laptop {
+    home: PathBuf,
+    root: PathBuf,
+    port: u16,
+    on: Option<Child>,
+}
+impl Laptop {
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_syncia"));
+        c.args(args).env("SYNCIA_HOME", &self.home);
+        c
+    }
+    fn say(&self, args: &[&str]) -> (i32, String) {
+        let out = self.command(args).output().unwrap();
+        (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into())
+    }
+    fn start(&mut self) {
+        self.on = Some(self.command(&["run", "--port", &self.port.to_string()]).stdout(Stdio::null()).spawn().unwrap())
+    }
+    fn kill(&mut self) {
+        if let Some(mut child) = self.on.take() {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+    }
+    fn files(&self) -> BTreeMap<String, String> {
+        tree(&self.root)
+    }
+    fn anywhere(&self) -> BTreeSet<String> {
+        let side = self.root.parent().unwrap().join(".syncia/Coding");
+        ["work", "history"].iter().flat_map(|d| tree(&side.join(d)).into_values()).chain(self.files().into_values()).collect()
+    }
+}
+impl Drop for Laptop {
+    fn drop(&mut self) {
+        self.kill()
+    }
+}
+fn tree(top: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut left = vec![top.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let at = e.path();
+            if at.is_dir() {
+                left.push(at)
+            } else if let Ok(text) = fs::read_to_string(&at) {
+                out.insert(at.strip_prefix(top).unwrap().to_string_lossy().replace('\\', "/"), text);
+            }
+        }
+    }
+    out
+}
+fn free_port() -> u16 {
+    TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+}
+
+/// Passes on what comes, until it is cut.
+struct Relay {
+    port: u16,
+    open: Arc<Mutex<Vec<TcpStream>>>,
+}
+impl Relay {
+    fn new(to: u16) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let open: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
+        let all = open.clone();
+        std::thread::spawn(move || {
+            for a in listener.incoming().flatten() {
+                let Ok(b) = TcpStream::connect(("127.0.0.1", to)) else { continue };
+                for (mut from, mut to) in [(a.try_clone().unwrap(), b.try_clone().unwrap()), (b.try_clone().unwrap(), a.try_clone().unwrap())] {
+                    std::thread::spawn(move || {
+                        let _ = io::copy(&mut from, &mut to);
+                        let _ = to.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+                all.lock().unwrap().extend([a, b])
+            }
+        });
+        Relay { port, open }
+    }
+    fn cut(&self) {
+        for s in self.open.lock().unwrap().drain(..) {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+fn pair(dir: &Path) -> ([Laptop; 2], Relay) {
+    let laptop = |name: &str| {
+        let top = dir.join(name);
+        fs::create_dir_all(top.join("Coding")).unwrap();
+        Laptop { home: top.join("home"), root: top.join("Coding"), port: free_port(), on: None }
+    };
+    let (v, a) = (laptop("valeria"), laptop("aria"));
+    let port = free_port();
+    let mut shows = v.command(&["pair", "--port", &port.to_string()]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    io::BufRead::read_line(&mut io::BufReader::new(shows.stdout.as_mut().unwrap()), &mut line).unwrap();
+    let code = line.trim().rsplit(' ').next().unwrap();
+    let said = a.say(&["pair", code, &format!("127.0.0.1:{port}")]);
+    assert_eq!(said.0, 0, "{}", said.1);
+    assert!(shows.wait().unwrap().success());
+    let relay = Relay::new(a.port);
+    assert_eq!(v.say(&["at", &format!("127.0.0.1:{}", relay.port)]).0, 0);
+    assert_eq!(a.say(&["at", "127.0.0.1:1"]).0, 0);
+    for l in [&v, &a] {
+        let said = l.say(&["add", "Coding", l.root.to_str().unwrap()]);
+        assert_eq!(said.0, 0, "{}", said.1)
+    }
+    ([v, a], relay)
+}
+/// `now` until it is safe to switch, answering every question.
+fn settle(laptops: &mut [Laptop; 2]) {
+    let start = Instant::now();
+    loop {
+        for l in laptops.iter_mut() {
+            if l.on.is_none() {
+                l.start()
+            }
+        }
+        let (code, text) = laptops[0].say(&["now"]);
+        match code {
+            0 => return,
+            13 => drop(laptops[0].say(&["answer", "1", "here"])),
+            _ => {}
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{text}\n{:?}", laptops[1].say(&["status"]));
+        std::thread::sleep(Duration::from_millis(50))
+    }
+}
+
+struct Dice(u64);
+impl Dice {
+    fn roll(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(0x5851F42D4C957F2D).wrapping_add(0x14057B7EF767814F);
+        (self.0 >> 33) % n
+    }
+}
+
+#[test]
+fn killed_and_cut() {
+    let steps = std::env::var("STEPS").map_or(150, |s| s.parse().unwrap());
+    std::thread::scope(|s| {
+        for seed in 1..=2 {
+            s.spawn(move || killed(seed, steps));
+        }
+    })
+}
+fn killed(seed: u64, steps: u64) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut laptops, relay) = pair(dir.path());
+    let mut dice = Dice(seed);
+    settle(&mut laptops);
+    let mut held: [BTreeSet<String>; 2] = Default::default();
+    let (mut kills, mut cuts) = (0, 0);
+    for i in 0..steps {
+        let l = dice.roll(2) as usize;
+        let path = ["a", "b/c", "b/d", "e/f/g"][dice.roll(4) as usize];
+        match dice.roll(9) {
+            0..5 => {
+                let at = laptops[l].root.join(path);
+                // As an editor does: the old text is known, so only what the person overwrites is given up.
+                let old = fs::read_to_string(&at).ok();
+                let text = if dice.roll(12) == 0 { format!("{seed}.{i}{}", ".".repeat(3_000_000)) } else { format!("{seed}.{i}") };
+                let _ = fs::create_dir_all(at.parent().unwrap());
+                if fs::write(&at, &text).is_ok() {
+                    if let Some(old) = old {
+                        held[l].remove(&old);
+                    }
+                    if fs::read_to_string(&at).is_ok_and(|t| t == text) {
+                        held[l].insert(text);
+                    }
+                }
+            }
+            5 => {
+                laptops[l].kill();
+                kills += 1;
+                laptops[l].start()
+            }
+            6 => {
+                relay.cut();
+                cuts += 1
+            }
+            7 => drop(laptops[l].say(&["now"])),
+            _ => std::thread::sleep(Duration::from_millis(dice.roll(600))),
+        }
+        if i % 25 == 24 {
+            settle(&mut laptops);
+            assert_eq!(laptops[0].files(), laptops[1].files(), "seed {seed}, step {i}");
+            for l in 0..2 {
+                let all = laptops[l].anywhere();
+                let lost: Vec<_> = held[l].iter().filter(|t| !all.contains(*t)).map(|t| &t[..t.len().min(12)]).collect();
+                assert!(lost.is_empty(), "seed {seed}, step {i}: {lost:?} not on laptop {l}")
+            }
+        }
+    }
+    println!("{kills} kills, {cuts} cuts");
+    let (code, text) = laptops[1].say(&["stop"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(laptops[1].on.take().unwrap().wait().unwrap().success())
+}
