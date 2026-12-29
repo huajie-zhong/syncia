@@ -16,6 +16,13 @@ fn every(bug: &'static str, only: &str, depth: Option<usize>, most: usize) -> bo
         match r { None => println!("{name:16} every order, {:12} nothing up to {d} events, {n} states, {:.1} s", t.0, s.elapsed().as_secs_f32()), Some((e, why)) => { found = true; println!("{name:16} every order, {:12} found, {} events, {n} states, {:.1} s: {why}\n                 {}", t.0, e.len(), s.elapsed().as_secs_f32(), text(&e, ", ")); if bug.is_empty() { println!("                 kept as {}", keep(&e, &why, bug)) } else { return true } } } }
     found
 }
+/// Both guided searches on one mistake until one of them finds it.
+fn find(bug: &'static str, secs: u64, threads: u64, save: bool) -> Option<Vec<Event>> {
+    let t = Instant::now(); let mut round = 0; while t.elapsed().as_secs() < secs { round += 1; let step = std::time::Duration::from_millis(if round < 4 { 300 } else { 5000 });
+        let r: Vec<_> = std::thread::scope(|s| (0..threads).map(|i| s.spawn(move || guide::search(if i % 2 == 0 { guide::How::Snapshot } else { guide::How::Feedback }, bug, round * 100 + i, step, 12).2)).collect::<Vec<_>>().into_iter().filter_map(|h| h.join().unwrap()).collect());
+        if let Some((e, why)) = r.into_iter().next() { let (e, why) = hunt::small(bug, &e, &why); println!("{bug:14} found, {:.1} s, {} events: {why}\n               {}", t.elapsed().as_secs_f32(), e.len(), text(&e, ", ")); if save { println!("{}", keep(&e, &why, bug)) } return Some(e) } }
+    println!("{bug:14} not found in {secs} s"); None
+}
 /// The same mistakes for every search, one thread each, equal time. `list`: tuning, heldout, or names with commas.
 fn bench(list: &str, secs: u64, seeds: u64, threads: u64) -> bool {
     let bugs: Vec<&'static str> = match list { "tuning" => mutations::ALL.iter().step_by(3).map(|m| m.0).collect(), "heldout" => mutations::ALL.iter().enumerate().filter(|x| x.0 % 3 != 0).map(|m| m.1.0).collect(), l => l.split(',').map(known).collect() };
@@ -30,7 +37,8 @@ fn main() {
     let ok = match a.get(1).map_or("", |s| s.as_str()) {
         "quick" => cases::replay("cases") & !random("", 1, 1_000_000, threads) & !every("", "race", None, 1_000_000) & !every("", "restore", Some(7), 1_000_000),
         "deep" => { let end = num(2).unwrap_or(600); let t = Instant::now(); let mut ok = cases::replay("cases") & !every("", "each", None, 3_000_000); let mut seed = num(3).unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()) << 24; println!("first seed {seed}"); while ok && t.elapsed().as_secs() < end { ok &= !random("", seed, 4_000_000, threads); seed += 4_000_000 } ok }
-        "mutants" => { let mut left = vec![]; for (m, what) in mutations::ALL { if !(random(m, 1, num(2).unwrap_or(1_500_000), threads) || every(m, "each", None, 1_500_000)) { left.push((m, what)) } } println!("{} of {} mistakes found. Not found: {left:?}", mutations::ALL.len() - left.len(), mutations::ALL.len()); left.iter().all(|m| mutations::SURVIVE.iter().any(|x| x.0 == *m.0)) }
+        "mutants" => { let (mut left, secs) = (vec![], num(2).unwrap_or(20)); for (m, _) in mutations::ALL { if find(m, secs, threads, false).is_none() { left.push(*m) } } println!("{} of {} mistakes found. Not found: {left:?}", mutations::ALL.len() - left.len(), mutations::ALL.len()); left.iter().all(|m| mutations::SURVIVE.iter().any(|x| x.0 == *m)) }
+        "find" => { for m in a[2].split(',') { find(known(m), num(3).unwrap_or(20), threads, true); } true }
         "hunt" => !random(known(&a[2]), num(3).unwrap_or(1), num(4).unwrap_or(1_000_000), threads),
         "explore" => !every(known(&a[2]), a.get(3).map_or("each", |s| s), num(4).map(|n| n as usize), num(5).unwrap_or(2_000_000) as usize),
         "effective" => { for (name, aim) in [("swarm", false), ("aimed", true)] { println!("{name:8} {:26} {:>9} {:>9} {:>9}", "", "planned", "happened", "changed"); for (k, n) in guide::effective(aim, 1, num(2).unwrap_or(200_000), 12) { println!("{:8} {k:26} {:9} {:8.0}% {:8.0}%", "", n[0], 100.0 * n[1] as f64 / n[0].max(1) as f64, 100.0 * n[2] as f64 / n[0].max(1) as f64) } } true }

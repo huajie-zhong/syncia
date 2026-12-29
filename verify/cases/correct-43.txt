@@ -1,4 +1,4 @@
-# mistake: mute
+# mistake: correct
 # laptop 1, path 0: 0 silently replaced by 2, which was not made from it
 save 1 0 Delete
 sync @12 power 0 0 1 false

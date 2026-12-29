@@ -65,18 +65,18 @@ impl World {
     pub fn id(&mut self) -> u32 { self.next += 1; self.next - 1 }
     pub fn fail(&mut self, r: Result<(), String>) { if let Err(e) = r { self.wrong.get_or_insert(e); } }
     /// A swap was interrupted between "old one out" and "new one in": the old file.
-    fn half(&self, l: usize, p: usize) -> Option<Blob> { let d = &self.d[l]; d.packs.iter().rev().find_map(|k| k.0.items.iter().find(|i| i.p == p && !i.refused && i.blob.c != 0).map(|_| k.0.id)).filter(|&id| d.get(Name::New(id, p)).is_some()).and_then(|id| d.get(Name::Out(id, p))) }
+    fn half(&self, l: usize, p: usize) -> Option<Blob> { let d = &self.d[l]; let (id, i) = d.packs.iter().rev().find_map(|k| k.0.items.iter().find(|i| i.p == p && !i.refused).map(|i| (k.0.id, i)))?; let out = d.get(Name::Out(id, p)); if i.blob.c != 0 { out.filter(|_| d.get(Name::New(id, p)).is_some()) } else { out.filter(|b| b.c != i.base) } }
     pub fn save(&mut self, l: usize, p: usize, act: Act) {
         self.note_flushes();
         let live = Name::Live(p); let was = self.d[l].live(p);
         let c = match act { Act::New => { self.fresh += 1; self.fresh - 1 } Act::First => 1, Act::Delete => 0 };
         if c == was || !self.up[l] && act == Act::First { return }                                         // the program would see by the file's times that this is a new save of an old text; contents alone cannot tell
-        let half = self.half(l, p).filter(|_| !(self.up[l] && self.d[l].packs.last().is_some_and(|k| self.d[l].db().recorded.contains(&k.0.id) || self.d[l].db().released >= k.0.id)));      // once the batch is recorded, Syncia knows that this swap was refused
+        let half = self.half(l, p).filter(|_| !(self.up[l] && self.d[l].packs.last().is_some_and(|k| self.d[l].db().chain.contains(&k.0.id) || self.d[l].db().released >= k.0.id)));      // once the batch is recorded, Syncia knows that this swap was refused
         if was == 0 && half.is_none() { let d = &self.d; let torn = self.torn; let _ = self.oracle.missing(l, p, |c| d[0].has(c) || d[1].has(c) || torn); }                   // the person sees that the file is gone
         let gap = c == 0;
         let tag = self.oracle.write(l, p, c, !self.up[l]); if let (true, Some(b)) = (gap, half) { self.oracle.never_was(l, p, b.tag) }
         if gap && self.crashed[l] && !self.up[l] && self.d[l].packs.iter().rev().find_map(|k| k.0.items.iter().find(|i| i.p == p).map(|i| (k.0.id, i))).is_some_and(|(id, i)| i.base == 0 && !i.refused && (self.d[l].get(Name::Ready(id)).is_none() || self.d[l].get(Name::New(id, p)).is_some())) { self.oracle.never_there(l, p) }
-        if gap && !self.up[l] && !self.crashed[l] && { let r = &self.d[l].db().rows[p]; r.agreed == Some(0) && r.seen == 0 } { self.oracle.never_there(l, p) }      // came with a restored disk and was deleted before Syncia first looked
+        if gap && !self.up[l] && !self.d[l].packs.iter().any(|k| k.0.items.iter().any(|i| i.p == p && i.blob.c == was)) && { let r = &self.d[l].db().rows[p]; r.agreed == Some(0) && r.seen == 0 } { self.oracle.never_there(l, p) }      // came with a restored disk and was deleted before Syncia first looked
         if c == 0 { self.d[l].log(Op::Remove(live)) } else { self.d[l].write(live, Blob { c, tag }) }
         if self.up[l] { let blind = self.has("local"); crate::protocol::noticed(&mut self.d[l], p, blind) }
     }
@@ -96,7 +96,7 @@ impl World {
         if !all_kept { for p in 0..PATHS { let d = &self.d[l]; if before[p].is_none() && d.live(p) == 0 && names.keys().all(|n| !matches!(n, Name::New(_, q) if *q == p)) && d.packs.iter().rev().find_map(|k| k.0.items.iter().find(|i| i.p == p).map(|i| (k.0.id, i))).is_some_and(|(id, i)| i.base == 0 && !i.refused && i.blob.c != 0 && (d.get(Name::New(id, p)).is_some() || d.get(Name::Ready(id)).is_none())) { self.oracle.never_there(l, p) } } }
         // Cut again while recovery had an older version in the slot: that looks just like a person's return to the older text, so Syncia asks. An unneeded question, never a loss.
         if again { for (id, p) in self.d[l].outs() { let d = &self.d[l]; let c = d.get(Name::Out(id, p)).unwrap().c; let base = |k: &Pack| k.items.iter().find(|i| i.p == p).map(|i| i.base); if d.live(p) == 0 && d.packs.iter().any(|k| k.0.id == id && base(&k.0) != Some(c)) && d.packs.iter().any(|k| k.0.id < id && base(&k.0) == Some(c)) { self.oracle.excuse_path(p) } } }
-        for p in 0..PATHS { let d = &self.d[l]; if let Some(i) = d.packs.iter().rev().find_map(|k| k.0.items.iter().find(|i| i.p == p)).filter(|i| !i.refused && i.blob.c != 0 && i.blob.c == d.live(p)) { if let Some(t) = self.oracle.landed(l, p, i.blob.tag) { self.retag(l, p, t) } } }
+        for p in 0..PATHS { let d = &self.d[l]; if let Some(i) = d.packs.iter().rev().find_map(|k| k.0.items.iter().find(|i| i.p == p)).filter(|i| !i.refused && i.blob.c == d.live(p)) { if i.blob.c == 0 { self.oracle.landed_gone(l, p) } else if let Some(t) = self.oracle.landed(l, p, i.blob.tag) { self.retag(l, p, t) } } }
         self.at_flush[l] = (self.d[l].flushes, self.oracle.side[l].now.clone());
     }
     fn note_flushes(&mut self) { for l in 0..2 { if self.d[l].flushes != self.at_flush[l].0 { let d = &self.d; let torn = self.torn; for p in 0..PATHS { if d[l].live(p) == 0 { let _ = self.oracle.missing(l, p, |c| d[0].has(c) || d[1].has(c) || torn); } } self.at_flush[l] = (self.d[l].flushes, self.oracle.side[l].now.clone()) } } }
@@ -145,7 +145,7 @@ impl World {
         let mut out = [0; 2 + 2 * PATHS]; let mut bits = |at: usize, v: &[(u32, u32)]| { let mut x = 0u32; for &(n, of) in v { debug_assert!(n < of); x = x.wrapping_mul(of).wrapping_add(n) } out[at] = x.wrapping_mul(8) + (at as u32 >= 2) as u32 };
         for l in 0..2 { let (d, o) = (&self.d[l], &self.d[1 - l]); let (db, other) = (d.db(), o.db()); let last = d.packs.last();
             let offer = db.offer.as_ref().map_or(0, |x| if Some(x.id) == other.point { 1 } else { 2 });
-            bits(l, &[(self.up[l] as u32, 2), (self.crashed[l] as u32, 2), (d.db_dirty() as u32, 2), (!d.log.is_empty() as u32, 2), (match db.point { None => 0, x if x == other.point => 1, Some(x) if other.chain.contains(&x) => 2, _ => 3 }, 4), (db.chain.iter().any(|c| other.chain.contains(c)) as u32, 2), (offer, 3), (d.packs.len().min(2) as u32, 3), (last.map_or(0, |k| 1 + k.1 as u32 + 2 * db.recorded.contains(&k.0.id) as u32), 5), (last.is_some_and(|k| d.get(Name::Ready(k.0.id)).is_some()) as u32, 2), (db.past.iter().any(|x| other.past.iter().all(|y| (x.0, x.1) != (y.0, y.1))) as u32, 2)]);
+            bits(l, &[(self.up[l] as u32, 2), (self.crashed[l] as u32, 2), (d.db_dirty() as u32, 2), (!d.log.is_empty() as u32, 2), (match db.point { None => 0, x if x == other.point => 1, Some(x) if other.chain.contains(&x) => 2, _ => 3 }, 4), (db.chain.iter().any(|c| other.chain.contains(c)) as u32, 2), (offer, 3), (d.packs.len().min(2) as u32, 3), (last.map_or(0, |k| 1 + k.1 as u32 + 2 * db.chain.contains(&k.0.id) as u32), 5), (last.is_some_and(|k| d.get(Name::Ready(k.0.id)).is_some()) as u32, 2), (db.past.iter().any(|x| other.past.iter().all(|y| (x.0, x.1) != (y.0, y.1))) as u32, 2)]);
             for p in 0..PATHS { let (r, live, theirs) = (&db.rows[p], d.live(p), o.live(p)); let yes = |b: bool| (b as u32, 2);
                 let item = d.packs.iter().rev().find_map(|k| k.0.items.iter().find(|i| i.p == p).map(|i| (k.0.id, i))); let spot = |n: Option<Name>| yes(n.is_some_and(|n| d.get(n).is_some()));
                 let offered = db.offer.as_ref().and_then(|x| x.notes.iter().find_map(|n| match n { crate::protocol::Note::Base(q, c) if *q == p => Some(1 + (*c == live) as u32), crate::protocol::Note::Put(i) if i.p == p => Some(3 + (i.blob.c == live) as u32), _ => None })).unwrap_or(0);

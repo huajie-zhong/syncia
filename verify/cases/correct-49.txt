@@ -1,4 +1,4 @@
-# mistake: ontop
+# mistake: correct
 # laptop 1, path 0: 0 silently replaced by 4, which was not made from it
 save 0 0 New
 sync @7 power 1 1 1 false

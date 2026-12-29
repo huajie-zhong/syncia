@@ -1,0 +1,10 @@
+# mistake: correct
+# laptop 0, path 0: confirmed version 2 is gone without a word
+restore 1 0
+save 1 0 New
+sync @20 power 0 2 0 false
+save 0 0 New
+restore 1 0
+sync @2 power 0 1 1 false
+sync
+save 0 0 First

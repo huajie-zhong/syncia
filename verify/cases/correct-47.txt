@@ -1,4 +1,4 @@
-# mistake: nobase
+# mistake: correct
 # laptop 0, path 1: 2 silently replaced by 3, which was not made from it
 save 0 1 New
 sync @7 power 1 1 1 false

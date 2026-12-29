@@ -1,4 +1,4 @@
-# mistake: cardask
+# mistake: correct
 # deleted file came back on laptop 1, path 0: content 1
 save 1 0 New
 save 0 0 Delete

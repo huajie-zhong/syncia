@@ -16,13 +16,13 @@ impl World {
         if self.wrong.is_some() { return } self.remember();
         match e {
             Save(l, p, a) => self.save(l, p, a), Sync(f) => self.sync(f.into_iter().flatten().collect()), Restore(l, n) => self.restore(l, n), LoseDb(l) => self.lose_db(l), Prune(l) => protocol::prune(&mut self.d[l]), Power(l, f, d, t) => self.power(l, f, d, t),
-            Choose(p, x) => if protocol::choose(self, p, x) { self.oracle.answered(p); if self.d[0].live(p) == self.d[1].live(p) && self.oracle.now(p).0 == self.oracle.now(p).1 { return } for l in 0..2 { if self.d[l].live(p) == 0 { self.oracle.accepts_gone(l, p) } } let c = self.d[x].live(p); let t = self.oracle.choose(p, x, c); self.retag(x, p, t) }
+            Choose(p, x) => if !(self.d[x].live(p) >= crate::oracle::GARBAGE && self.d[1 - x].live(p) < crate::oracle::GARBAGE) && protocol::choose(self, p, x) { self.oracle.answered(p); if self.d[0].live(p) == self.d[1].live(p) && self.oracle.now(p).0 == self.oracle.now(p).1 { return } for l in 0..2 { if self.d[l].live(p) == 0 { self.oracle.accepts_gone(l, p) } } let c = self.d[x].live(p); let t = self.oracle.choose(p, x, c); self.retag(x, p, t) }
         }
     }
     /// People stop, faults stop: everything must come to an end, with equal files after all questions are answered.
     pub fn finish(&self) -> Option<String> {
         let mut w = self.clone(); for _ in 0..2 { w.apply(Sync([None; 2])) }
-        for p in 0..PATHS { w.apply(Choose(p, self.next as usize % 2)) } for _ in 0..2 { w.apply(Sync([None; 2])) }
+        for p in 0..PATHS { w.apply(Choose(p, self.next as usize % 2)); w.apply(Choose(p, 1 - self.next as usize % 2)) } for _ in 0..2 { w.apply(Sync([None; 2])) }
         if w.wrong.is_none() && (w.cards() != [false; PATHS] || (0..PATHS).any(|p| w.d[0].live(p) != w.d[1].live(p))) { w.wrong = Some("does not come to rest: files differ or a question returns".into()) } w.wrong
     }
 }
