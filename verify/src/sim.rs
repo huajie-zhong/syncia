@@ -66,7 +66,7 @@ impl World {
         let live = Name::Live(p); let was = self.d[l].live(p);
         let c = match act { Act::New => { self.fresh += 1; self.fresh - 1 } Act::First => 1, Act::Delete => 0 };
         if c == was || !self.up[l] && act == Act::First { return }                                         // the program would see by the file's times that this is a new save of an old text; contents alone cannot tell
-        let half = self.half(l, p).filter(|_| !(self.up[l] && self.d[l].packs.last().is_some_and(|k| self.d[l].db().recorded.contains(&k.0.id))));      // once the batch is recorded, Syncia knows that this swap was refused
+        let half = self.half(l, p).filter(|_| !(self.up[l] && self.d[l].packs.last().is_some_and(|k| self.d[l].db().recorded.contains(&k.0.id) || self.d[l].db().released >= k.0.id)));      // once the batch is recorded, Syncia knows that this swap was refused
         if was == 0 && half.is_none() { let d = &self.d; let torn = self.torn; let _ = self.oracle.missing(l, p, |c| d[0].has(c) || d[1].has(c) || torn); }                   // the person sees that the file is gone
         let gap = c == 0;
         let tag = self.oracle.write(l, p, c, !self.up[l]); if let (true, Some(b)) = (gap, half) { self.oracle.never_was(l, p, b.tag) }
