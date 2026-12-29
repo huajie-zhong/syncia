@@ -1,5 +1,7 @@
 # mistake: order
 # needless question about path 0: one version was made from the other
-save 0 0 New
-sync @35 power 0 5 0 false @17 save 1 0 New
+save 1 1 New
+sync @14 cut
+save 1 1 New
+sync @42 power 0 1 0 false
 save 1 0 New

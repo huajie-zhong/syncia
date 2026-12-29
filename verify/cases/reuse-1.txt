@@ -1,0 +1,8 @@
+# mistake: reuse
+# path 0 differs after a quiet synchronization and nobody says so
+sync @2 save 1 0 Delete
+sync @14 power 0 1 1 false
+sync @29 power 1 1 1 false
+restore 1 0
+save 0 0 First
+sync @20 power 0 6 4 false

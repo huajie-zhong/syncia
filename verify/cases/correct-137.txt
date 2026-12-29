@@ -1,0 +1,4 @@
+# mistake: correct
+# path 0 differs after a quiet synchronization and nobody says so
+sync @1 power 0 1 1 false @0 save 1 0 New
+sync @0 late @0 power 1 1 1 false

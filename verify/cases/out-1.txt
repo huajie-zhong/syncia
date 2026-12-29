@@ -1,4 +1,4 @@
 # mistake: out
 # laptop 0, path 0: 2 deleted, nobody deleted that version
 save 1 0 Delete
-sync @9 save 0 0 New @10 power 0 1 1 false
+sync @18 save 0 0 New @19 power 0 1 1 false

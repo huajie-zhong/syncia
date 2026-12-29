@@ -2,6 +2,6 @@
 # laptop 1, path 1: 2 deleted, nobody deleted that version
 sync @0 save 0 1 New
 restore 1 0
-sync @8 power 1 1 1 false
+sync @13 power 1 1 1 false
 power 0 6 1 false
 restore 1 1

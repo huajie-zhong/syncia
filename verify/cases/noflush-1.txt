@@ -1,4 +1,4 @@
 # mistake: noflush
 # needless question about path 0: one version was made from the other
 save 1 0 New
-sync @13 power 0 2 1 false
+sync @24 power 0 2 1 false

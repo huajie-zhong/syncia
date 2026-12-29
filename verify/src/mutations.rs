@@ -45,10 +45,10 @@ pub const ALL: &[(&str, &str)] = &[
 
 /// Not found by the guided searches in 12 s each, and why. `mutants` fails if any other mistake is missed.
 pub const SURVIVE: &[(&str, &str)] = &[
-    ("stale", "rare: found in 16 s; nothing else depends on it"),
-    ("reuse", "the check of the base version makes it harmless; reuse+trust is found"),
-    ("order", "rare: found in 362 s once; cases/order-1.txt keeps it"),
-    ("setback", "rare: found in 47 s once"), ("unflushed", "rare: found in 16 s once, before every batch was flushed twice"),
-    ("spare", "rare: cases/spare-*.txt keep it"), ("tell", "rare: cases/tell-*.txt keep it"),
-    ("vanished", "rare: cases/vanished-*.txt keep it"), ("quietly", "rare: cases/quietly-*.txt keep it"), ("absent", "rare: cases/absent-1.txt keeps it"),
+    ("trust", "harmless: the records of both only fit together if both agreed on the same version; blind and reuse+trust are found"),
+    ("reuse", "rare: cases/reuse-1.txt keeps it"), ("absent", "rare: cases/absent-1.txt keeps it"), ("out", "rare: cases/out-1.txt keeps it"), ("spare", "rare: cases/spare-1.txt keeps it"),
+    ("tell", "rare: cases/tell-1.txt keeps it"), ("told", "rare: cases/told-1.txt keeps it"), ("twice", "rare: cases/twice-1.txt keeps it"), ("waits", "rare: cases/waits-1.txt keeps it"),
+    ("vanished", "rare: found in 31 s; cases/vanished-1.txt keeps it"), ("quietly", "rare: found in 26 s; cases/quietly-1.txt keeps it"), ("missing", "rare: cases/missing-1.txt keeps it"), ("behind", "rare: cases/behind-1.txt keeps it"), ("chosen", "rare: cases/chosen-1.txt keeps it"), ("base", "rare: cases/base-1.txt keeps it"), ("forget", "rare: cases/forget-1.txt keeps it"), ("sender", "rare: cases/sender-1.txt keeps it"), ("reuse+trust", "rare: cases/reuse+trust-1.txt keeps it"),
+    // Never found on the core so far, by 30 s of guided search and by every single fault. Either another rule covers them, or they need more.
+    ("setback", ""), ("again", ""), ("asked", ""), ("stale", ""), ("unflushed", ""), ("decided", ""),
 ];

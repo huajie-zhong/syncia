@@ -3,7 +3,7 @@
 save 0 1 New
 sync
 restore 1 0
-sync @10 cut
+sync @19 cut
 save 0 1 Delete
 sync
 restore 0 1

@@ -1,0 +1,5 @@
+# mistake: correct
+# path 0 differs after a quiet synchronization and nobody says so
+sync @0 busy 0 0
+save 1 0 New
+sync

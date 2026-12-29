@@ -1,0 +1,6 @@
+# mistake: twopacks
+# needless question about path 0: one version was made from the other
+sync @0 open 1 0 @0 save 0 0 New
+save 1 0 Same
+sync
+sync @0 save 1 0 New

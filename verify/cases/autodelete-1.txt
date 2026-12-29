@@ -1,6 +1,7 @@
 # mistake: autodelete
 # laptop 1, path 0: 2 deleted, nobody deleted that version
-losedb 1
-sync @7 save 0 0 Delete
-restore 1 0
-save 1 0 New
+save 1 0 Delete
+sync
+save 0 0 New
+sync
+restore 0 1

@@ -1,0 +1,10 @@
+# mistake: twice
+# deleted file came back on laptop 0, path 1: content 4
+save 0 0 New
+sync @0 power 1 1 1 false
+save 1 0 New
+save 1 1 New
+sync
+choose 1 1
+save 1 0 New
+choose 1 0

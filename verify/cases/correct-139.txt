@@ -1,0 +1,7 @@
+# mistake: correct
+# needless question about path 0: one version was made from the other
+save 1 0 New
+sync @24 save 0 0 New
+power 0 0 0 false
+sync
+save 1 0 New

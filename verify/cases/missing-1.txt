@@ -2,7 +2,7 @@
 # deleted file came back on laptop 0, path 1: content 2
 sync @0 save 0 1 First
 save 1 1 New
-sync @9 power 1 1 1 false
+sync @14 power 1 1 1 false
 save 0 1 First
 sync @0 power 0 0 1 false
 save 0 1 Delete

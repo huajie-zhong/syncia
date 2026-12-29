@@ -1,0 +1,5 @@
+# mistake: wary
+# the card on laptop 0, path 0 shows something the other laptop does not have
+sync @1 save 0 0 New
+save 1 0 New
+power 1 1 1 true

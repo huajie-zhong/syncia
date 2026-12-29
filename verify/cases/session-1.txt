@@ -1,6 +1,6 @@
 # mistake: session
 # needless question about path 0: one version was made from the other
 save 0 0 New
-sync @8 power 0 1 1 false
+sync @12 power 0 1 1 false
 sync
-sync @0 late @0 save 0 0 New
+sync @0 late @1 save 0 0 New

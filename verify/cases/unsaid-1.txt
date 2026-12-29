@@ -1,6 +1,6 @@
 # mistake: unsaid
-# laptop 1, path 0: 1 deleted, nobody deleted that version
-save 0 0 New
-sync @9 power 0 1 1 false @15 save 1 0 New
-sync @0 power 1 2 1 false
-sync @0 power 0 6 1 false
+# laptop 0, path 0: the save 3 went into a file that Syncia had moved away, and nobody was told
+sync @0 open 0 0
+save 1 0 New
+sync
+save 0 1 Same

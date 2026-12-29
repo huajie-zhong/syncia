@@ -1,6 +1,5 @@
 # mistake: slot
 # laptop 0, path 0: the save 3 went into a file that Syncia had moved away, and nobody was told
-sync @0 busy 0 0
 save 1 0 New
-sync
+sync @0 open 0 0
 save 0 0 Same

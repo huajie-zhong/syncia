@@ -9,6 +9,8 @@ fn situations() -> Vec<Vec<Event>> {
         v.push(vec![Save(l, 0, Act::New), Save(l, 1, Act::New)]); v.push(vec![Save(l, 0, Act::Delete), Save(l, 1, Act::New), Save(o, 1, Act::New)]);
         v.push(vec![Save(l, 0, Act::New), Save(o, 0, Act::New), quiet, Choose(0, l)]); v.push(vec![Save(0, 0, Act::New), Save(1, 0, Act::Delete), quiet, Choose(0, l)]);
         v.push(vec![Save(l, 0, Act::New), LoseDb(o)]); v.push(vec![Save(l, 1, Act::New), quiet, Save(l, 1, Act::Delete), Restore(o, 1)]);
+        v.push(vec![Save(o, 0, Act::Delete), LoseDb(o)]); v.push(vec![Save(l, 1, Act::New), LoseDb(l)]); v.push(vec![Save(o, 1, Act::New), Save(o, 1, Act::Delete), Save(l, 0, Act::New)]);
+        v.push(vec![Save(l, 0, Act::New), Sync([Some((13, Fault::Power { l: o, files: 1, db: 1, torn: false })), None])]);
     }
     v.push(vec![Save(0, 0, Act::New), Save(1, 0, Act::New)]); v
 }

@@ -1,0 +1,5 @@
+# mistake: odd
+# the card on laptop 0, path 0 shows something the other laptop does not have
+save 1 0 New
+sync @26 power 0 1 2 false
+save 0 0 New
