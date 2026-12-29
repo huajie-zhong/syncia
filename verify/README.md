@@ -2,7 +2,7 @@
 
 A judge that knows the whole history watches the sync protocol run on simulated disks, and several searches try to make it lose something. This is a verification prototype, not the app.
 
-**State on 29 December.** The specification and the Rust protocol pass everything here. The last guided searches ran 8 CPU minutes without a finding; before that they needed about 2 CPU minutes per finding. One assumption (number 1 below) is not true on Windows without a second flush; that is being tested with real power cuts.
+**State on 29 December, evening.** The Rust protocol passes everything here on a simulator that is now as harsh as the measurements on Valeria; the last 20 CPU minutes of guided search found nothing. The TLA+ specification has not learnt the new faults. The benchmark and the table of code changes below are from before this change.
 
 ## Use
 
@@ -29,7 +29,7 @@ A finding on the correct protocol is made small, without turning into a differen
 ## Parts
 
 - **`oracle.rs`, the judge.** Every save, deletion and decision is a version with its own number, its parents, and who has seen it, kept for ever. It judges from the visible files alone and never uses checkpoints, records or packs. The protocol carries the version's tag along, but the number is private to the judge.
-- **`sim.rs`, the world.** Two disks with a write cache, databases with unflushed commits, a network, people who save at any moment, disk images from any earlier moment. Before each of the ~40 operations of a sync there can be a broken link, a power cut (which part of the cache survived is chosen, writes can be torn), the end of the program alone, or a save.
+- **`sim.rs`, the world.** Two disks with a write cache that can lose what was flushed only once, databases with unflushed commits, a network, people who save at any moment, disk images from any earlier moment. Before each of the ~40 operations of a sync there can be a broken link, a power cut (which part of the cache survived is chosen, writes can be torn), the end of the program alone, or a save.
 - **`protocol.rs`**: the rules of `design/spec/consistency.md` as code.
 - **`guide.rs`**: the guided searches, see below. **`hunt.rs`**: the old random search, unchanged as a baseline, and shrinking. **`explore.rs`**: every order of events, breadth first.
 - **`tla/Syncia.tla`**: agreement, checkpoints, lost answers, decisions, restores and shortened lists for one file. Safety: nothing is replaced by something that was not made from it, unless a person chose so. Liveness: once saves and faults stop, both are equal or a question is open.
@@ -113,18 +113,32 @@ Most findings came from recovery, which guessed from leftover files what had hap
 | It comes to rest | **Checked completely up to a limit:** 2 saves, 2 faults, 87,840 states |
 | Power cuts, races and restores at each operation | **Checked completely up to a limit:** one file, 3–8 events per theme, a few cache outcomes |
 | Longer mixtures, two files | **Tested:** random and guided runs of up to 16 events |
-| Real NTFS and ext4 behave like the simulated disk | **Tested** separately with real power cuts in virtual machines (`tools/powercut`) |
+| Real NTFS and ext4 behave like the simulated disk | **Tested** separately with real power cuts in virtual machines (`tools/powercut`); it did not hold at first, see below. Real SSDs are not tested |
 | Folders, renames, worktrees, history size, large files, access rights | **Not covered here.** Small Python models exist in `tools/model` |
 
-## Assumptions
+## Assumptions, against what was measured
 
-1. What a flush reported as done survives a power cut. **NTFS broke this in 2 of 48 cuts,** both with an earlier write torn and a later one kept: it copies its newest journal pages once more, and if that copy tears, renames confirmed before are gone. `tools/powercut` tests a second flush after a few unimportant renames. Renames and removals are applied in order; a cut keeps a first part of them.
-2. The database loses only its last commits, and never keeps half of one.
-3. Checkpoint numbers never repeat, also after a restore.
-4. Rename-if-free is one indivisible step.
-5. A changed file is seen as changed. `tools/watch` shows the known exception, writes through a memory mapping.
-6. A restore brings back a whole disk, not single files of Syncia's folder.
-7. Two laptops, one connection at a time, no attacker.
+On 29 December real power cuts in a VM found a failure that everything here had missed. The simulated disk believed each confirmed flush, so no search could have found it. After that every assumption was compared with the measurements.
+
+| Assumption | Measured | Simulator |
+|---|---|---|
+| A confirmed flush survives a power cut | NTFS lost renames confirmed once in 2 of 48 cuts; with a second flush, 0 of 360 | **changed:** only the next flush makes it sure. The guided searches then found the failure themselves, 5 of 5 times in under 0.1 s |
+| The same for the database | not seen to fail, not measured on purpose | **changed:** it can lose its last flush |
+| A file can always be moved | refused while some programs have it open | **changed:** a file can be in use for a whole sync |
+| Damage can be recognised | about 1 in 5 of the damaged files looked normal | **changed:** half of it looks normal |
+| A folder does not lose its files | 2 to 3 of 720 cuts came back with an empty or broken folder | **changed:** all files of one laptop can be gone |
+| Only power cuts interrupt a batch | a program can crash or be ended | **changed** |
+| Renames are kept in order, a cut keeps a first part | agrees with the cuts so far | as before |
+| A changed file is seen as changed | true but for memory-mapped writes, which nothing shows | not simulated: a stated limit |
+| Reading a file gives one state of it | 116 mixtures in 453 snapshots with the first rule, 0 in 416 with the present one | not simulated: `tools/snapshot` |
+| A program saves in one step | many write in place; one that opened the file before a landing can write into the old one | not simulated: landing test in `tools/edit`, rule in consistency.md 5 |
+| A restore brings back a whole disk | not measured; single files that a person restores are ordinary saves | as before |
+| One connection at a time | two VMs, also frozen and cut off | not simulated: a frozen laptop that goes on with an old connection; `tools/link` |
+| The clock | NTFS and ext4 file times are coarse | no times in the simulator |
+| Checkpoint numbers never repeat | random, 128 bits | as before |
+| Real SSDs behave like the VM's disks | **not measured** | open |
+
+The new faults showed **ten holes in the protocol**, all closed: when records and batches count as safe (4), files in use (3), a prepared file left behind (1), a damaged file taken for a new one (1), and what a late answer teaches (1). Each is a planted mistake now where the searches can find it again (`oneflush`, `soon`, `sender`, `busy`, `quietly`).
 
 What nobody could tell, and what the judge therefore accepts:
 - an old text saved again, or a file deleted that Syncia never saw, while Syncia was not running after a crash or restore;

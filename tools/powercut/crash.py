@@ -227,10 +227,13 @@ class Side:
                             with open(f, 'r+b') as h: flush_soft(h)
         if self.variant == 'double' and self.fresh:
             self.commit('insert or replace into oldest select 1, coalesce((select n from oldest), 0)')
-            pad = self.data + 'pad'; k = next((k for k in (0, 1) if os.path.exists(f'{pad}{k}')), None)
-            if k is None: k = 0; write(pad + '0', b'x')
-            for _ in range(200): rename(f'{pad}{k}', f'{pad}{1 - k}'); k = 1 - k
-            with open(f'{pad}{k}', 'r+b') as h: h.write(b'x'); flush_soft(h)
+            pad = f'{self.data}pad{time.time_ns()}.'; write(pad + '0', b'x')            # a fresh name: a cut damaged the old one once
+            for k in range(200): rename(f'{pad}{k}', f'{pad}{k + 1}')
+            with open(pad + '200', 'r+b') as h: h.write(b'x'); flush_soft(h)
+            for f in os.listdir(self.data):
+                if f.startswith('pad') and not (self.data + f).startswith(pad):
+                    try: os.remove(self.data + f)
+                    except OSError: pass
         go = self.held() if self.variant in ('early', 'single', 'double') else self.flushed
         oldest = min((n for n in self.held() if n not in go), default=max(self.held(), default=0) + 1)
         self.commit('insert or replace into oldest values(1, max(?, coalesce((select n from oldest), 0)))', oldest)
