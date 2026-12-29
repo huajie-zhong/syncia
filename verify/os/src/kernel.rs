@@ -402,7 +402,7 @@ impl Computer {
                 if !replace { return Err(Exists) }
                 match &self.node(*old).what {
                     What::Dir(d) => { if !self.windows && self.under(id, *old) { return Err(NotEmpty) } if !folder { return Err(IsDir) } if self.windows && self.open.values().any(|h| h.node == *old && h.access != 0 && h.share & DELETE == 0) { return Err(Access) } if !d.is_empty() { return Err(NotEmpty) } }
-                    _ => { if folder && !self.windows { return Err(NotDir) } if self.windows && self.open.values().any(|h| h.node == *old && h.access != 0 && (folder || h.share & DELETE == 0)) { return Err(Access) } }
+                    _ => { if folder && !self.windows { return Err(NotDir) } if self.windows && self.open.values().any(|h| h.node == *old && (folder || h.access != 0 && h.share & DELETE == 0)) { return Err(Access) } }
                 }
                 self.take(b, key);
                 self.reap(*old);
