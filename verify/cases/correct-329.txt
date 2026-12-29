@@ -1,0 +1,10 @@
+# mistake: correct
+# laptop 0, path 0: 2 deleted, nobody deleted that version
+sync @2 save 1 0 Delete
+sync @0 save 0 0 New
+save 1 0 New
+sync
+choose 0 1
+sync @30 power 0 1 4 false
+sync @0 save 1 0 New
+restore 1 1

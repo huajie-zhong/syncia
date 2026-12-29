@@ -8,7 +8,8 @@ impl World {
     pub fn cards(&self) -> [bool; PATHS] { std::array::from_fn(|p| (0..2).any(|l| self.d[l].carded(p))) }
     fn sync(&mut self, plan: Vec<(u32, Fault)>) {
         self.start(plan); self.running = true; let done = self.round().is_some(); let interrupted = self.interrupted; self.steps = self.ops; self.running = false; self.start(vec![]); for l in 0..2 { if self.up[l] { self.settled(l) } }
-        if done && !interrupted { for p in 0..PATHS { let card = self.cards()[p]; if !card && self.d.iter().all(|d| d.live(p) == 0) { for l in 0..2 { self.oracle.gone_too(l, p) } } if card { for l in 0..2 { if self.d[l].live(p) == 0 { self.oracle.says_gone(l, p) } } } let r = self.oracle.met(p, card, self.d.iter().any(|d| d.row(p).doubt)); self.fail(r);
+        for p in 0..PATHS { for l in 0..2 { if self.d[l].carded(p) && self.d[l].live(p) == 0 { self.oracle.says_gone(l, p) } } }
+        if done && !interrupted { for p in 0..PATHS { let card = self.cards()[p]; if !card && self.d.iter().all(|d| d.live(p) == 0) { for l in 0..2 { self.oracle.gone_too(l, p) } } let r = self.oracle.met(p, card, self.d.iter().any(|d| d.row(p).doubt)); self.fail(r);
             if !card && self.d[0].live(p) != self.d[1].live(p) && !self.d.iter().any(|d| d.held(p)) {      // a file that a program still has open waits
                 self.fail(Err(format!("path {p} differs after a quiet synchronization and nobody says so"))) }
             for l in 0..2 { if self.d[l].row(p).card.is_some_and(|c| text(c) != self.d[1 - l].live(p)) { self.fail(Err(format!("the card on laptop {l}, path {p} shows something the other laptop does not have"))) } } } }

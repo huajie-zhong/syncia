@@ -1,0 +1,9 @@
+# mistake: outdated
+sync @2 save 1 0 New
+sync @14 power 0 1 1 false
+sync @0 power 0 6 1 false
+power 1 5 0 false
+sync @37 cut @13 save 0 0 New
+choose 0 1
+save 0 0 New
+restore 1 2

@@ -1,5 +1,4 @@
-# mistake: quietly
-# laptop 1, path 0: 5 deleted, nobody deleted that version
+# mistake: correct
 sync @1 save 0 0 New
 sync @27 power 1 1 1 false @0 save 0 0 Delete
 save 1 0 New

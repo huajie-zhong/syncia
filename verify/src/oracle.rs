@@ -149,7 +149,7 @@ impl Oracle {
     /// Nothing is being swapped on l: a missing file now means a deletion.
     pub fn missing(&mut self, l: usize, p: usize, kept: impl Fn(u8) -> bool) -> Result<(), String> {
         let now = self.side[l].now[p]; let a = self.content(now); if a == 0 || a >= GARBAGE && !self.all[now as usize].joined { return Ok(()) }      // damage: `gone_too` decides when both have met
-        if self.side[l].gone[p] == Some(now) && a < GARBAGE && kept(a) { let e = self.add(vec![now], 0, false, l, p); self.side[l].now[p] = e; self.side[l].promised[p] = None; return Ok(()) }
+        if self.side[l].gone[p].is_some_and(|g| g == now || self.third && self.all[now as usize].by == Some(l) && self.from(now, g)) && a < GARBAGE && kept(a) { let e = self.add(vec![now], 0, false, l, p); self.side[l].now[p] = e; self.side[l].promised[p] = None; return Ok(()) }
         let Some(v) = (0..self.all.len() as u16).rev().find(|&v| self.content(v) == 0 && (a < GARBAGE || v == self.side[1 - l].now[p]) && (self.all[v as usize].seen[1 - l] || self.all[v as usize].by == Some(l) && self.from(v, now)) && (self.follows(v, now, l) || (0..now).any(|z| { let x = &self.all[z as usize]; x.path == p && x.content == a && self.from(v, z) }) || a >= GARBAGE && self.follows(v, self.all[now as usize].parents[0], l))) else { return if a >= GARBAGE { Ok(()) } else { Err(format!("laptop {l}, path {p}: {a} deleted, nobody deleted that version")) } };
         if a < GARBAGE && !kept(a) { return Err(format!("laptop {l}, path {p}: deleted version {a} was not kept")) }
         self.carry(l, p, now, v); self.side[l].now[p] = v; self.all[v as usize].seen[l] = true; Ok(())

@@ -199,8 +199,7 @@ impl Engine {
         // The other laptop may lack that version too, and that would not be agreement. A save that was never confirmed
         // and went with the power is not worth a question.
         let had = match here {
-            // Both laptops know a version that is in an open question, even if they never agreed on it.
-            None => should.flatten().or(before.filter(|_| row.card.is_some() && !planted("questioned"))),
+            None => should.flatten(),
             Some(_) if planted("setback") => None,
             Some(_) => row.agreed.flatten().filter(|&h| Some(h) != here),
         };

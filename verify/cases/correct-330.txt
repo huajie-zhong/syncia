@@ -1,5 +1,4 @@
-# mistake: questioned
-# laptop 0, path 0: 2 deleted, nobody deleted that version
+# mistake: correct
 save 0 0 New
 save 1 0 New
 sync

@@ -186,6 +186,9 @@ impl Draft {
                 self.lost_version(store, path, was.hash, None)
             }
         }
+        if row.seen.map(|s| s.hash) != now.map(|s| s.hash) && !planted("outdated") {
+            row.choice = None // the answer was about the version before
+        }
         row.seen = now;
         self.put(path, row);
     }
@@ -241,6 +244,9 @@ impl Draft {
                 }
                 Got::Changed(theirs) => {
                     let mut row = self.row(store, path);
+                    if row.card != Some(*theirs) {
+                        row.choice = None
+                    }
                     row.card = Some(*theirs);
                     self.put(path, row)
                 }
