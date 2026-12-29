@@ -16,12 +16,14 @@ pub struct Options {
     pub packs: u64,
     /// Files over this size are fetched in blocks and not kept in memory.
     pub large: u64,
+    /// Renames on NTFS that move its journal past everything that matters. Fewer only in tests without power cuts.
+    pub pads: u32,
     /// Do not rely on times that differ for any two writes. Only for tests.
     pub coarse: bool,
 }
 impl Default for Options {
     fn default() -> Self {
-        Options { patience: Duration::from_secs(2), packs: packs::SIZE, large: 1 << 20, coarse: false }
+        Options { patience: Duration::from_secs(2), packs: packs::SIZE, large: 1 << 20, pads: 200, coarse: false }
     }
 }
 
@@ -536,7 +538,7 @@ impl Disk for Place {
         self.keep_error(r)
     }
     fn harden(&mut self) -> Res<()> {
-        let r = self.side.harden();
+        let r = self.side.harden(self.options.pads);
         self.keep_error(r)
     }
 
@@ -562,7 +564,7 @@ impl Disk for Place {
     }
     fn flush_packs(&mut self) -> Res<()> {
         // The content of a large file is on disk before anything counts on it, and stays there.
-        let large = if std::mem::take(&mut self.placed) { self.side.flush().and_then(|_| self.side.harden()) } else { Ok(()) };
+        let large = if std::mem::take(&mut self.placed) { self.side.flush().and_then(|_| self.side.harden(self.options.pads)) } else { Ok(()) };
         self.keep_error(large.and_then(|_| self.packs.flush()))
     }
     fn drop_packs(&mut self, no: u64) -> Res<()> {

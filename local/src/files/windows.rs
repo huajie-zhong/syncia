@@ -285,10 +285,10 @@ impl Tree {
     }
     /// The newest page of the journal can be torn by a power cut although it was flushed. After this it holds nothing
     /// that matters (measured, `tools/powercut`). Only in Syncia's own folder.
-    pub fn harden(&mut self) -> Result<()> {
+    pub fn harden(&mut self, pads: u32) -> Result<()> {
         let mut from = self.full(b"pad.0");
         fs::write(&from, b"x")?;
-        for i in 1..=200 {
+        for i in 1..=pads {
             let to = self.full(format!("pad.{i}").as_bytes());
             patiently(PATIENCE * 5, || fs::rename(&from, &to))?;
             from = to

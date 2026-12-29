@@ -22,7 +22,7 @@ struct World {
     sent: usize,
 }
 fn folder(root: &File, l: usize, large: u64) -> Folder {
-    let options = Options { packs: 1 << 20, large, patience: Duration::from_millis(100), ..Options::default() };
+    let options = Options { packs: 1 << 20, large, patience: Duration::from_millis(100), pads: 2, ..Options::default() };
     Folder::new(root.into(), root.with_extension("side"), [Side::Leader, Side::Follower][l], options, || Box::new(|| ()))
 }
 impl World {

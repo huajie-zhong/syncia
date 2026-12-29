@@ -207,7 +207,7 @@ impl Tree {
         Ok(())
     }
     /// ext4 keeps what was flushed once (measured, `tools/powercut`).
-    pub fn harden(&mut self) -> Result<()> {
+    pub fn harden(&mut self, _: u32) -> Result<()> {
         Ok(())
     }
 

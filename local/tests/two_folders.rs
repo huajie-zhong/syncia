@@ -137,7 +137,7 @@ impl Pair {
             fs::create_dir(&root).unwrap();
             Laptop { root, side, on: None, crashed: false }
         });
-        let options = Options { patience: Duration::from_millis(200), packs: 1 << 20, large: if coarse { 6 } else { 1 << 20 }, coarse };
+        let options = Options { patience: Duration::from_millis(200), packs: 1 << 20, large: if coarse { 6 } else { 1 << 20 }, pads: 2, coarse };
         for l in &laptops {
             Place::open(&l.root, &l.side, options).unwrap().pair(Id(1)).unwrap()
         }
