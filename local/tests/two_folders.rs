@@ -148,7 +148,7 @@ impl Pair {
         Self::inside(tempfile::tempdir().unwrap(), coarse)
     }
     fn inside(dir: tempfile::TempDir, coarse: bool) -> Self {
-        let options = Options { patience: Duration::from_millis(200), packs: 1 << 20, large: if coarse { 6 } else { 1 << 20 }, pads: 2, coarse };
+        let options = Options { patience: Duration::from_millis(200), packs: 1 << 20, large: if coarse { 6 } else { 1 << 20 }, pads: 2, log: 1 << 16, coarse };
         let pair = Self::at(dir.path(), options, true);
         Pair { _dir: Some(dir), ..pair }
     }

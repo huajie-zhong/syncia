@@ -1,0 +1,1 @@
+(windows:(true,false),steps:[(4294967295,Room(l:1)),(4294967295,Late(l:0)),(4294967295,Room(l:0)),(4294967295,Save(l:0,p:"d/b",how:New)),(4294967295,Move(l:0,p:"e/f/g",to:"a")),(4294967295,Free(l:1,p:"d/c")),(4294967295,Free(l:1,p:"d/c")),(4294967295,Link),(4294967295,Room(l:0)),(4294967295,Save(l:0,p:"d/b",how:Large)),(4294967295,List(l:0,what:"b"))],seed:0)

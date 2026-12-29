@@ -1,7 +1,7 @@
 //! The database: SQLite with a write-ahead log. Commits are not flushed; a power cut takes the newest ones, never one
 //! in the middle. The queries name their indexes, or SQLite reads the whole log once it is long.
 use crate::{os, Error, Result};
-use rusqlite::{params, Connection, OptionalExtension, Row as Found};
+use rusqlite::{config::DbConfig, params, Connection, OptionalExtension, Row as Found};
 use std::path::Path as File;
 use syncia_core::{Change, Hash, Head, Id, Keep, LogOp, Past, Path, Row, Seen, Sig, Version};
 
@@ -25,6 +25,13 @@ const PAST: &str = "SELECT path, hash, id FROM log WHERE path IS NOT NULL";
 
 pub struct Records(Connection);
 
+/// SQLite would move its log into the database by itself after some commits and when it is closed.
+fn start(db: &Connection) -> Result<()> {
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    db.pragma_update(None, "wal_autocheckpoint", 0)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    Ok(())
+}
 impl Records {
     /// `None`: there is no database yet, or it was never finished.
     pub fn open(at: &File) -> Result<Option<Self>> {
@@ -32,7 +39,7 @@ impl Records {
             return Ok(None);
         }
         let db = os::database(at)?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        start(&db)?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         match db.pragma_query_value(None, "user_version", |r| r.get(0))? {
             0 => Ok(None),
@@ -42,7 +49,7 @@ impl Records {
     }
     pub fn create(at: &File) -> Result<Self> {
         let mut db = os::database(at)?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        start(&db)?;
         db.pragma_update(None, "synchronous", "FULL")?;
         let t = db.transaction()?;
         t.execute_batch(SCHEMA)?;
@@ -69,6 +76,12 @@ impl Records {
         let done = self.0.prepare_cached("REPLACE INTO meta VALUES ('flush', randomblob(16))").and_then(|mut s| s.execute([])).map(drop);
         self.0.pragma_update(None, "synchronous", "NORMAL")?;
         Ok(done?)
+    }
+
+    /// Move the log into the database. The log must be safe on the disk before, and the database after, or a power cut
+    /// can leave half of it: `Place::harden`.
+    pub fn shorten(&self) -> Result<()> {
+        Ok(self.0.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
     }
 
     pub fn head(&self) -> Result<Head> {

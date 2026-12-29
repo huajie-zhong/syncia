@@ -118,7 +118,7 @@ On 29 December real power cuts in a VM found a failure that everything here had 
 | Assumption | Measured | Simulator |
 |---|---|---|
 | A confirmed flush survives a power cut | NTFS lost renames confirmed once in 2 of 48 cuts; with a second flush, 0 of 360 | **changed:** only the next flush makes it sure. The guided searches then found the failure themselves, 5 of 5 times in under 0.1 s |
-| The same for the database | not seen to fail, not measured on purpose | **changed:** it can lose its last flush |
+| The same for the database | not seen to fail, not measured on purpose | **changed:** it can lose its last flush. SQLite counts on one flush when it moves its log into the database, so Syncia does that itself, between two hardened flushes |
 | A file can always be moved | refused while some programs have it open | **changed:** a file can be in use for a whole sync |
 | Damage can be recognised | about 1 in 5 of the damaged files looked normal | **changed:** half of it looks normal |
 | A folder does not lose its files | 2 to 3 of 720 cuts came back with an empty or broken folder | **changed:** all files of one laptop can be gone |

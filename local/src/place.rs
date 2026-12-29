@@ -20,12 +20,14 @@ pub struct Options {
     pub large: u64,
     /// Renames on NTFS that move its journal past everything that matters. Fewer only in tests without power cuts.
     pub pads: u32,
+    /// From this size on, the log of the database is moved into it.
+    pub log: u64,
     /// Do not rely on times that differ for any two writes. Only for tests.
     pub coarse: bool,
 }
 impl Default for Options {
     fn default() -> Self {
-        Options { patience: Duration::from_secs(2), packs: packs::SIZE, large: 1 << 20, pads: 200, coarse: false }
+        Options { patience: Duration::from_secs(2), packs: packs::SIZE, large: 1 << 20, pads: 200, log: 4 << 20, coarse: false }
     }
 }
 
@@ -283,6 +285,15 @@ impl Place {
         self.keep_error(r).unwrap_or_default()
     }
 
+    fn try_harden(&mut self) -> Result<()> {
+        let pads = self.options.pads;
+        if self.side.stat(b"records.db-wal")?.is_some_and(|log| log.size > self.options.log) {
+            self.records.flush()?;
+            self.side.harden(pads)?;
+            self.records.shorten()?;
+        }
+        self.side.harden(pads)
+    }
     fn flush_files(&mut self) -> Result<()> {
         self.root.flush()?;
         self.side.flush()?;
@@ -509,13 +520,21 @@ impl Place {
                 self.side.set_kind(&a, kind, Some(mode))?
             }
         }
+        // A save right after the rename could have the time of the new file itself, if that is only just written.
+        let sure = match self.find(from)? {
+            (_, _) if !matches!(to, At::Live(_)) => true,
+            (tree, path) => match tree.stat(&path)? {
+                Some(sig) => self.settled(sig)?.is_some(),
+                None => true,
+            },
+        };
         let (before, now) = match self.rename_path(from, &a, to, &b)? {
             Renamed::Yes(before, now) => (before, now),
             Renamed::No => return Ok(Moved::No),
             Renamed::Busy => return Ok(Moved::Busy),
         };
         // The rename itself changes only one of the times.
-        let ours = now.filter(|n| Sig { changed: before.changed, ..*n } == before);
+        let ours = now.filter(|n| sure && Sig { changed: before.changed, ..*n } == before);
         self.tidy(from)?;
         Ok(Moved::Done(match ours {
             Some(sig) => self.settled(sig)?,
@@ -740,7 +759,7 @@ impl Disk for Place {
         self.keep_error(r)
     }
     fn harden(&mut self) -> Res<()> {
-        let r = self.side.harden(self.options.pads);
+        let r = self.try_harden();
         self.keep_error(r)
     }
 

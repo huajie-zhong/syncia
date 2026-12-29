@@ -15,7 +15,7 @@ macro_rules! system { ($name:ident, $folder:ident, $local:ident, $top:literal) =
     use super::*;
     use $folder::{Event, Folder, Talk};
     pub struct One(pub Folder);
-    fn options() -> $local::Options { $local::Options { patience: Duration::from_millis(200), packs: 1 << 15, large: LARGE as u64, pads: 2, coarse: false } }
+    fn options() -> $local::Options { $local::Options { patience: Duration::from_millis(200), packs: 1 << 15, large: LARGE as u64, pads: 2, log: 1 << 16, coarse: false } }
     pub fn first() -> Result<(), String> {
         let place = $local::Place::adopt(Path::new(&[$top, ROOT].concat()), Path::new(&[$top, BESIDE].concat()), options());
         place.and_then(|mut p| { p.pair(Id(1))?; p.close() }).map_err(|e| e.to_string())

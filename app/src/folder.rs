@@ -281,7 +281,7 @@ impl Folder {
             return Ok(());
         }
         // Both also look at what changed meanwhile, and then no event tells of that any more.
-        if place.open_rows() != self.left {
+        if place.open_rows() != self.left || check(place.new_rules(&self.left), &mut self.error)? {
             self.timers.look = Some(now)
         }
         Ok(())

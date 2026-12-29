@@ -16,7 +16,7 @@ ALL = [
     ("list-too-early", "by accident: lines that leave the list while changes wait", [(PLACE, "self.stale || self.rules.len() > 1 && looked &&", "self.stale || self.rules.len() > 1 ||")]),
     ("flush-nothing", "simulator", [("local/src/records.rs", "randomblob(16)", "1")]),
     ("busy-round", "simulator", [(FOLDER, "        if self.running {\n            return [t.reopen, t.walk]", "        if false {\n            return [t.reopen, t.walk]")]),
-    ("seen-by-checkpoint", "simulator", [(FOLDER, "        if place.open_rows() != self.left {\n            self.timers.look = Some(now)", "        if false {\n            self.timers.look = Some(now)")]),
+    ("seen-by-checkpoint", "simulator", [(FOLDER, "        if place.open_rows() != self.left || check(place.new_rules(&self.left), &mut self.error)? {\n            self.timers.look = Some(now)", "        if false {\n            self.timers.look = Some(now)")]),
     ("denied-for-ever", "simulator", [(PLACE, "for path in std::mem::take(&mut self.denied) {", "for path in std::collections::BTreeSet::<Path>::new() {")]),
     ("silent-watcher", "simulator", [(PLACE, "        if marks.over {", "        if false {")]),
     ("no-answer", "simulator", [(FOLDER, "                self.out.push(Talk::Sums(want, first, sums.as_ref().map_or(None, |s| s.clone().flatten())));", "                if let Ok(Some(s)) = &sums {\n                    self.out.push(Talk::Sums(want, first, s.clone()))\n                }")]),
@@ -63,7 +63,9 @@ def main():
             start = time.time()
             run = subprocess.run([copy / "target/release/whole", "find", seconds], cwd=copy, capture_output=True, text=True)
             lines = run.stdout.strip().splitlines()
-            print(f"{name:26} {time.time() - start:5.1f} s  {' | '.join(l.strip() for l in lines)[:330]\n{'':28}kept cases that show it: {', '.join(kept) or 'none'}" if run.returncode else f"{name:26} NOT FOUND: {lines[-1]}; kept cases that show it: {', '.join(kept) or 'none'}", flush=True)
+            shown = ', '.join(kept) or 'none'
+            found = ' | '.join(l.strip() for l in lines)[:330] if run.returncode else f'NOT FOUND: {lines[-1]}'
+            print(f"{name:26} {time.time() - start:5.1f} s  {found}; kept cases that show it: {shown}", flush=True)
             if not run.returncode:
                 left.append(name)
         for at, text in before.items():
