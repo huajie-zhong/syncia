@@ -40,6 +40,7 @@ fn random(seconds: u64, first: u64, most: u32) -> i32 {
 }
 fn every(most: u32) -> i32 {
     let cases = search::every();
+    println!("{} cases", cases.len());
     all("every", most, |n| cases.get(n as usize).cloned())
 }
 /// Stops after `most` findings.
@@ -54,7 +55,7 @@ fn all(name: &str, most: u32, case: impl Fn(u64) -> Option<world::Case> + Sync) 
         let (case, e) = search::small(case, &e);
         let name = std::env::temp_dir().join(format!("whole-{name}-{kind}-{n}.ron")).display().to_string();
         std::fs::write(&name, ron::to_string(&case).unwrap()).unwrap();
-        println!("{name}: {e}\n  {:?}", case.windows);
+        println!("{name}: {e}\n  {:?} seed {}", case.windows, case.seed);
         for (n, op) in &case.steps { println!("  {} {op:?}", if *n == u32::MAX { "quiet".into() } else { n.to_string() }) }
     }); });
     let found = found.into_inner().unwrap();

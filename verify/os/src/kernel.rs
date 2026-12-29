@@ -443,6 +443,15 @@ impl Computer {
         let len = self.node(id).len;
         let new = match &w { Write::At(at, b) => len.max(at + b.len() as u64), Write::Len(n) => *n };
         if self.full && new > len { return Err(Full) }
+        let mut c = c;
+        // Who sees the old length after a power cut also sees what was there.
+        if new < len {
+            let now = self.content[&c].clone();
+            self.next += 1;
+            c = self.next;
+            self.content.insert(c, now);
+            self.edit(id).what = What::File(c)
+        }
         self.content.get_mut(&c).unwrap().write(w);
         let t = self.time(now);
         let n = self.edit(id);
@@ -503,7 +512,7 @@ impl Computer {
             let c = content.remove(&id).unwrap();
             let mut left = c.safe;
             for w in &c.pending { match w {
-                Write::Len(_) => if keep() { w.play(&mut left) },
+                Write::Len(_) => { let _ = keep(); w.play(&mut left) }
                 // ext4 writes the content of a file that grew before it writes the new length.
                 Write::At(at, bytes) if !self.windows && *at + bytes.len() as u64 > left.len() as u64 && n.len > left.len() as u64 => { let _ = keep(); w.play(&mut left) }
                 Write::At(at, bytes) => { let mut from = 0; while from < bytes.len() { let pos = *at as usize + from; let n = (4096 - pos % 4096).min(bytes.len() - from); if keep() { Write::At(pos as u64, bytes[from..from + n].to_vec()).play(&mut left) } from += n } }

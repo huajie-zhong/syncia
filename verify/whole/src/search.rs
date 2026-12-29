@@ -60,6 +60,7 @@ fn stories() -> Vec<Vec<(u32, Op)>> {
     let save = |l, p, how| (Q, Save { l, p, how });
     let list = |l, what| (Q, List { l, what });
     vec![
+        vec![],
         vec![save(0, "a", How::New), save(1, "a", How::Over), (Q, Delete { l: 0, p: "a" })],
         vec![save(1, "d/b", How::Large), save(0, "d/b", How::Large)],
         vec![save(0, "a", How::New), (0, Save { l: 1, p: "a", how: How::New }), save(1, "b", How::New)],
@@ -82,9 +83,9 @@ pub fn every() -> Vec<Case> {
         let changes: Vec<bool> = o.log.iter().map(|c| !READS.contains(&c.1)).collect();
         for (at, &(l, _)) in o.log.iter().enumerate() {
             // The last step that came before this call.
-            let Some(i) = o.steps.iter().rposition(|&s| s <= at) else { continue };
-            let after = (at - o.steps[i]) as u32;
-            let mut add = |op| { let mut c = case.clone(); if let Some(next) = c.steps.get_mut(i + 1).filter(|s| s.0 != u32::MAX) { next.0 = next.0.saturating_sub(after) } c.steps.insert(i + 1, (after, op)); out.push(c) };
+            let i = o.steps.iter().rposition(|&s| s <= at).map_or(0, |i| i + 1);
+            let after = (at - i.checked_sub(1).map_or(0, |i| o.steps[i])) as u32;
+            let mut add = |op| { let mut c = case.clone(); if let Some(next) = c.steps.get_mut(i).filter(|s| s.0 != u32::MAX) { next.0 = next.0.saturating_sub(after) } c.steps.insert(i, (after, op)); out.push(c) };
             add(Fail { l });
             if changes[at] { add(Kill { l }); for names in [0, 4, 8] { for blocks in [0, 8] { add(Power { l, names, blocks }) } } }
         }
