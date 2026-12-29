@@ -142,7 +142,7 @@ impl Place {
     }
     /// Some files may have changed without a word so far. Worth another look in a while.
     pub fn unsure(&self) -> bool {
-        !self.recent.is_empty()
+        !self.recent.is_empty() || !self.root.unread.is_empty()
     }
     /// The next round looks at every file: once a day, and after sleep.
     pub fn look_at_all(&mut self) {
@@ -303,10 +303,12 @@ impl Place {
     /// Takes what the system named since the last time, for a folder all files that are in it or were, and keeps what
     /// really differs from the records. Most events are about files that Syncia just put there itself.
     fn gather(&mut self) -> Result<()> {
-        let marks = match &self.watch {
+        let mut marks = match &self.watch {
             Some(watch) => watch.take(),
             None => Marks { lost: true, ..Marks::default() },
         };
+        // No event says that a folder can be read again.
+        marks.names.extend(std::mem::take(&mut self.root.unread).into_iter().map(|name| (name, true)));
         self.all |= marks.lost;
         if self.all {
             return Ok(());
@@ -314,11 +316,7 @@ impl Place {
         let mut paths = BTreeSet::new();
         for (name, moved) in marks.names {
             let path = Path::new(&name);
-            let is = self.root.stat(&name);
-            if let Err(e) = &is {
-                eprintln!("DEBUG stat {}: {e}", String::from_utf8_lossy(&name))
-            }
-            if matches!(is, Ok(None)) {
+            if matches!(self.root.stat(&name), Ok(None)) {
                 // Events may use the short form of a name, which says nothing about a file that is gone.
                 let short = cfg!(windows) && name.windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit());
                 self.all |= short && self.records.row(&path)?.seen.is_none();
@@ -348,6 +346,34 @@ impl Place {
             }
         }
         Ok(())
+    }
+    /// To be called when the program has run for an hour, and then every hour: today counts as a day of use. What went
+    /// to history more than `KEPT` such days ago is deleted, so days on which the laptop is off do not count.
+    pub fn count_day(&mut self) -> Result<()> {
+        self.count(date())
+    }
+    fn count(&mut self, today: String) -> Result<()> {
+        // The last day of use, then each folder of history and its age in such days. The names are not compared as
+        // dates, so a clock that was wrong for a while deletes nothing.
+        let known = self.records.meta("days")?.unwrap_or_default();
+        let known = String::from_utf8_lossy(&known);
+        let mut known = known.lines();
+        if known.next() == Some(&today) {
+            return Ok(());
+        }
+        let ages: HashMap<&str, usize> = known.filter_map(|l| l.split_once(' ')).filter_map(|(name, age)| Some((name, age.parse().ok()?))).collect();
+        let mut now = today.clone();
+        for entry in std::fs::read_dir(self.beside.join("history")).into_iter().flatten() {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str().filter(|n| **n != today) else { continue };
+            let age = ages.get(name).map_or(1, |age| age + 1);
+            // What a program holds goes another day.
+            if age <= KEPT || !entry.file_type()?.is_dir() || std::fs::remove_dir_all(entry.path()).is_err() {
+                now += &format!("\n{name} {age}")
+            }
+        }
+        self.records.set_meta("days", now.as_bytes())
     }
     /// Whether there is anything to look at, after the system named something.
     pub fn differs(&mut self) -> Result<bool> {
@@ -509,6 +535,9 @@ impl Place {
 }
 
 /// Today, UTC.
+/// So many days of use old versions stay in history.
+const KEPT: usize = 30;
+
 fn date() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     // Days since 1 March of year 0; a year then ends with its leap day.
@@ -686,5 +715,30 @@ impl Env for Place {
     }
     fn crashed(&self) -> bool {
         self.crashed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Old versions go after 30 days of use, whatever the clock says, and not before.
+    #[test]
+    fn history_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, side) = (dir.path().join("a"), dir.path().join("a.syncia"));
+        std::fs::create_dir(&root).unwrap();
+        let mut place = Place::open(&root, &side, Options::default()).unwrap();
+        let day = |i: usize| if i == 5 { "2001-01-01".into() } else { format!("2026-{:02}-{:02}", i / 28 + 1, i % 28 + 1) };
+        for i in 0..80 {
+            let old = side.join("history").join(day(i)).join("d");
+            std::fs::create_dir_all(&old).unwrap();
+            std::fs::write(old.join("f"), "old").unwrap();
+            place.count(day(i)).unwrap();
+            place.count(day(i)).unwrap();
+            for j in 0..=i {
+                assert_eq!(side.join("history").join(day(j)).join("d/f").exists(), i - j <= KEPT, "{j} on day {i}")
+            }
+        }
     }
 }

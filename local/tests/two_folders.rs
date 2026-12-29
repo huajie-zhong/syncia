@@ -754,7 +754,8 @@ fn unreadable_folder() {
         }
         p.sync();
         let dir = p.laptops[0].root.join("d");
-        for how in &ways {
+        for (i, how) in ways.iter().enumerate() {
+            p.save(0, &format!("d/e/new{i}"), how);
             shut(&dir, how);
             if fs::read_dir(&dir).is_ok_and(|mut d| d.all(|e| e.is_ok_and(|e| e.metadata().is_ok()))) {
                 println!("not tested: this user may read everything");
@@ -763,13 +764,16 @@ fn unreadable_folder() {
             p.end();
             p.save(0, "f", how);
             p.sync();
-            assert_eq!((p.files(1).len(), p.cards().len()), (3, 0), "{how}");
+            assert_eq!((p.files(1).len(), p.cards().len()), (3 + i, 0), "{how}");
             assert_eq!(p.text(1, "f").unwrap(), *how);
-            shut(&dir, "")
+            // As soon as it can be read, it is synced again, and watched.
+            shut(&dir, "");
+            p.sync();
+            assert_eq!(p.files(1).len(), 4 + i, "{how}");
+            p.save(0, "d/e/2", how);
+            p.sync();
+            assert_eq!(p.files(0), p.files(1), "{how}")
         }
-        p.sync();
-        assert_eq!(p.files(1).len(), 3);
-        assert_eq!(p.files(0), p.files(1))
     }
 }
 

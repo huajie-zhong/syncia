@@ -46,12 +46,14 @@ pub struct Tree {
     /// Written, and folders that got or lost a name, since the last flush.
     files: BTreeSet<Vec<u8>>,
     dirs: BTreeSet<Vec<u8>>,
+    /// Folders that `list` could not look into.
+    pub unread: BTreeSet<Vec<u8>>,
 }
 const DIR: OFlags = OFlags::DIRECTORY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 
 impl Tree {
     pub fn open(at: &std::path::Path) -> Result<Self> {
-        Ok(Tree { top: open(at, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?, files: BTreeSet::new(), dirs: BTreeSet::new() })
+        Ok(Tree { top: open(at, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?, files: BTreeSet::new(), dirs: BTreeSet::new(), unread: BTreeSet::new() })
     }
     /// Of this folder and no later one, even if that gets its number.
     pub fn id(&self) -> Result<Vec<u8>> {
@@ -262,11 +264,18 @@ impl Tree {
             let dir = match self.dir(&path, false) {
                 Ok(Some(dir)) => dir,
                 Ok(None) => continue,
-                Err(e) if e.one_file => continue,
+                Err(e) if e.one_file => {
+                    self.unread.insert(path);
+                    continue;
+                }
                 Err(e) => return Err(e),
             };
             let entries = match Dir::read_from(&dir) {
-                Err(Errno::ACCESS | Errno::PERM) => continue, // it can be listed, but not entered
+                // It can be listed, but not entered.
+                Err(Errno::ACCESS | Errno::PERM) => {
+                    self.unread.insert(path);
+                    continue;
+                }
                 entries => entries?,
             };
             for entry in entries {

@@ -115,13 +115,15 @@ pub struct Tree {
     handle: File,
     /// Written or moved since the last flush.
     files: BTreeSet<Vec<u8>>,
+    /// Folders that `list` could not look into.
+    pub unread: BTreeSet<Vec<u8>>,
 }
 
 impl Tree {
     pub fn open(at: &Path) -> Result<Self> {
         let handle = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(SHARE_ALL).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(at)?;
         let top = PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&name_of(&handle)?));
-        Ok(Tree { top, handle, files: BTreeSet::new() })
+        Ok(Tree { top, handle, files: BTreeSet::new(), unread: BTreeSet::new() })
     }
     /// Of this folder and no later one: NTFS counts how often a number was used.
     pub fn id(&self) -> Result<Vec<u8>> {
@@ -318,9 +320,10 @@ impl Tree {
         while let Some(path) = left.pop() {
             let entries = match fs::read_dir(self.full(&path)) {
                 Ok(entries) => entries,
-                Err(e) if missing(&e) || only_this(&e) => {
-                    eprintln!("DEBUG list {}: {e}", String::from_utf8_lossy(&path));
-                    continue
+                Err(e) if missing(&e) => continue,
+                Err(e) if only_this(&e) => {
+                    self.unread.insert(path);
+                    continue;
                 }
                 Err(e) => return Err(e.into()),
             };

@@ -7,7 +7,7 @@ use rustix::{
     io::Errno,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs,
     mem::MaybeUninit,
@@ -22,6 +22,8 @@ pub struct Source {
     wake: OwnedFd,
     dirs: BTreeMap<Vec<u8>, i32>,
     names: BTreeMap<i32, Vec<u8>>,
+    /// Folders that this user may not look into for now.
+    shut: BTreeSet<Vec<u8>>,
     /// More folders than the system allows to watch.
     too_many: bool,
 }
@@ -36,7 +38,7 @@ impl Source {
     pub fn new(root: &Path) -> Result<Self> {
         let events = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
         let wake = eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC)?;
-        let mut source = Source { root: root.into(), events, wake, dirs: BTreeMap::new(), names: BTreeMap::new(), too_many: false };
+        let mut source = Source { root: root.into(), events, wake, dirs: BTreeMap::new(), names: BTreeMap::new(), shut: BTreeSet::new(), too_many: false };
         source.add(vec![])?;
         Ok(source)
     }
@@ -48,6 +50,9 @@ impl Source {
     }
     /// This folder and all below it. Each is watched before it is listed, so nothing can slip in between.
     fn add(&mut self, top: Vec<u8>) -> Result<()> {
+        for dir in below(&self.shut, &top) {
+            self.shut.remove(&dir);
+        }
         let flags = WatchFlags::CREATE | WatchFlags::DELETE | WatchFlags::MOVE | WatchFlags::MODIFY | WatchFlags::CLOSE_WRITE | WatchFlags::ATTRIB | WatchFlags::ONLYDIR | WatchFlags::DONT_FOLLOW;
         let mut left = vec![top];
         while let Some(dir) = left.pop() {
@@ -59,7 +64,11 @@ impl Source {
                     }
                     self.dirs.insert(dir.clone(), id);
                 }
-                Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::ACCESS) => continue,
+                Err(Errno::ACCESS) => {
+                    self.shut.insert(dir);
+                    continue;
+                }
+                Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => continue,
                 Err(Errno::NOSPC) => {
                     self.too_many = true;
                     return Ok(());
@@ -77,8 +86,11 @@ impl Source {
     }
     /// The same folder may be somewhere else now, under a name that is not known yet.
     fn forget(&mut self, top: &[u8]) {
-        let below = [top, b"/"].concat();
-        let gone: Vec<Vec<u8>> = self.dirs.range(top.to_vec()..).take_while(|d| d.0.starts_with(top)).filter(|d| d.0 == top || d.0.starts_with(&below)).map(|d| d.0.clone()).collect();
+        for dir in below(&self.shut, top) {
+            self.shut.remove(&dir);
+        }
+        let in_it = [top, b"/"].concat();
+        let gone: Vec<Vec<u8>> = self.dirs.range(top.to_vec()..).take_while(|d| d.0.starts_with(top)).filter(|d| d.0 == top || d.0.starts_with(&in_it)).map(|d| d.0.clone()).collect();
         for dir in gone {
             let id = self.dirs.remove(&dir).unwrap();
             self.names.remove(&id);
@@ -118,22 +130,29 @@ impl Source {
                 continue;
             }
             let path = join(dir, name.to_bytes());
+            let mut moved = kind.intersects(ReadFlags::MOVED_FROM | ReadFlags::MOVED_TO | ReadFlags::CREATE | ReadFlags::DELETE);
             if kind.contains(ReadFlags::ISDIR) {
                 if kind.intersects(ReadFlags::MOVED_FROM | ReadFlags::DELETE) {
                     self.forget(&path)
                 }
-                if kind.intersects(ReadFlags::MOVED_TO | ReadFlags::CREATE) && self.add(path.clone()).is_err() {
+                // Its rights changed, so perhaps it can be read again.
+                moved |= !below(&self.shut, &path).is_empty();
+                if kind.contains(ReadFlags::ATTRIB) && !moved {
+                    continue;
+                }
+                if !kind.intersects(ReadFlags::MOVED_FROM | ReadFlags::DELETE) && self.add(path.clone()).is_err() {
                     self.too_many = true;
                     marks.lost = true
                 }
-                if kind.contains(ReadFlags::ATTRIB) {
-                    continue;
-                }
             }
-            marks.add(path, kind.intersects(ReadFlags::MOVED_FROM | ReadFlags::MOVED_TO | ReadFlags::CREATE | ReadFlags::DELETE))
+            marks.add(path, moved)
         }
     }
 }
 fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
     if dir.is_empty() { name.to_vec() } else { [dir, b"/", name].concat() }
+}
+/// Those of them that are `top` or in it. There are hardly ever any.
+fn below(dirs: &BTreeSet<Vec<u8>>, top: &[u8]) -> Vec<Vec<u8>> {
+    dirs.iter().filter(|d| top.is_empty() || d.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')).cloned().collect()
 }

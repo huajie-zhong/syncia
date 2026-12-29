@@ -21,6 +21,7 @@ const AGAIN: Time = Duration::from_secs(60);
 /// How long after the last round what landed is made durable, and the old files go to history.
 const SETTLE: Time = Duration::from_secs(3);
 const TIDY: Time = Duration::from_secs(60);
+const HOUR: Time = Duration::from_secs(3600);
 const DAY: Time = Duration::from_secs(86_400);
 /// Blocks of a large file that are asked for ahead of time: 4 MB.
 const AHEAD: usize = 16;
@@ -105,6 +106,7 @@ struct Timers {
     tidy: Option<Time>,
     reopen: Option<Time>,
     walk: Option<Time>,
+    day: Option<Time>,
 }
 
 pub struct Folder {
@@ -143,7 +145,7 @@ impl Folder {
     /// When `Tick` is due.
     pub fn next(&self) -> Option<Time> {
         let t = &self.timers;
-        [t.look, t.retry, t.settle, t.tidy, t.reopen, t.walk].into_iter().flatten().min()
+        [t.look, t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day].into_iter().flatten().min()
     }
     /// Returns what to send.
     pub fn step(&mut self, now: Time, event: Event) -> Vec<Talk> {
@@ -215,6 +217,10 @@ impl Folder {
         if self.running {
             return Ok(()); // the end of the round looks at all this again
         }
+        if due(&mut self.timers.day) {
+            self.timers.day = Some(now + HOUR);
+            check(place.count_day(), &mut self.error)?
+        }
         for (questions, keep) in std::mem::take(&mut self.answers) {
             engine.notice(place)?;
             // Not if there is something else to decide by now.
@@ -271,6 +277,7 @@ impl Folder {
         self.timers.settle = Some(now + SETTLE);
         self.timers.tidy = Some(now + TIDY);
         self.timers.walk = Some(now + DAY);
+        self.timers.day = Some(now + HOUR);
         Ok(())
     }
     /// The disk is full, or broken, or the folder is gone. Whatever it was, a new start repairs what was interrupted.
