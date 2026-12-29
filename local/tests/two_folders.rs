@@ -575,14 +575,14 @@ fn locked_files() {
     p.sync();
     assert_eq!(p.text(0, "mine changes").as_deref(), Some("old"), "not deleted");
     assert_eq!(p.text(0, "new"), None);
-    assert_eq!(p.laptops[1].on.as_ref().unwrap().0.denied().count(), 3);
+    assert_eq!(p.laptops[1].on.as_ref().unwrap().0.denied().len(), 3);
     drop(locked);
     assert_eq!(p.text(1, "theirs changes").as_deref(), Some("old"));
     assert_eq!(p.text(1, "free").as_deref(), Some("arrives"));
     p.sync();
     assert_eq!(p.files(0), p.files(1));
     assert_eq!(p.files(0).into_values().collect::<Vec<_>>(), ["arrives", "edited", "made", "arrives"]);
-    assert!(p.cards().is_empty() && p.laptops[1].on.as_ref().unwrap().0.denied().count() == 0)
+    assert!(p.cards().is_empty() && p.laptops[1].on.as_ref().unwrap().0.denied().len() == 0)
 }
 #[cfg(unix)]
 struct Locked(PathBuf);

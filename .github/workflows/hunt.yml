@@ -25,3 +25,4 @@ jobs:
             wait
           done
           for f in $(grep -l panicked log.*| head -12); do echo "== $f"; tail -50 $f | cut -c1-250; done
+# again
