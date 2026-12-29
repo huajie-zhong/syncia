@@ -10,7 +10,7 @@ fn say(home: &Path, args: &[&str]) -> (i32, String) {
     (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into())
 }
 fn paired(home: &Path) -> Config {
-    let config = Config { pair: Some(Pair { leader: true, key: [77; 32], address: None }), folders: vec![] };
+    let config = Config { pair: Some(Pair { leader: true, key: [77; 32] }), folders: vec![] };
     config.save(home).unwrap();
     config
 }

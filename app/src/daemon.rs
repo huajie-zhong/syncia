@@ -1,6 +1,6 @@
 //! The part that always runs: a thread for each folder, the connection, and the answers for the command line.
 use crate::{
-    config::{private, Config, FolderConfig},
+    config::{self, private, Config, FolderConfig},
     folder::{Event, Folder, Question, State, Time},
     hub::{Class, Line, LinkEvent, Route, Routes},
     link::{self, Link, PORT},
@@ -96,6 +96,8 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
     }
     let config = Config::load(home)?;
     let pair = config.pair.clone().ok_or_else(|| io::Error::other("not connected with another laptop yet: `syncia pair`"))?;
+    let _alone = config::alone(home)?;
+    let address = config::address(home);
     let start = Instant::now();
     let link: Arc<OnceLock<Link>> = Arc::default();
     let current: Arc<Mutex<Option<u32>>> = Arc::default();
@@ -110,17 +112,11 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
     let on = {
         let (rooms, link, current, home) = (rooms.clone(), link.clone(), current.clone(), home.to_path_buf());
         let routes = Mutex::new(Routes::new(rooms.iter().map(|r| r.config.name.clone()).collect()));
-        let mut at = pair.address;
+        let mut at = address;
         let address = Mutex::new(move |new| {
             if at != Some(new) {
                 at = Some(new);
-                let saved = Config::load(&home).and_then(|mut c| {
-                    if let Some(pair) = &mut c.pair {
-                        pair.address = at
-                    }
-                    c.save(&home)
-                });
-                if let Err(e) = saved {
+                if let Err(e) = config::save_address(&home, new) {
                     eprintln!("could not remember the address: {e}")
                 }
             }
@@ -146,7 +142,7 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
             }
         }
     };
-    let config = link::Config { me: pair.side(), key: pair.key, port: port.unwrap_or(PORT), known: pair.address.into_iter().collect(), beacons: port.is_none() };
+    let config = link::Config { me: pair.side(), key: pair.key, port: port.unwrap_or(PORT), known: address.into_iter().collect(), beacons: port.is_none() };
     let started = Link::start(config, on)?;
     let _ = link.set(started.clone());
 

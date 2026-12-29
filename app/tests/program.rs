@@ -214,6 +214,14 @@ fn killed(seed: u64, steps: u64) {
         }
     }
     println!("{kills} kills, {cuts} cuts");
+    // A second one says no, and the first goes on. After `stop` it has ended, and can start again at once.
+    assert_eq!(laptops[1].say(&["run", "--port", "0"]).0, 1);
+    for _ in 0..3 {
+        assert_eq!(laptops[1].say(&["stop"]).0, 0);
+        assert!(laptops[1].on.take().unwrap().wait().unwrap().success());
+        laptops[1].start();
+        settle(&mut laptops)
+    }
     let (code, text) = laptops[1].say(&["stop"]);
     assert_eq!(code, 0, "{text}");
     assert!(laptops[1].on.take().unwrap().wait().unwrap().success())

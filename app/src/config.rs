@@ -1,6 +1,6 @@
 //! What Syncia remembers besides the folders: `config.json` in its own folder.
 use crate::link::Key;
-use std::{fs, io, net::SocketAddr, path::{Path, PathBuf}};
+use std::{fs, io, net::SocketAddr, path::{Path, PathBuf}, time::{Duration, Instant}};
 use syncia_core::{Id, Side};
 
 #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -15,8 +15,6 @@ pub struct Pair {
     pub leader: bool,
     #[serde(with = "wrapped")]
     pub key: Key,
-    /// Where the other laptop was last.
-    pub address: Option<SocketAddr>,
 }
 impl Pair {
     pub fn side(&self) -> Side {
@@ -70,6 +68,26 @@ impl Config {
     pub fn save(&self, home: &Path) -> io::Result<()> {
         private(&home.join("config.json"), &serde_json::to_vec_pretty(self)?)
     }
+}
+/// Where the other laptop was last. Not in `config.json`, which only the command line writes, or one of them could undo
+/// what the other has just written.
+pub fn address(home: &Path) -> Option<SocketAddr> {
+    fs::read_to_string(home.join("address")).ok()?.parse().ok()
+}
+pub fn save_address(home: &Path, at: SocketAddr) -> io::Result<()> {
+    private(&home.join("address"), at.to_string().as_bytes())
+}
+/// Only one Syncia runs at a time, until this is closed. Waits for one that is about to end.
+pub fn alone(home: &Path) -> io::Result<fs::File> {
+    let file = fs::File::create(home.join("running"))?;
+    let start = Instant::now();
+    while file.try_lock().is_err() {
+        if start.elapsed() > Duration::from_secs(60) {
+            return Err(io::Error::other("Syncia is running already"));
+        }
+        std::thread::sleep(Duration::from_millis(20))
+    }
+    Ok(file)
 }
 /// Replaces the file as a whole. Only this user may read it.
 pub fn private(at: &Path, bytes: &[u8]) -> io::Result<()> {

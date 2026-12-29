@@ -83,14 +83,13 @@ fn command(args: &[&str]) -> io::Result<u8> {
                     (false, pairing::join(code, at)?)
                 }
             };
-            config.pair = Some(Pair { leader, key, address: Some(SocketAddr::new(at, PORT)) });
+            config.pair = Some(Pair { leader, key });
             config.save(&home)?;
+            config::save_address(&home, SocketAddr::new(at, PORT))?;
             println!("Connected with the laptop at {at}.")
         }
         ["at", at] => {
-            let Some(pair) = &mut config.pair else { return error("first `syncia pair`") };
-            pair.address = Some(address(at)?);
-            config.save(&home)?
+            config::save_address(&home, address(at)?)?
         }
         ["add", name, folder] => {
             let Some(pair) = &config.pair else { return error("first `syncia pair`") };
@@ -147,6 +146,7 @@ fn command(args: &[&str]) -> io::Result<u8> {
         }
         ["stop"] => {
             needs(daemon::ask::<()>(&home, &Ask::Stop)?)?;
+            config::alone(&home)?; // it has ended
         }
         _ => println!("{HELP}"),
     }
