@@ -114,6 +114,12 @@ pub enum Note {
     /// A person was asked: the version of `keep` stays, and `against` is the other one.
     Decided { path: Path, keep: Side, against: Version },
 }
+impl Note {
+    pub(crate) fn path(&self) -> &Path {
+        let (Note::Same { path, .. } | Note::Ask { path, .. } | Note::Decided { path, .. }) = self;
+        path
+    }
+}
 /// A change made on one laptop only.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

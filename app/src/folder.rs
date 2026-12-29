@@ -73,7 +73,7 @@ pub enum Event {
     /// A person wants it now.
     Now,
     /// What a person was shown, and which version they want.
-    Answer(Question, Keep),
+    Answer(Vec<Question>, Keep),
     Tick,
 }
 
@@ -124,7 +124,7 @@ pub struct Folder {
     again: bool,
     /// The open rows after the last round.
     left: Vec<(Path, Row)>,
-    answers: Vec<(Question, Keep)>,
+    answers: Vec<(Vec<Question>, Keep)>,
     fetch: BTreeMap<Path, Fetch>,
     timers: Timers,
     said: Option<State>,
@@ -194,7 +194,7 @@ impl Folder {
                     self.timers.reopen = Some(now)
                 }
             }
-            Event::Answer(question, keep) => self.answers.push((question, keep)),
+            Event::Answer(questions, keep) => self.answers.push((questions, keep)),
             Event::Peer(talk) if self.link.is_some() => self.hear(now, talk)?,
             Event::Peer(_) | Event::Tick => {}
         }
@@ -215,13 +215,15 @@ impl Folder {
         if self.running {
             return Ok(()); // the end of the round looks at all this again
         }
-        for (question, keep) in std::mem::take(&mut self.answers) {
+        for (questions, keep) in std::mem::take(&mut self.answers) {
             engine.notice(place)?;
-            let row = place.row(&question.path);
             // Not if there is something else to decide by now.
-            if row.here() == question.here && row.card == Some(question.there) {
-                self.again |= engine.choose(place, &question.path, keep)?
-            }
+            let same = |q: &Question| {
+                let row = place.row(&q.path);
+                row.here() == q.here && row.card == Some(q.there)
+            };
+            let answers: Vec<_> = questions.into_iter().filter(same).map(|q| (q.path, keep)).collect();
+            self.again |= engine.choose_all(place, &answers)?
         }
         if due(&mut self.timers.look) {
             self.timers.since = None;

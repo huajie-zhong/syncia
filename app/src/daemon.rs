@@ -5,7 +5,7 @@ use crate::{
     link::{self, Class, Link, LinkEvent, PORT},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, BufRead, BufReader, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path as File, PathBuf},
@@ -42,7 +42,7 @@ pub enum Ask {
     Status,
     Now,
     /// Folder, question as `Status` showed it, `true`: keep the version on this laptop.
-    Answer(String, Shown, bool),
+    Answer(String, Vec<Shown>, bool),
     Stop,
 }
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -65,7 +65,7 @@ pub struct FolderStatus {
     pub denied: Vec<String>,
 }
 /// A question, for people. The versions are the first digits of their hash; no file is `None`.
-#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Shown {
     pub path: String,
     pub here: Option<String>,
@@ -263,11 +263,15 @@ fn control(home: &File, rooms: &Arc<Vec<Room>>, current: &Arc<Mutex<Option<u32>>
                 }
                 Ask::Status => serde_json::to_string(&status(rooms, lock(current).is_some()))?,
                 Ask::Answer(name, shown, mine) => {
-                    let done = rooms.iter().find(|r| r.config.name == name).and_then(|r| ask_room(r, move |f| f.questions().into_iter().find(|q| Shown::new(q) == shown)).flatten().map(|q| (r, q)));
-                    if let Some((room, question)) = &done {
-                        let _ = room.to.send(Do::Event(Event::Answer(question.clone(), if mine { Keep::Mine } else { Keep::Theirs })));
+                    let count = shown.len();
+                    let shown: BTreeSet<Shown> = shown.into_iter().collect();
+                    let room = rooms.iter().find(|r| r.config.name == name);
+                    let questions = room.and_then(|r| ask_room(r, move |f| f.questions().into_iter().filter(|q| shown.contains(&Shown::new(q))).collect::<Vec<_>>())).unwrap_or_default();
+                    let all = questions.len() == count;
+                    if let (Some(room), true) = (room, all) {
+                        let _ = room.to.send(Do::Event(Event::Answer(questions, if mine { Keep::Mine } else { Keep::Theirs })));
                     }
-                    serde_json::to_string(&done.is_some())?
+                    serde_json::to_string(&all)?
                 }
             };
             (&stream).write_all((answer + "\n").as_bytes())?;

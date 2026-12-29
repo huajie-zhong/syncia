@@ -9,7 +9,7 @@
 /// What one laptop's owner sees and remembers of each path; goes back together with a restored disk.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)] pub struct Side { pub now: Vec<u16>, promised: Vec<Option<u16>>, /** a question said that this version is not here any more */ gone: Vec<Option<u16>> }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct Oracle { all: Vec<Version>, pub side: [Side; 2], excused: Vec<bool>, both: Vec<bool>, open_edit: [Vec<bool>; 2], third: bool }
+pub struct Oracle { all: Vec<Version>, pub side: [Side; 2], excused: Vec<bool>, both: Vec<bool>, /** Each deletion is asked about. */ pub spare: bool, open_edit: [Vec<bool>; 2], third: bool }
 /// Contents from here on are what a power cut left of an unfinished save; one number per laptop, never equal.
 pub const GARBAGE: u8 = 200;
 
@@ -17,7 +17,7 @@ impl Oracle {
     pub fn new(start: &[u8]) -> (Self, Vec<Tag>) {
         let paths = start.len(); let all = (0..paths).map(|p| Version { path: p, parents: vec![], content: start[p], joined: false, seen: [true; 2], by: None, undoes: None, loose: false }).collect(); let ids: Vec<u16> = (0..paths as u16).collect();
         let s = Side { now: ids.clone(), promised: vec![None; paths], gone: vec![None; paths] };
-        (Oracle { all, side: [s.clone(), s], excused: vec![false; paths], both: vec![false; paths], open_edit: [vec![false; paths], vec![false; paths]], third: false }, ids.into_iter().map(Tag).collect())
+        (Oracle { all, side: [s.clone(), s], excused: vec![false; paths], both: vec![false; paths], spare: false, open_edit: [vec![false; paths], vec![false; paths]], third: false }, ids.into_iter().map(Tag).collect())
     }
     /// Any tag, for files that are not a person's.
     pub fn first(&self) -> Tag { Tag(0) }
@@ -186,7 +186,7 @@ impl Oracle {
         for l in 0..2 { if let Some(v) = self.side[l].promised[p] { let now = self.side[l].now[p]; let deleted = (v + 1..self.all.len() as u16).any(|x| { let y = &self.all[x as usize]; !y.joined && y.by.is_some() && (y.content == 0 && (y.seen == [true; 2] || y.by == Some(l)) && self.from(x, v) || (self.from(now, x) || y.content == 0 && y.by == Some(l)) && y.parents.iter().any(|&q| self.content(q) == self.content(v))) }); if !card && !deleted && self.content(self.side[l].now[p]) != self.content(v) && !self.covers(self.side[l].now[p], v) { return Err(format!("laptop {l}, path {p}: confirmed version {} is gone without a word", self.content(v))) } } }
         if !card { self.both[p] = false }
         if same { for l in 0..2 { self.open_edit[l][p] = false } if !card && !doubt { self.excused[p] = false } }
-        else if card && !self.excused[p] && !self.both[p] && (self.from(a, b) || self.from(b, a)) { return Err(format!("needless question about path {p}: one version was made from the other")) }
+        else if card && !self.spare && !self.excused[p] && !self.both[p] && (self.from(a, b) || self.from(b, a)) { return Err(format!("needless question about path {p}: one version was made from the other")) }
         Ok(())
     }
 }

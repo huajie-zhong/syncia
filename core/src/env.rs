@@ -144,5 +144,9 @@ pub trait Env: Disk + Store {
     fn random(&mut self) -> Id;
     /// The system went down without a clean stop since the last run. `false` if only this program ended.
     fn crashed(&self) -> bool;
+    /// So many files gone at once, if they are half of all, need a person's word before the other laptop deletes them.
+    fn many(&self) -> usize {
+        100
+    }
     fn event(&mut self, _: Event) {}
 }

@@ -85,7 +85,7 @@ impl Place {
         let alone = fs::File::create(side.join("lock"))?;
         alone.try_lock().map_err(|_| Error::new("Syncia is already running for this folder"))?;
         let (at, file) = (side.join("records.db"), side.join("packs"));
-        let id = Tree::open(&root)?.id()?;
+        let id = Tree::open(&root).and_then(|t| t.id()).map_err(|e| Error::new(format!("{} is not there: {e}", root.display())))?;
         let known = Records::open(&at)?;
         let another = match &known {
             Some(records) => records.meta("root")?.is_some_and(|was| was != id),

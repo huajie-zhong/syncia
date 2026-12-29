@@ -91,7 +91,7 @@ pub struct World {
 }
 impl World {
     pub fn new(bug: &'static str) -> Self {
-        let (oracle, tags) = Oracle::new(&START); let files: Files = tags.iter().enumerate().filter(|x| START[x.0] != 0).map(|(p, &tag)| (live(p), Blob { c: 1, tag, n: 0 })).collect();
+        let (mut oracle, tags) = Oracle::new(&START); oracle.spare = bug.split('+').any(|b| b == "spare"); let files: Files = tags.iter().enumerate().filter(|x| START[x.0] != 0).map(|(p, &tag)| (live(p), Blob { c: 1, tag, n: 0 })).collect();
         let mut db = MemDb::default(); for p in 0..PATHS { if START[p] != 0 { let seen = files.get(&live(p)).map(|b| Seen { sig: Some(sig(*b)), hash: hash(b.c) }); let mut c = syncia_core::Change::default(); c.rows.insert(path(p), Row { seen, agreed: Some(Some(hash(START[p]))), ..Row::default() }); db.apply(c) } }
         db.apply(syncia_core::Change { log: vec![syncia_core::LogOp::Pass(Id(0))], head: syncia_core::Head { point: Some(Id(0)), ..Default::default() }, ..Default::default() });
         let first = oracle.side[0].now.clone(); let d = Disk { safe: files.clone(), files, log: vec![], mark: 0, db: vec![Arc::new(db.clone())], db_before: Arc::new(db), busy: None, held: None, packs: vec![], slots: vec![], aside: 0, flushes: 0, writes: 0, events: vec![], all: false };

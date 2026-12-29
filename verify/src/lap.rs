@@ -47,5 +47,6 @@ impl Store for Lap<'_> {
 impl Env for Lap<'_> {
     fn random(&mut self) -> Id { self.w.id() }
     fn crashed(&self) -> bool { self.w.crashed[self.l] }
+    fn many(&self) -> usize { if self.w.has("spare") { 1 } else { 100 } }
     fn event(&mut self, e: Event) { match e { Event::Same(p) => self.w.matched(self.l, number(p)) } }
 }

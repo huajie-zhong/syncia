@@ -122,7 +122,7 @@ fn command(args: &[&str]) -> io::Result<u8> {
             let status = needs(running()?)?;
             let all: Vec<_> = questions(&status);
             let Some((folder, question)) = number.parse::<usize>().ok().and_then(|n| all.get(n.checked_sub(1)?)) else { return error("there is no such question: `syncia status`") };
-            if !needs(daemon::ask::<bool>(&home, &Ask::Answer(folder.to_string(), (*question).clone(), *which == "here"))?)? {
+            if !needs(daemon::ask::<bool>(&home, &Ask::Answer(folder.to_string(), question.iter().map(|&q| q.clone()).collect(), *which == "here"))?)? {
                 return error("the file has changed since: `syncia status`");
             }
         }
@@ -147,8 +147,30 @@ fn restart(running: &Option<Status>) {
         println!("This counts after `syncia stop` and `syncia run`.")
     }
 }
-fn questions(status: &Status) -> Vec<(&str, &Shown)> {
-    status.folders.iter().flat_map(|f| f.questions.iter().filter(|q| !q.answered).map(|q| (f.name.as_str(), q))).collect()
+/// Files that only one laptop has are one question if there are several: a folder that was deleted, for example.
+fn questions(status: &Status) -> Vec<(&str, Vec<&Shown>)> {
+    let mut out = vec![];
+    for f in &status.folders {
+        let kind = |q: &Shown| if q.here.is_none() { 0 } else if q.there.is_none() { 1 } else { 2 };
+        for (k, single) in [(0, 3), (1, 3), (2, 20)] {
+            let all: Vec<_> = f.questions.iter().filter(|q| !q.answered && kind(q) == k).collect();
+            let size = if all.len() <= single { 1 } else { all.len() };
+            out.extend(all.chunks(size).map(|q| (f.name.as_str(), q.to_vec())))
+        }
+    }
+    out
+}
+/// The path of a file, or how many there are and in which folder.
+fn which(files: &[&Shown]) -> String {
+    let [first, rest @ ..] = files else { return String::new() };
+    if rest.is_empty() {
+        return first.path.clone();
+    }
+    let mut top = first.path.rsplit_once('/').map_or("", |x| x.0);
+    while !top.is_empty() && !rest.iter().all(|q| q.path.strip_prefix(top).is_some_and(|x| x.starts_with('/'))) {
+        top = top.rsplit_once('/').map_or("", |x| x.0)
+    }
+    format!("{} files{}{top}", files.len(), if top.is_empty() { "" } else { " in " })
 }
 fn code(status: &Status) -> u8 {
     if status.folders.iter().any(|f| f.error.is_some()) {
@@ -188,12 +210,12 @@ fn show(status: &Status) -> u8 {
         }
     }
     for (n, (folder, q)) in questions(status).into_iter().enumerate() {
-        let what = match (&q.here, &q.there) {
-            (None, _) => "deleted here, changed there",
-            (_, None) => "changed here, deleted there",
-            _ => "changed on both laptops",
+        let what = match (&q[0].here, &q[0].there) {
+            (None, _) => "gone here, but not on the other laptop. `here` deletes, `there` brings back",
+            (_, None) => "gone on the other laptop, but not here. `there` deletes, `here` brings back",
+            _ => "changed on both laptops. Which one stays?",
         };
-        println!("{:3}. {folder}: {} was {what}. Keep which? syncia answer {} here|there", n + 1, q.path, n + 1)
+        println!("{:3}. {folder}: {} {what}: syncia answer {} here|there", n + 1, which(&q), n + 1)
     }
     code
 }

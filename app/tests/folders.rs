@@ -90,9 +90,8 @@ impl World {
         out
     }
     fn answer(&mut self, l: usize, keep: Keep) {
-        for q in self.folders[l].questions().into_iter().filter(|q| !q.answered) {
-            self.step(l, Event::Answer(q, keep))
-        }
+        let all = self.folders[l].questions().into_iter().filter(|q| !q.answered).collect();
+        self.step(l, Event::Answer(all, keep))
     }
 }
 
@@ -132,7 +131,7 @@ fn a_day() {
     // An answer to something that changed since does not count.
     let old = w.folders[1].questions().remove(0);
     w.save(1, "two", "yours again");
-    w.step(1, Event::Answer(old, Keep::Mine));
+    w.step(1, Event::Answer(vec![old], Keep::Mine));
     w.wait(Duration::from_secs(5));
     assert_eq!(w.files(0)["two"], "mine");
     w.answer(1, Keep::Mine);

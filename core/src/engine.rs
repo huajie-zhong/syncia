@@ -197,6 +197,14 @@ impl Engine {
                 }
             })
         }
+        if traces.is_none() {
+            let lines = mine.iter().map(|(path, l)| (path, l, theirs.get(path)));
+            let gone = missing(lines, &notes);
+            let all = || env.rows().iter().filter(|r| matches!(r.1.agreed, Some(Some(_)))).count();
+            if gone.len() >= env.many() && gone.len() * 2 >= all() {
+                notes.extend(gone)
+            }
+        }
         // A deletion that the other laptop never heard of is told even if no file differs.
         let news = !planted("tell") && (status.news || !env.untold(None).is_empty());
         if notes.is_empty() && known.known && !news && (!known.learned || planted("quietly")) {
@@ -323,14 +331,22 @@ impl Engine {
 
     /// A person answers a question. Carried out in the next round, on whichever laptop it was given.
     pub fn choose<E: Env>(&mut self, env: &mut E, path: &Path, keep: Keep) -> Res<bool> {
-        self.refresh(env, std::slice::from_ref(path))?;
+        self.choose_all(env, &[(path.clone(), keep)])
+    }
+    /// `false`: there is no question about any of them.
+    pub fn choose_all<E: Env>(&mut self, env: &mut E, answers: &[(Path, Keep)]) -> Res<bool> {
+        self.refresh(env, &answers.iter().map(|a| a.0.clone()).collect::<Vec<_>>())?;
         let mut draft = Draft::new(env);
-        let mut row = draft.row(env, path);
-        if row.card.is_none() {
+        for (path, keep) in answers {
+            let mut row = draft.row(env, path);
+            if row.card.is_some() {
+                row.choice = Some(*keep);
+                draft.put(path, row)
+            }
+        }
+        if draft.is_empty() {
             return Ok(false);
         }
-        row.choice = Some(keep);
-        draft.put(path, row);
         self.commit(env, draft)?;
         self.flush_records(env)?;
         Ok(true)

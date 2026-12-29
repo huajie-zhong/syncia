@@ -723,6 +723,43 @@ fn folder_gone() {
     }
 }
 
+/// More than half of the files are gone at once: a person decides, once.
+#[test]
+fn most_files_deleted() {
+    for keep in [Keep::Mine, Keep::Theirs] {
+        for restart in [false, true] {
+            let mut p = Pair::new(false);
+            for i in 0..300 {
+                p.save(0, &format!("d/{i}"), &format!("{i}"))
+            }
+            p.sync();
+            let all = p.files(1);
+            for i in 0..90 {
+                p.delete(0, &format!("d/{i}"))
+            }
+            p.sync();
+            assert_eq!(p.files(1).len(), 210); // not so many
+            if restart {
+                p.end()
+            }
+            for i in 90..250 {
+                p.delete(0, &format!("d/{i}"))
+            }
+            p.sync();
+            assert_eq!((p.files(0).len(), p.files(1).len()), (50, 210));
+            let cards: BTreeSet<Path> = p.cards().into_iter().map(|c| c.0).collect();
+            assert_eq!(cards.len(), 160);
+            let answers: Vec<_> = cards.into_iter().map(|c| (c, keep)).collect();
+            assert!(p.step(0, &mut u32::MAX.clone(), |e, env| e.choose_all(env, &answers)).unwrap());
+            p.sync();
+            assert!(p.cards().is_empty());
+            let left = if keep == Keep::Mine { 50 } else { 210 };
+            assert_eq!((p.files(0).len(), p.files(1).len()), (left, left));
+            assert!(p.files(0).iter().all(|(path, text)| all[path] == *text))
+        }
+    }
+}
+
 #[test]
 fn many_batches() {
     let mut p = Pair::new(false);

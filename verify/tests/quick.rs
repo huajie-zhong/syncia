@@ -4,6 +4,7 @@ use verify::{cases, events::Event::*, sim::*, explore::{explore, Theme}, guide::
 #[test] fn random_runs() { let stop = std::sync::atomic::AtomicBool::new(false); if let Some((_, e, why)) = hunt("", 5, 60_000, 12, &stop).1 { panic!("{why}: {e:?}") } }
 /// The same with one change per batch, so that a round has many.
 #[test] fn narrow_batches() { let stop = std::sync::atomic::AtomicBool::new(false); if let Some((_, e, why)) = hunt("narrow", 6, 60_000, 12, &stop).1 { panic!("{why}: {e:?}") } }
+#[test] fn asked_before_deleting() { let stop = std::sync::atomic::AtomicBool::new(false); if let Some((_, e, why)) = hunt("spare", 6, 60_000, 12, &stop).1 { panic!("{why}: {e:?}") } }
 #[test] fn every_order() { for (t, d) in [(Theme::Restore, 6), (Theme::Records, 3), (Theme::Race, 3), (Theme::Power, 2)] { if let Some((e, why)) = explore("", t, d, 300_000).2 { panic!("{why}: {e:?}") } } }
 #[test] fn guided() { let start = cases::all("cases"); for (h, seed) in [(How::Snapshot, 1), (How::Feedback, 2)] { if let Some((e, why)) = search(h, "", seed, std::time::Duration::from_secs(60), 12, &start, 25_000).2 { panic!("{why}: {e:?}") } } }
 /// Every single fault at every step, in every situation.

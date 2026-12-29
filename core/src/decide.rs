@@ -1,5 +1,6 @@
 //! What to do about one path, seen from both laptops. Pure functions, run by the leader.
 use crate::{planted::planted, record::*, types::*};
+use std::collections::HashSet;
 
 fn ask(path: &Path, l: &Line, f: &Line, forget: bool) -> Option<Note> {
     Some(Note::Ask { path: path.clone(), leader: l.here, follower: f.here, forget })
@@ -42,6 +43,24 @@ pub(crate) fn compare(path: &Path, l: &Line, f: &Line) -> Option<Note> {
         return ask(path, l, f, false);
     }
     None
+}
+
+/// A question about each file that one laptop is about to delete on the other. Not if a person decided that already, or if
+/// the file has a new name.
+pub(crate) fn missing<'a>(lines: impl Iterator<Item = (&'a Path, &'a Line, Option<&'a Line>)> + Clone, notes: &[Note]) -> Vec<Note> {
+    let noted: HashSet<&Path> = notes.iter().map(Note::path).collect();
+    let new: HashSet<Hash> = lines.clone().flat_map(|(_, l, f)| [Some(l), f]).flatten().filter(|x| x.changed()).filter_map(|x| x.here).collect();
+    let question = |(path, l, f): (&'a Path, &'a Line, Option<&'a Line>)| {
+        let was = l.agreed??; // without a note both agree on this
+        let there = Line { here: Some(was), loses: false, ..l.clone() };
+        let f = f.unwrap_or(&there);
+        let gone = l.here.is_none() && !f.loses || f.here.is_none() && !l.loses;
+        if !gone || new.contains(&was) || noted.contains(path) {
+            return None;
+        }
+        ask(path, l, f, false)
+    };
+    lines.filter_map(question).collect()
 }
 
 /// For `reconcile`: who remembers this path as deleted or replaced, and whether a missing entry means anything.
