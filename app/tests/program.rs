@@ -105,10 +105,16 @@ fn pair(dir: &Path) -> ([Laptop; 2], Relay) {
         Laptop { home: top.join("home"), root: top.join("Coding"), port: free_port(), on: None }
     };
     let (v, a) = (laptop("valeria"), laptop("aria"));
-    let port = free_port();
-    let mut shows = v.command(&["pair", "--port", &port.to_string()]).stdout(Stdio::piped()).spawn().unwrap();
-    let mut line = String::new();
-    io::BufRead::read_line(&mut io::BufReader::new(shows.stdout.as_mut().unwrap()), &mut line).unwrap();
+    let (port, mut shows, line) = loop {
+        let port = free_port();
+        let mut shows = v.command(&["pair", "--port", &port.to_string()]).stdout(Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        io::BufRead::read_line(&mut io::BufReader::new(shows.stdout.as_mut().unwrap()), &mut line).unwrap();
+        if !line.is_empty() {
+            break (port, shows, line);
+        }
+        shows.wait().unwrap(); // another test took the port meanwhile
+    };
     let code = line.trim().rsplit(' ').next().unwrap();
     let said = a.say(&["pair", code, &format!("127.0.0.1:{port}")]);
     assert_eq!(said.0, 0, "{}", said.1);

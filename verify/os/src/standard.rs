@@ -34,7 +34,7 @@ pub(crate) fn shown(path: &[u8], windows: bool) -> std::path::PathBuf {
 pub(crate) fn place(c: &Computer, path: &[u8]) -> Res<(u64, Vec<u8>)> {
     let all: Vec<&[u8]> = names(path).collect();
     let (name, dir) = all.split_last().ok_or(Code::Invalid)?;
-    Ok((c.find(kernel::TOP, &dir.join(&b'/'), true)?, name.to_vec()))
+    Ok((c.find(kernel::TOP, &dir.join(&b'/'), true).map_err(|e| if c.windows && e == Code::NoEntry { Code::NoPath } else { e })?, name.to_vec()))
 }
 
 pub mod time {
@@ -102,7 +102,7 @@ pub mod fs {
             call("read", |c, _| {
                 let h = c.open.get(&self.0.id).ok_or(Code::Broken)?;
                 if h.path_only || h.access & READ == 0 { return Err(Code::Handle) }
-                if matches!(c.node(h.node).what, What::Dir(_)) { return Err(Code::IsDir) }
+                if matches!(c.node(h.node).what, What::Dir(_)) { return Err(Code::Folder) }
                 let all = c.bytes(h.node);
                 let from = (at as usize).min(all.len());
                 let n = bytes.len().min(all.len() - from);
@@ -133,7 +133,7 @@ pub mod fs {
     fn kind(c: &Computer, n: u64) -> FileType { FileType(match c.node(n).what { What::Dir(_) => 'd', What::File(_) => 'f', What::Link(_) => 'l' }) }
     fn meta(c: &Computer, n: u64) -> Metadata { let x = c.node(n); Metadata { len: x.len, kind: kind(c, n), modified: if c.windows { x.modified * 100 } else { x.modified } } }
     pub fn symlink_metadata(at: impl AsRef<Path>) -> io::Result<Metadata> { let path = plain(at.as_ref()); call("stat", |c, _| c.find(1, &path, false).map(|n| meta(c, n))) }
-    pub fn exists(at: impl AsRef<Path>) -> io::Result<bool> { let path = plain(at.as_ref()); call("stat", |c, _| match c.find(1, &path, true) { Ok(_) => Ok(true), Err(Code::NoEntry | Code::NotDir) => Ok(false), Err(e) => Err(e) }) }
+    pub fn exists(at: impl AsRef<Path>) -> io::Result<bool> { let path = plain(at.as_ref()); call("stat", |c, _| match c.find(1, &path, true) { Ok(_) => Ok(true), Err(Code::NoEntry | Code::NoPath | Code::NotDir) => Ok(false), Err(e) => Err(e) }) }
     pub fn canonicalize(at: impl AsRef<Path>) -> io::Result<PathBuf> { let path = plain(at.as_ref()); call("canonicalize", |c, _| { let n = c.find(1, &path, true)?; Ok(shown(&c.path(n).ok_or(Code::NoEntry)?, c.windows)) }) }
     pub fn create_dir(at: impl AsRef<Path>) -> io::Result<()> { let path = plain(at.as_ref()); call("mkdir", |c, now| { let (dir, name) = place(c, &path)?; c.add(dir, &name, What::Dir(Default::default()), 0o755, now).map(drop) }) }
     pub fn create_dir_all(at: impl AsRef<Path>) -> io::Result<()> {
@@ -144,7 +144,7 @@ pub mod fs {
     }
     pub fn remove_dir(at: impl AsRef<Path>) -> io::Result<()> { let path = plain(at.as_ref()); call("rmdir", |c, now| { let (dir, name) = place(c, &path)?; c.remove(dir, &name, true, now) }) }
     pub fn remove_file(at: impl AsRef<Path>) -> io::Result<()> { let path = plain(at.as_ref()); call("unlink", |c, now| { let (dir, name) = place(c, &path)?; c.remove(dir, &name, false, now) }) }
-    pub fn rename(a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> { let (a, b) = (plain(a.as_ref()), plain(b.as_ref())); call("rename", |c, now| { let ((ad, an), (bd, bn)) = (place(c, &a)?, place(c, &b)?); c.rename((ad, &an), (bd, &bn), true, now) }) }
+    pub fn rename(a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> { let (a, b) = (plain(a.as_ref()), plain(b.as_ref())); call("rename", |c, now| { c.rename_paths(&a, &b, true, now) }) }
     pub fn write(at: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> { File::create(at)?.write_to(bytes.as_ref(), 0) }
     pub fn read(at: impl AsRef<Path>) -> io::Result<Vec<u8>> { let file = File::open(at)?; let mut all = vec![]; io::Read::read_to_end(&mut &file, &mut all)?; Ok(all) }
     pub fn remove_dir_all(at: impl AsRef<Path>) -> io::Result<()> { let at = at.as_ref(); for e in read_dir(at)? { let e = e?; if e.kind.is_dir() { remove_dir_all(e.path())? } else { remove_file(e.path())? } } remove_dir(at) }

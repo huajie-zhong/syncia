@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 /// Why a call failed. Each system has its own number for it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Code { NoEntry, NotDir, Loop, Exists, NotEmpty, Access, Owner, Full, Broken, IsDir, Sharing, Again, Invalid, BadName, TooMany, Handle }
+pub enum Code { NoEntry, NotDir, Loop, Exists, NotEmpty, Access, Owner, Full, Broken, IsDir, Sharing, Again, Invalid, BadName, TooMany, Handle, NoPath, Folder, NotFolder }
 use Code::*;
 impl Code {
     pub fn number(self, windows: bool) -> i32 {
@@ -26,6 +26,9 @@ impl Code {
             BadName => (libc::EINVAL, 123),
             TooMany => (libc::ENOSPC, 8),
             Handle => (libc::EBADF, 5),
+            NoPath => (libc::ENOENT, 3),
+            Folder => (libc::EISDIR, 1), // reads or writes a folder
+            NotFolder => (libc::ENOTDIR, 267),
         };
         if windows { ntfs } else { linux }
     }
@@ -194,7 +197,7 @@ impl Computer {
         let mut at = from;
         for (i, name) in all.iter().enumerate() {
             if *name == b".." { at = self.parent(at).map_or(TOP, |p| p.0); continue }
-            let next = self.child(at, name)?;
+            let next = self.child(at, name).map_err(|e| if self.windows && e == NoEntry && i + 1 < all.len() { NoPath } else { e })?;
             at = match &self.node(next).what {
                 What::Link(to) if follow || i + 1 < all.len() => {
                     let from = if to.first() == Some(&b'/') { TOP } else { at };
@@ -262,7 +265,8 @@ impl Computer {
         }
         if self.windows {
             let wants = access & (READ | WRITE | DELETE);
-            for h in self.open.values().filter(|h| h.node == node) {
+            // Whoever only asks for the name or the size bothers nobody.
+            for h in self.open.values().filter(|h| h.node == node && h.access != 0 && wants != 0) {
                 if wants & !h.share != 0 || h.access & !share != 0 { return Err(Sharing) }
             }
         } else if access & WRITE != 0 {
@@ -328,7 +332,7 @@ impl Computer {
     fn put(&mut self, dir: u64, name: &[u8], id: u64) { if let What::Dir(d) = &mut self.edit(dir).what { d.insert(name.to_vec(), id); } }
     fn take(&mut self, dir: u64, name: &[u8]) { if let What::Dir(d) = &mut self.edit(dir).what { d.remove(name); } }
     fn may_remove(&self, id: u64) -> Res<()> {
-        if self.windows && self.open.values().any(|h| h.node == id && h.share & DELETE == 0) { return Err(Sharing) }
+        if self.windows && self.open.values().any(|h| h.node == id && h.access != 0 && h.share & DELETE == 0) { return Err(Sharing) }
         Ok(())
     }
     pub fn remove(&mut self, dir: u64, name: &[u8], folder: bool, now: i64) -> Res<()> {
@@ -337,7 +341,7 @@ impl Computer {
         match &self.node(id).what {
             What::Dir(_) if !folder => return Err(IsDir),
             What::Dir(d) => { if !d.is_empty() { return Err(NotEmpty) } }
-            _ if folder => return Err(NotDir),
+            _ if folder => return Err(NotFolder),
             _ => {}
         }
         if !self.may(dir, 3) { return Err(Access) }
@@ -350,6 +354,29 @@ impl Computer {
         self.reap(id);
         self.log();
         Ok(())
+    }
+    /// Before Windows looks at the new name.
+    fn may_move(&self, id: u64) -> Res<()> {
+        self.may_remove(id)?;
+        if matches!(self.node(id).what, What::Dir(_)) && self.open.values().any(|h| h.node != id && self.under(h.node, id)) { return Err(Access) }
+        Ok(())
+    }
+    /// By their paths from the top.
+    pub fn rename_paths(&mut self, from: &[u8], to: &[u8], replace: bool, now: i64) -> Res<()> {
+        let place = |c: &Self, path: &[u8]| -> Res<(u64, Vec<u8>)> {
+            let all: Vec<&[u8]> = names(path).collect();
+            let (name, dir) = all.split_last().ok_or(Invalid)?;
+            Ok((c.find(TOP, &dir.join(&b'/'), true).map_err(|e| if c.windows && e == NoEntry { NoPath } else { e })?, name.to_vec()))
+        };
+        let (a, an) = place(self, from)?;
+        if self.windows {
+            let id = self.child(a, &an)?;
+            self.may_move(id)?;
+            let (from, to): (Vec<_>, Vec<_>) = (names(from).map(lower).collect(), names(to).map(lower).collect());
+            if to.len() > from.len() && to.starts_with(&from) { return Err(Invalid) }
+        }
+        let (b, bn) = place(self, to)?;
+        self.rename((a, &an), (b, &bn), replace, now)
     }
     /// `replace`: a file in the way goes.
     pub fn rename(&mut self, (a, from): (u64, &[u8]), (b, to): (u64, &[u8]), replace: bool, now: i64) -> Res<()> {
@@ -365,17 +392,16 @@ impl Computer {
             if *old != id {
                 if !replace { return Err(Exists) }
                 match &self.node(*old).what {
-                    What::Dir(d) => { if !self.windows && self.under(id, *old) { return Err(NotEmpty) } if !folder { return Err(IsDir) } if self.windows || !d.is_empty() { return Err(NotEmpty) } }
-                    _ => { if folder { return Err(NotDir) } if self.windows && self.open.values().any(|h| h.node == *old && h.share & DELETE == 0) { return Err(Access) } }
+                    What::Dir(d) => { if !self.windows && self.under(id, *old) { return Err(NotEmpty) } if !folder { return Err(IsDir) } if !d.is_empty() { return Err(NotEmpty) } }
+                    _ => { if folder && !self.windows { return Err(NotDir) } if self.windows && self.open.values().any(|h| h.node == *old && h.access != 0 && h.share & DELETE == 0) { return Err(Access) } }
                 }
                 self.take(b, key);
                 self.reap(*old);
-            } else if a == b && key == to { return if replace { Ok(()) } else { Err(Exists) } } else if !self.windows { return Err(Exists) }
+            } else if a == b && key == to { return if replace || self.windows { Ok(()) } else { Err(Exists) } } else if !self.windows { return Err(Exists) }
         }
         let mut up = Some(b);
         while let Some(d) = up { if d == id { return Err(Invalid) } up = self.parent(d).map(|p| p.0) }
-        self.may_remove(id)?;
-        if self.windows && folder && self.open.values().any(|h| h.node != id && self.under(h.node, id)) { return Err(Access) }
+        if self.windows { self.may_move(id)? }
         self.take(a, &from);
         self.report(a, &from, How::Left, folder);
         self.put(b, to, id);
@@ -417,6 +443,7 @@ impl Computer {
     pub fn write_at(&mut self, h: u32, at: u64, bytes: &[u8], now: i64) -> Res<()> {
         let handle = self.open.get(&h).ok_or(Broken)?.clone();
         if handle.access & WRITE == 0 { return Err(Handle) }
+        if matches!(self.node(handle.node).what, What::Dir(_)) { return Err(Folder) }
         if bytes.is_empty() { return Ok(()) }
         self.write(handle.node, Write::At(at, bytes.to_vec()), now)?;
         self.written(h);
@@ -425,6 +452,7 @@ impl Computer {
     pub fn set_len(&mut self, h: u32, len: u64, now: i64) -> Res<()> {
         let handle = self.open.get(&h).ok_or(Broken)?.clone();
         if handle.access & WRITE == 0 { return Err(if self.windows { Access } else { Invalid }) }
+        if matches!(self.node(handle.node).what, What::Dir(_)) { return Err(Invalid) }
         if self.node(handle.node).len != len { self.write(handle.node, Write::Len(len), now)?; self.written(h) }
         Ok(())
     }

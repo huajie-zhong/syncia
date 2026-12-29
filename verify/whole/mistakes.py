@@ -41,7 +41,7 @@ def main():
         src, dst = TOP / name, copy / name
         if src.is_dir():
             shutil.rmtree(dst, ignore_errors=True)
-            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("target", "cases", "bad"))
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("target", "bad"))
         else:
             shutil.copy2(src, dst)
     left = []
@@ -58,10 +58,12 @@ def main():
             print(f"{name}: does not compile\n{build.stderr}")
             left.append(name)
         else:
+            kept = subprocess.run([copy / "target/release/whole", "cases"], cwd=copy, capture_output=True, text=True).stdout
+            kept = re.findall(r"cases/([\w-]+)\.ron: ", kept)
             start = time.time()
             run = subprocess.run([copy / "target/release/whole", "find", seconds], cwd=copy, capture_output=True, text=True)
             lines = run.stdout.strip().splitlines()
-            print(f"{name:26} {time.time() - start:5.1f} s  {' | '.join(l.strip() for l in lines)[:330]}" if run.returncode else f"{name:26} NOT FOUND: {lines[-1]}", flush=True)
+            print(f"{name:26} {time.time() - start:5.1f} s  {' | '.join(l.strip() for l in lines)[:330]\n{'':28}kept cases that show it: {', '.join(kept) or 'none'}" if run.returncode else f"{name:26} NOT FOUND: {lines[-1]}; kept cases that show it: {', '.join(kept) or 'none'}", flush=True)
             if not run.returncode:
                 left.append(name)
         for at, text in before.items():

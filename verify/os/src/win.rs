@@ -1,6 +1,6 @@
 //! The calls of `windows-sys`, and of `std` on Windows, that `local/` makes there.
 #![allow(non_snake_case)]
-use crate::{kernel::{self, call, handle, me, Answer, Code, How, Report, Reports, What, DELETE, READ, WRITE}, posix::set_error, standard::{fs::{File, OpenOptions}, place, OwnedFd}};
+use crate::{kernel::{self, call, handle, me, Answer, Code, How, Report, Reports, What, DELETE, READ, WRITE}, posix::set_error, standard::{fs::{File, OpenOptions}, OwnedFd}};
 use std::{ffi::{c_void, OsStr, OsString}, io};
 use windows_sys::Win32::{Foundation::{ERROR_IO_INCOMPLETE, ERROR_NOTIFY_ENUM_DIR, ERROR_OPERATION_ABORTED, GENERIC_READ, HANDLE, NTSTATUS}, Storage::FileSystem as fs, System::IO::{IO_STATUS_BLOCK, OVERLAPPED}, };
 use windows_sys::core::BOOL;
@@ -61,7 +61,7 @@ pub unsafe fn GetFinalPathNameByHandleW(h: HANDLE, out: *mut u16, len: u32, _: u
     match name {
         Err(e) => { set_error(&e); 0 }
         Ok(name) => {
-            let units: Vec<u16> = crate::standard::shown(&name, true).as_os_str().encode_wide().collect();
+            let units: Vec<u16> = std::path::Path::new(&format!(r"\\?\{}", crate::standard::shown(&name, true).display())).as_os_str().encode_wide().collect();
             if units.len() as u32 >= len { return units.len() as u32 + 1 }
             std::ptr::copy_nonoverlapping(units.as_ptr(), out, units.len());
             units.len() as u32
@@ -73,7 +73,7 @@ pub unsafe fn GetFinalPathNameByHandleW(h: HANDLE, out: *mut u16, len: u32, _: u
 pub unsafe fn MoveFileExW(from: *const u16, to: *const u16, _: u32) -> BOOL {
     let read = |at: *const u16| { let mut n = 0; while *at.add(n) != 0 { n += 1 } crate::standard::plain(std::path::Path::new(&String::from_utf16_lossy(std::slice::from_raw_parts(at, n)))) };
     let (from, to) = (read(from), read(to));
-    ok(call("rename", |c, now| { let ((a, an), (b, bn)) = (place(c, &from)?, place(c, &to)?); c.rename((a, &an), (b, &bn), false, now) }))
+    ok(call("rename", |c, now| { c.rename_paths(&from, &to, false, now) }))
 }
 /// # Safety
 /// None is needed.

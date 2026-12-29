@@ -78,9 +78,9 @@ impl Judge {
     pub fn racing(&self, l: usize, path: &str) -> bool { self.all.iter().enumerate().any(|(i, v)| v.path == path && v.by != l && v.text.is_some() && !self.shown[l].contains(&i) && (i >= self.old || !v.over)) }
     /// Syncia fails or ends on `l`, before it knows what a person did just now.
     pub fn stops(&mut self, l: usize) { self.unsure[l] = true; self.cut |= self.shut; for v in &self.all[self.old..] { if v.by == l { self.vague.insert(v.path.clone()); } } }
-    /// These are not there just now, because Syncia replaces them.
-    pub fn stuck(&mut self, dir: &str, here: &Files) -> Vec<String> {
-        let all: Vec<String> = self.all.iter().filter(|v| v.path.strip_prefix(dir).is_some_and(|r| r.starts_with('/')) && v.text.is_some() && !v.over && !here.contains_key(&v.path)).map(|v| v.path.clone()).collect();
+    /// These are not there just now, because Syncia replaces them. `arriving`: also those that never were there.
+    pub fn stuck(&mut self, l: usize, dir: &str, here: &Files, arriving: bool) -> Vec<String> {
+        let all: Vec<String> = self.all.iter().enumerate().filter(|(i, v)| (arriving || v.by == l || self.shown[l].contains(i)) && v.path.strip_prefix(dir).is_some_and(|r| r.starts_with('/')) && v.text.is_some() && !v.over && !here.contains_key(&v.path)).map(|(_, v)| v.path.clone()).collect();
         self.vague.extend(all.iter().cloned());
         all
     }

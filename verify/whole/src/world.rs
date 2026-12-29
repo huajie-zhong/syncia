@@ -147,7 +147,7 @@ impl Now {
             Move { l, p, to } => {
                 let (before, from) = computer(l, |c, _| (files(c, ROOT), c.find(TOP, full(p).as_bytes(), false)));
                 from?;
-                for path in self.judge.stuck(p, &before) { self.judge.excuse(&path.replacen(p, to, 1)) }
+                for path in self.judge.stuck(l, p, &before, true) { self.judge.excuse(&path.replacen(p, to, 1)) }
                 computer(l, |c, now| { let (a, an) = split(p); let (b, bn) = split(to); let a = c.find(TOP, full(a).as_bytes(), true)?; if c.child(a, an.as_bytes()).is_err() { return Err(Code::NoEntry) } let b = dir(c, &full(b), now)?; c.rename((a, an.as_bytes()), (b, bn.as_bytes()), false, now) })?;
                 let below = format!("{p}/");
                 for (path, text) in &before { let new = if path == p { to.to_string() } else if let Some(rest) = path.strip_prefix(&below) { format!("{to}/{rest}") } else { continue }; if new.contains("~.swp") { continue } if self.judge.racing(l, path) { self.judge.excuse(&new); self.judge.excuse(path) } self.judge.act(l, path, Some(text), None); self.judge.act(l, &new, None, Some(text)); for h in &mut self.held { if h.0 == l && h.1 == *path { self.judge.excuse(path); self.judge.excuse(&new); h.1 = new.clone() } } }
@@ -181,7 +181,7 @@ impl Now {
                 computer(l, |c, now| { let n = c.find(TOP, full(p).as_bytes(), true)?; c.rights(n, 0, now) })?;
                 // Syncia is just replacing one of its files, and can neither go on nor back.
                 let here = computer(l, |c, _| files(c, ROOT));
-                self.judge.stuck(p, &here);
+                self.judge.stuck(l, p, &here, false);
                 self.judge.shut = true
             }
             Free { l, p } => computer(l, |c, now| { let n = c.find(TOP, full(p).as_bytes(), true)?; let m = if matches!(c.node(n).what, kernel::What::Dir(_)) { 0o755 } else { 0o644 }; c.rights(n, m, now) })?,
@@ -351,7 +351,10 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
         // An answer about the list can bring up other questions.
         let end = clock() + Duration::from_secs(9000);
         let finished = |all: &Laptops| all.on.iter().flatten().all(|p| p.state().done);
+        let mut times = 0;
         while !finished(&all) {
+            times += 1;
+            if times > 1 && now.borrow().judge.lists.is_empty() { return Err("UNHEARD: a person answered, and the question is still there".into()) }
             all.step(0, What::Answer(Keep::Mine));
             all.until(now, trace, Duration::from_secs(100), end); if now.borrow().endless { return Ok(()) } if clock() > end { return Err("NOT DONE after the answers".into()) }
         }
