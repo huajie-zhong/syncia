@@ -1,4 +1,5 @@
 //! `whole random SECONDS [SEED]`: random cases on all processors; what it finds goes to the folder for temporary files.
+//! `whole find SECONDS`: until the first one.
 //! `whole cases`: all kept ones. `whole case FILE`: one, step by step; with TALK=1 also the messages, with CALLS=1 every call.
 mod judge;
 mod program;
@@ -11,8 +12,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::panic::set_hook(Box::new(|p| if std::env::var("CALLS").is_ok() || p.location().is_none_or(|l| !l.file().contains("local/src")) { println!("{p}") }));
     let bad = match args.iter().map(|s| s.as_str()).collect::<Vec<_>>()[..] {
-        ["random", seconds] => random(seconds.parse().unwrap(), 0),
-        ["random", seconds, seed] => random(seconds.parse().unwrap(), seed.parse().unwrap()),
+        ["find", seconds] => random(seconds.parse().unwrap(), 7, 1),
+        ["random", seconds] => random(seconds.parse().unwrap(), 0, u32::MAX),
+        ["random", seconds, seed] => random(seconds.parse().unwrap(), seed.parse().unwrap(), u32::MAX),
         ["cases"] => {
             let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/cases");
             let (mut n, mut bad) = (0, 0);
@@ -26,9 +28,10 @@ fn main() {
     std::process::exit(bad)
 }
 fn read(at: &std::path::Path) -> world::Case { ron::from_str(Box::leak(std::fs::read_to_string(at).unwrap().into_boxed_str())).unwrap() }
-fn random(seconds: u64, first: u64) -> i32 {
+/// Stops after `most` findings.
+fn random(seconds: u64, first: u64, most: u32) -> i32 {
     let (next, start, found) = (AtomicU64::new(first << 32), Instant::now(), Mutex::new(BTreeMap::<String, u32>::new()));
-    std::thread::scope(|s| for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) { s.spawn(|| while start.elapsed() < Duration::from_secs(seconds) {
+    std::thread::scope(|s| for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) { s.spawn(|| while start.elapsed() < Duration::from_secs(seconds) && found.lock().unwrap().values().sum::<u32>() < most {
         let seed = next.fetch_add(1, Ordering::Relaxed);
         let case = search::random(seed);
         let Err(e) = search::attempt(&case) else { continue };

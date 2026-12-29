@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Puts real mistakes back into a copy of the code, one at a time. The simulator must find each of them by itself.
+
+mistakes.py [SECONDS [NAME ...]]"""
+import os, pathlib, re, shutil, subprocess, sys, tempfile, time
+
+TOP = pathlib.Path(__file__).resolve().parents[2]
+PLACE, FOLDER, LARGE = "local/src/place.rs", "app/src/folder.rs", "local/src/large.rs"
+# Name, how it was found the first time, and in which file what stands instead of what.
+ALL = [
+    ("folder-gone", "by accident: the deletion of the whole folder was sent", [(PLACE, "            Ok(id) if id == self.id => Ok(()),", "            _ => Ok(()),")]),
+    ("one-shut-folder", "by accident: a file that cannot be read stops the whole folder", [(PLACE, "            (Err(e), At::Live(path)) if e.one_file => {", "            (Err(e), At::Live(path)) if false && e.one_file => {")]),
+    ("late-report", "by accident: Windows tells of a change later than it can be seen", [("local/src/watch/mod.rs", "source.drain_all(marks)", "source.drain(marks)")]),
+    ("same-time", "by accident: two saves within one tick of the clock", [(PLACE, "(self.fine || self.clock.after(sig.modified.max(sig.changed))?).then_some(sig)", "Some(sig)")]),
+    ("not-watched-again", "by accident: a folder that can be read again is not looked at", [(PLACE, "marks.names.extend(std::mem::take(&mut self.root.unread).into_iter().map(|name| (name, true)));", "")]),
+    ("list-too-early", "by accident: lines that leave the list while changes wait", [(PLACE, "self.stale || self.rules.len() > 1 && looked &&", "self.stale || self.rules.len() > 1 ||")]),
+    ("flush-nothing", "simulator", [("local/src/records.rs", "randomblob(16)", "1")]),
+    ("busy-round", "simulator", [(FOLDER, "        if self.running {\n            return [t.reopen, t.walk]", "        if false {\n            return [t.reopen, t.walk]")]),
+    ("seen-by-checkpoint", "simulator", [(FOLDER, "        if place.open_rows() != self.left {\n            self.timers.look = Some(now)", "        if false {\n            self.timers.look = Some(now)")]),
+    ("denied-for-ever", "simulator", [(PLACE, "for path in std::mem::take(&mut self.denied) {", "for path in std::collections::BTreeSet::<Path>::new() {")]),
+    ("silent-watcher", "simulator", [(PLACE, "        if marks.over {", "        if false {")]),
+    ("no-answer", "simulator", [(FOLDER, "                self.out.push(Talk::Sums(want, first, sums.as_ref().map_or(None, |s| s.clone().flatten())));", "                if let Some(s) = &sums {\n                    self.out.push(Talk::Sums(want, first, s.clone().unwrap_or(None)))\n                }")]),
+    ("old-version-shown", "simulator", [(FOLDER, "self.again |= left.iter().any(", "self.again |= false && left.iter().any(")]),
+    ("question-for-shut-folder", "simulator", [("core/src/land.rs", "return Ok(if here == slot.base { Swap::Busy } else { Swap::Edited });", "let _ = here;\n                    return Ok(Swap::Edited);")]),
+    ("large-again-and-again", "simulator", [(FOLDER, "                self.timers.retry = Some(now + RETRY)\n", "                self.again = true\n")]),
+    ("other-folder-recorded", "simulator", [(PLACE, "self.still_there().and_then(|_| self.records.commit(change))", "self.records.commit(change)")]),
+    ("rounds-while-in-use", "simulator", [(FOLDER, "!place.untold(None).is_empty() || place.open_rows() != self.left;", "news(place) || place.open_rows() != self.left;")]),
+    ("unread-after-cut", "simulator", [(PLACE, "if let (true, At::Live(path), Err(e)) = (self.crashed, at, &r)", "if let (true, At::Live(path), Err(e)) = (false, at, &r)")]),
+    ("closed-then-cut", "simulator", [(PLACE, "            self.root.also(path.bytes())\n", "            let _ = path;\n")]),
+    ("both-delete", "simulator", [("core/src/land.rs", "if now.is_none() && slot.new.is_none() { Swap::Done }", "if false { Swap::Done }")]),
+    ("deleted-while-shut", "simulator", [(PLACE, "                Ok(None) if row.seen.is_none() => {}\n", "                Ok(None) => {}\n                #[allow(unreachable_patterns)]\n")]),
+    ("large-in-shut-folder", "simulator", [(LARGE, "            Err(e) if e.one_file => Ok(None),\n            other => other,", "            other => other,")]),
+]
+
+def main():
+    seconds = sys.argv[1] if len(sys.argv) > 1 else "60"
+    chosen = [m for m in ALL if not sys.argv[2:] or m[0] in sys.argv[2:]]
+    copy = pathlib.Path(tempfile.gettempdir()) / "syncia-mistakes"
+    copy.mkdir(exist_ok=True)
+    for name in ["Cargo.toml", "Cargo.lock", "app", "core", "local", "verify"]:
+        src, dst = TOP / name, copy / name
+        if src.is_dir():
+            shutil.rmtree(dst, ignore_errors=True)
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("target", "cases", "bad"))
+        else:
+            shutil.copy2(src, dst)
+    left = []
+    for name, _, changes in chosen:
+        before = {}
+        for file, old, new in changes:
+            at = copy / file
+            text = before.setdefault(at, at.read_text())
+            now = at.read_text()
+            assert now.count(old) == 1, f"{name}: this is {now.count(old)} times in {file}, not once: {old!r}"
+            at.write_text(now.replace(old, new))
+        build = subprocess.run(["cargo", "build", "--release", "-q", "-p", "whole"], cwd=copy, capture_output=True, text=True, env={**os.environ, "RUSTFLAGS": "-Awarnings"})
+        if build.returncode:
+            print(f"{name}: does not compile\n{build.stderr}")
+            left.append(name)
+        else:
+            start = time.time()
+            run = subprocess.run([copy / "target/release/whole", "find", seconds], cwd=copy, capture_output=True, text=True)
+            lines = run.stdout.strip().splitlines()
+            print(f"{name:26} {time.time() - start:5.1f} s  {' | '.join(l.strip() for l in lines)[:330]}" if run.returncode else f"{name:26} NOT FOUND: {lines[-1]}", flush=True)
+            if not run.returncode:
+                left.append(name)
+        for at, text in before.items():
+            at.write_text(text)
+    print(f"{len(chosen) - len(left)} of {len(chosen)} mistakes found. Not found: {left}")
+    sys.exit(bool(left))
+main()

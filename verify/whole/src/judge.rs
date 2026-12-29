@@ -62,9 +62,17 @@ impl Judge {
         let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
         for p in paths { if before.get(p) != after.get(p) { self.vague.insert(p.clone()); } }
         for &i in &self.shown[l] { let v = &self.all[i]; if !own.contains(v.text.as_ref().unwrap()) || after.get(&v.path) != v.text.as_ref() { self.replaced[l].insert(i); } }
-        for v in &mut self.all { match &v.text { Some(t) if !left.contains(t) => v.gone = true,
-            // It was moved here, and that is undone.
-            Some(t) if v.by == l && before.get(&v.path) == Some(t) && after.get(&v.path) != Some(t) && after.values().any(|x| x == t) => v.gone = true, None if v.by == l && !v.over => { self.vague.insert(v.path.clone()); } _ => {} } }
+        for (i, v) in self.all.iter_mut().enumerate() {
+            match &v.text {
+                Some(t) if !left.contains(t) => v.gone = true,
+                // It was moved or saved here, and that is undone. The other laptop never had it under this name.
+                Some(t) if v.by == l && before.get(&v.path) == Some(t) && after.get(&v.path) != Some(t) && !self.shown[1 - l].contains(&i) => v.gone = true,
+                None if v.by == l && !v.over => {
+                    self.vague.insert(v.path.clone());
+                }
+                _ => {}
+            }
+        }
     }
     /// The other laptop changed it at the same time. If a person moves it in the moment when that arrives, it may count as before or after.
     pub fn racing(&self, l: usize, path: &str) -> bool { self.all.iter().enumerate().any(|(i, v)| v.path == path && v.by != l && v.text.is_some() && !self.shown[l].contains(&i) && (i >= self.old || !v.over)) }

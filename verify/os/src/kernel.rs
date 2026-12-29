@@ -163,7 +163,7 @@ impl Computer {
     pub fn new(windows: bool) -> Self {
         let top = Node { what: What::Dir(BTreeMap::new()), len: 0, mode: 0o755, mine: true, modified: 0, changed: 0, born: 0 };
         let nodes: Nodes = [(TOP, Rc::new(top))].into();
-        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false }
+        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false }
     }
     pub fn node(&self, id: u64) -> &Node { &self.nodes[&id] }
     fn edit(&mut self, id: u64) -> &mut Node { Rc::make_mut(self.nodes.get_mut(&id).unwrap()) }

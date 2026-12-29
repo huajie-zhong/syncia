@@ -10,8 +10,10 @@ const FILES: &[Name] = &["a", "b", "d/b", "d/c", "e/f/g"];
 const DIRS: &[Name] = &["d", "e", "e/f", "h"];
 
 /// What people and programs do.
-pub fn edit(d: &mut Dice) -> Op {
+pub fn edit(d: &mut Dice, last: Option<(usize, Name)>) -> Op {
+    // Often the same file again: most mistakes need two things that happen to one file.
     let (l, p) = (d.roll(2) as usize, d.one(FILES));
+    let (l, p) = match last { Some(x) if d.roll(3) == 0 => x, Some(x) if d.roll(3) == 0 => (l, x.1), _ => (l, p) };
     match d.roll(17) {
         0..=6 => Save { l, p, how: d.one(&[How::Over, How::New, How::Large]) },
         7..=8 => Delete { l, p },
@@ -47,8 +49,8 @@ pub fn random(seed: u64) -> Case {
     let windows = d.one(&[[false, false], [true, true], [false, true], [true, false]]);
     let n = 2 + d.roll(12);
     let bad = d.roll(4);
-    let mut steps = vec![];
-    for _ in 0..n { let op = if d.roll(10) < bad * 2 { trouble(&mut d) } else { edit(&mut d) }; steps.push((when(&mut d), op)) }
+    let (mut steps, mut last) = (vec![], None);
+    for _ in 0..n { let op = if d.roll(10) < bad * 2 { trouble(&mut d) } else { edit(&mut d, last) }; if let Save { l, p, .. } | Delete { l, p } | Open { l, p, .. } = op { last = Some((l, p)) } steps.push((when(&mut d), op)) }
     Case { windows, steps, seed: d.roll(1 << 20) }
 }
 /// The kind of a mistake.
