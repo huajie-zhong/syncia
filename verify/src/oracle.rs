@@ -100,7 +100,8 @@ impl Oracle {
         let v = self.lift(t.0, 1 - l); let (a, b) = (self.content(now), self.content(v));
         if b >= GARBAGE && self.all[v as usize].by == Some(l) { self.side[l].now[p] = v; return Ok(()) }
         if b >= GARBAGE && !self.all[v as usize].joined { return Err(format!("damaged content spread to laptop {l}, path {p}")) }
-        if a < GARBAGE && !self.follows(v, now, l) && !self.follows(t.0, now, l) { return Err(match (a, self.from(now, v)) { (0, true) => format!("deleted file came back on laptop {l}, path {p}: content {b}"), (_, true) => format!("laptop {l}, path {p} was set back from {a} to the older {b}"), _ => format!("laptop {l}, path {p}: {a} silently replaced by {b}, which was not made from it") }) }
+        let damaged = a == 0 && self.all[now as usize].parents.first().is_some_and(|&q| self.content(q) >= GARBAGE);      // deleted a file that a power cut had damaged: the good version may come back
+        if a < GARBAGE && !(damaged && self.from(now, v)) && !self.follows(v, now, l) && !self.follows(t.0, now, l) { return Err(match (a, self.from(now, v)) { (0, true) => format!("deleted file came back on laptop {l}, path {p}: content {b}"), (_, true) => format!("laptop {l}, path {p} was set back from {a} to the older {b}"), _ => format!("laptop {l}, path {p}: {a} silently replaced by {b}, which was not made from it") }) }
         if a != 0 && !kept(a) { return Err(format!("laptop {l}, path {p}: old version {a} was not kept")) }
         self.carry(l, p, now, v); self.side[l].now[p] = v; self.all[v as usize].seen[l] = true; Ok(())
     }
