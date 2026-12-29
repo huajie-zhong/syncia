@@ -117,7 +117,7 @@ impl Oracle {
     /// Nothing is being swapped on l: a missing file now means a deletion.
     pub fn missing(&mut self, l: usize, p: usize, kept: impl Fn(u8) -> bool) -> Result<(), String> {
         let now = self.side[l].now[p]; let a = self.content(now); if a == 0 { return Ok(()) }
-        let Some(v) = (0..self.all.len() as u16).rev().find(|&v| self.content(v) == 0 && self.all[v as usize].seen[1 - l] && (self.follows(v, now, l) || a >= GARBAGE && self.follows(v, self.all[now as usize].parents[0], l))) else { return if a >= GARBAGE { if let Some(v) = (0..self.all.len() as u16).rev().find(|&v| { let x = &self.all[v as usize]; x.path == p && x.content == 0 && x.seen[1 - l] }) { self.side[l].now[p] = v } Ok(()) } else { Err(format!("laptop {l}, path {p}: {a} deleted, nobody deleted that version")) } };
+        let Some(v) = (0..self.all.len() as u16).rev().find(|&v| self.content(v) == 0 && (self.all[v as usize].seen[1 - l] || self.all[v as usize].by == Some(l) && self.from(v, now)) && (self.follows(v, now, l) || a >= GARBAGE && self.follows(v, self.all[now as usize].parents[0], l))) else { return if a >= GARBAGE { if let Some(v) = (0..self.all.len() as u16).rev().find(|&v| { let x = &self.all[v as usize]; x.path == p && x.content == 0 && x.seen[1 - l] }) { self.side[l].now[p] = v } Ok(()) } else { Err(format!("laptop {l}, path {p}: {a} deleted, nobody deleted that version")) } };
         if a < GARBAGE && !kept(a) { return Err(format!("laptop {l}, path {p}: deleted version {a} was not kept")) }
         self.carry(l, p, now, v); self.side[l].now[p] = v; self.all[v as usize].seen[l] = true; Ok(())
     }
