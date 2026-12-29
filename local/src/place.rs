@@ -244,6 +244,15 @@ impl Place {
         loop {
             let (tree, path) = self.find(at)?;
             let Some(file) = tree.read(&path)? else { return Ok(None) };
+            // A file that was written just now: after some milliseconds a further write would show.
+            let mut sig = file.sig()?;
+            for _ in 0..20 {
+                if self.settled(sig)?.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+                sig = file.sig()?
+            }
             if let (true, Lease::Held(lease)) = (Self::alone(at), file.lease()?) {
                 let sig = file.sig()?;
                 if let Some(body) = file.body(self.options.large, || lease.undisturbed())? {
@@ -251,7 +260,6 @@ impl Place {
                 }
             }
             // It counts if nothing changed meanwhile and any change would show.
-            let sig = file.sig()?;
             let sure = self.settled(sig)?;
             let body = file.body(self.options.large, || true)?.unwrap();
             let (tree, path) = self.find(at)?;
@@ -485,6 +493,9 @@ impl Disk for Place {
     fn look(&mut self, at: &At) -> Res<Option<Seen>> {
         let r = self.steady(at).map(|x| x.map(|(sig, body, _)| Seen { sig, hash: body.hash() }));
         self.readable(at, &r);
+        if let (At::Live(path), Ok(Some(Seen { sig: None, .. }))) = (at, &r) {
+            self.pending.insert(path.clone()); // a further look is needed, even if no event says so
+        }
         self.answer(at, r, |seen| seen)
     }
     fn read(&mut self, at: &At) -> Res<Option<Body>> {
