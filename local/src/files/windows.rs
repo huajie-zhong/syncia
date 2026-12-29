@@ -357,21 +357,9 @@ impl Open {
     pub fn sig(&self) -> Result<Sig> {
         Ok(sig(&self.file)?)
     }
-    pub fn read(&self) -> Result<Vec<u8>> {
+    pub fn some(&self, bytes: &mut [u8], at: u64) -> std::io::Result<usize> {
         use std::os::windows::fs::FileExt;
-        let mut bytes = vec![0; self.sig()?.size as usize + 1];
-        let mut done = 0;
-        loop {
-            match self.file.seek_read(&mut bytes[done..], done as u64)? {
-                0 => break,
-                n => done += n,
-            }
-            if done == bytes.len() {
-                bytes.resize(done * 2, 0)
-            }
-        }
-        bytes.truncate(done);
-        Ok(bytes)
+        self.file.seek_read(bytes, at)
     }
     pub fn lease(&self) -> Result<Lease> {
         match OpenOptions::new().access_mode(GENERIC_READ).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(&self.at) {

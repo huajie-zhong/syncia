@@ -76,6 +76,9 @@ impl Engine {
     /// not matter how much later it runs.
     pub(crate) fn receive<E: Env>(&mut self, env: &mut E, batch: Batch<E::Body>) -> Res<Answer> {
         let Batch { offer, items, memory } = batch;
+        if !items.is_empty() && self.unfinished(env).is_some() && !planted("twopacks") {
+            self.checkpoint(env)? // the batch before is off its pack first
+        }
         let paths: Vec<Path> = items.iter().map(|i| i.path.clone()).collect();
         self.refresh(env, &paths)?;
         let mut results = vec![];

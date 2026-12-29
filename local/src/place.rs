@@ -6,27 +6,31 @@ use crate::{
     Error, Result,
 };
 use std::{cell::RefCell, collections::{BTreeSet, HashMap}, fs, path::Path as File, time::Duration};
-use syncia_core::{At, Change, Changes, Disk, Engine, Env, Hash, Head, Id, Moved, Pack, Past, Path, Res, Row, Seen, Side, Sig, Stop, Store};
+use syncia_core::{At, Body as _, Change, Changes, Disk, Engine, Env, Hash, Head, Id, Moved, Pack, Past, Path, Put, Res, Row, Seen, Side, Sig, Stop, Store};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     /// How long a file that keeps changing is read again before Syncia goes on without it.
     pub patience: Duration,
     pub packs: u64,
+    /// Files over this size are fetched in blocks and not kept in memory.
+    pub large: u64,
     /// Do not rely on times that differ for any two writes. Only for tests.
     pub coarse: bool,
 }
 impl Default for Options {
     fn default() -> Self {
-        Options { patience: Duration::from_secs(2), packs: packs::SIZE, coarse: false }
+        Options { patience: Duration::from_secs(2), packs: packs::SIZE, large: 1 << 20, coarse: false }
     }
 }
 
 pub struct Place {
-    root: Tree,
-    side: Tree,
+    pub(crate) root: Tree,
+    pub(crate) side: Tree,
+    /// The path of `side`.
+    pub(crate) beside: std::path::PathBuf,
     packs: Packs,
-    records: Records,
+    pub(crate) records: Records,
     options: Options,
     crashed: bool,
     clock: Clock,
@@ -35,6 +39,8 @@ pub struct Place {
     kept: HashMap<u64, Vec<u8>>,
     /// Files that could not be read or moved when Syncia last tried.
     denied: BTreeSet<Path>,
+    /// The next batch has large files.
+    pub(crate) placed: bool,
     /// Set once, and from then on nothing is done any more.
     error: RefCell<Option<Error>>,
     _alone: fs::File,
@@ -83,13 +89,15 @@ impl Place {
             }
             Some(was) => *was != boot()?,
         };
+        crate::large::forget_old(&side)?;
         let clock = Clock::new(&side.join("clock"))?;
         let fine = !options.coarse && clock.fine()?;
+        let beside = side.clone();
         let (root, side) = (Tree::open(&root)?, Tree::open(&side)?);
         if root.device()? != side.device()? {
             return Err(Error::new("Syncia's own folder must be on the same file system as the synced one"));
         }
-        Ok(Place { root, side, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), error: RefCell::new(None), _alone: alone })
+        Ok(Place { root, side, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), placed: false, error: RefCell::new(None), _alone: alone })
     }
     /// Repairs what was interrupted. Until that is done, a power cut before it still counts as one.
     pub fn start(&mut self, me: Side) -> Res<Engine> {
@@ -190,29 +198,39 @@ impl Place {
     fn alone(at: &At) -> bool {
         cfg!(unix) || matches!(at, At::Old(..) | At::Kept(_))
     }
+    /// A large file that is still as it was when it was read.
+    fn unchanged(&mut self, at: &At) -> Result<Option<Body>> {
+        let At::Live(path) = at else { return Ok(None) };
+        let seen = self.records.row(path)?.seen;
+        let now = self.root.stat(path.bytes())?;
+        Ok(match (seen, now) {
+            (Some(Seen { sig: Some(sig), hash }), Some(now)) if sig == now && sig.size > self.options.large => Some(Body::large(hash, sig.size)),
+            _ => None,
+        })
+    }
     /// One state of the file that really existed. The flag is false if it changed all the time.
-    fn steady(&mut self, at: &At) -> Result<Option<(Option<Sig>, Vec<u8>, bool)>> {
+    fn steady(&mut self, at: &At) -> Result<Option<(Option<Sig>, Body, bool)>> {
         let start = std::time::Instant::now();
         loop {
             let (tree, path) = self.find(at)?;
             let Some(file) = tree.read(&path)? else { return Ok(None) };
             if let (true, Lease::Held(lease)) = (Self::alone(at), file.lease()?) {
-                let (sig, bytes) = (file.sig()?, file.read()?);
-                if lease.undisturbed() {
-                    return Ok(Some((self.settled(sig)?, bytes, true)));
+                let sig = file.sig()?;
+                if let Some(body) = file.body(self.options.large, || lease.undisturbed())? {
+                    return Ok(Some((self.settled(sig)?, body, true)));
                 }
             }
             // It counts if nothing changed meanwhile and any change would show.
             let sig = file.sig()?;
             let sure = self.settled(sig)?;
-            let bytes = file.read()?;
+            let body = file.body(self.options.large, || true)?.unwrap();
             let (tree, path) = self.find(at)?;
             let same = tree.stat(&path)? == Some(sig);
             if same && sure.is_some() {
-                return Ok(Some((sure, bytes, true)));
+                return Ok(Some((sure, body, true)));
             }
             if start.elapsed() > self.options.patience {
-                return Ok(Some((None, bytes, false)));
+                return Ok(Some((None, body, false)));
             }
             std::thread::sleep(Duration::from_millis(3))
         }
@@ -322,11 +340,12 @@ impl Place {
         }
         self.tidy(at)
     }
-    /// Blocks of the new file, zeros in between, and possibly an early end: what a power cut leaves.
+    /// Blocks of the new file, zeros in between, and possibly an early end: what a power cut leaves. A large file is
+    /// flushed before its batch, so it is not damaged.
     fn try_damaged(&mut self, at: &At, body: &Body) -> Result<bool> {
         let (tree, path) = self.find(at)?;
-        let Some(file) = tree.read(&path)? else { return Ok(false) };
-        let (here, whole) = (file.read()?, body.bytes());
+        let (Some(bytes), Some(file)) = (body.bytes(), tree.read(&path)?) else { return Ok(false) };
+        let (here, whole) = (file.read()?, bytes);
         Ok(here.len() <= whole.len() && here.chunks(4096).zip(whole.chunks(4096)).all(|(a, b)| a.iter().all(|&x| x == 0) || a == &b[..a.len()]))
     }
 }
@@ -357,15 +376,21 @@ impl Disk for Place {
         self.answer(at, r, |seen| seen.map(|s| s.sig.unwrap_or(unlike)))
     }
     fn look(&mut self, at: &At) -> Res<Option<Seen>> {
-        let r = self.steady(at).map(|x| x.map(|(sig, bytes, _)| Seen { sig, hash: Hash(*blake3::hash(&bytes).as_bytes()) }));
+        let r = self.steady(at).map(|x| x.map(|(sig, body, _)| Seen { sig, hash: body.hash() }));
         self.answer(at, r, |seen| seen)
     }
     fn read(&mut self, at: &At) -> Res<Option<Body>> {
-        let r = self.steady(at).map(|x| x.filter(|x| x.2).map(|x| Body::new(x.1)));
+        let r = match self.unchanged(at) {
+            Ok(None) => self.steady(at).map(|x| x.filter(|x| x.2).map(|x| x.1)),
+            known => known,
+        };
         self.answer(at, r, |_| None)
     }
     fn write(&mut self, at: &At, body: &Body) -> Res<()> {
-        let r = self.find(at).and_then(|(tree, path)| tree.write(&path, body.bytes()));
+        let r = self.find(at).and_then(|(tree, path)| match body.bytes() {
+            Some(bytes) => tree.write(&path, bytes),
+            None => Ok(()), // it was put there before the batch was written down: `add_pack`
+        });
         self.keep_error(r)
     }
     fn ready(&mut self, no: u64, paths: &[&Path]) -> Res<()> {
@@ -412,6 +437,15 @@ impl Disk for Place {
         self.keep_error(r)
     }
 
+    fn room(&self, puts: &[Put]) -> usize {
+        let mut left = self.packs.size() / 2;
+        let size = |put: &Put| {
+            let size = put.new.and(self.or_default(self.records.row(&put.path)).seen?.sig).map_or(0, |s| s.size);
+            Some(200 + if size > self.options.large { 0 } else { size })
+        };
+        puts.iter().take(4000).take_while(|put| left.checked_sub(size(put).unwrap_or(200)).map(|n| left = n).is_some()).count()
+    }
+
     fn packs(&mut self) -> Vec<u64> {
         self.packs.numbers()
     }
@@ -420,11 +454,13 @@ impl Disk for Place {
         self.or_default(r)
     }
     fn add_pack(&mut self, pack: Pack<Body>) -> Res<()> {
-        let r = postcard::to_stdvec(&pack).map_err(Error::from).and_then(|b| self.packs.add(pack.no, &b));
+        let r = self.place_large(&pack).and_then(|_| self.packs.add(pack.no, &postcard::to_stdvec(&pack)?));
         self.keep_error(r)
     }
     fn flush_packs(&mut self) -> Res<()> {
-        self.keep_error(self.packs.flush())
+        // The content of a large file is on disk before anything counts on it, and stays there.
+        let large = if std::mem::take(&mut self.placed) { self.side.flush().and_then(|_| self.side.harden()) } else { Ok(()) };
+        self.keep_error(large.and_then(|_| self.packs.flush()))
     }
     fn drop_packs(&mut self, no: u64) -> Res<()> {
         self.packs.drop_until(no);

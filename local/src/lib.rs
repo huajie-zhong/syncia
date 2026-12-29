@@ -6,6 +6,8 @@
 //! <side>/work/<no>/<i>.new        a new file, prepared
 //! <side>/work/<no>/<i>.old        the file that it replaced
 //! <side>/work/<no>/ready          the paths of the batch; exists once all new files do
+//! <side>/large/<path>.part       a large file, on its way
+//! <side>/large/<path>-<content>  the same, complete
 //! <side>/history/<date>/...       older versions
 //! <side>/packs                    batches as they arrived
 //! <side>/records.db               the database
@@ -13,11 +15,13 @@
 //! `<side>` must be on the same file system as `<root>`, because every move is a rename.
 
 mod files;
+mod large;
 mod packs;
 mod place;
 mod records;
 
 pub use files::Body;
+pub use large::{Want, BLOCK};
 pub use place::{Options, Place};
 pub use records::Records;
 

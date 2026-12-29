@@ -255,21 +255,9 @@ impl Open {
     pub fn sig(&self) -> Result<Sig> {
         Ok(sig(&fstat(self.0.as_fd())?))
     }
-    pub fn read(&self) -> Result<Vec<u8>> {
+    pub fn some(&self, bytes: &mut [u8], at: u64) -> std::io::Result<usize> {
         use std::os::unix::fs::FileExt;
-        let mut bytes = vec![0; self.sig()?.size as usize + 1];
-        let mut done = 0;
-        loop {
-            match self.0.read_at(&mut bytes[done..], done as u64)? {
-                0 => break,
-                n => done += n,
-            }
-            if done == bytes.len() {
-                bytes.resize(done * 2, 0)
-            }
-        }
-        bytes.truncate(done);
-        Ok(bytes)
+        self.0.read_at(bytes, at)
     }
     pub fn lease(&self) -> Result<Lease<'_>> {
         match self.set(libc::F_RDLCK) {

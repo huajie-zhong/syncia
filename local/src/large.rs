@@ -1,0 +1,161 @@
+//! Large files. A batch only names them. A laptop that lacks one takes it out of the batch, so that nothing else waits,
+//! and fetches it in blocks: only those that differ from its own version of the file, or that did not arrive before the
+//! connection was lost. The other laptop offers the file again in the next round, and then it is here.
+use crate::{files::Body, place::Place, Error, Result};
+use std::{
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::Path as FsPath,
+    time::Duration,
+};
+use syncia_core::{Body as _, Hash, Msg, Pack, Path, Seen};
+
+pub const BLOCK: usize = 256 << 10;
+const KEPT: Duration = Duration::from_secs(7 * 86_400);
+
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Want {
+    pub path: Path,
+    pub hash: Hash,
+    pub len: u64,
+}
+impl Want {
+    pub fn blocks(&self) -> u32 {
+        self.len.div_ceil(BLOCK as u64) as u32
+    }
+    fn part(&self) -> String {
+        format!("large/{}.part", name(&self.path))
+    }
+    fn whole(&self) -> String {
+        format!("large/{}-{}", name(&self.path), blake3::Hash::from(self.hash.0).to_hex())
+    }
+}
+fn name(path: &Path) -> String {
+    blake3::hash(path.bytes()).to_hex()[..32].into()
+}
+/// Of one block.
+pub type Sum = [u8; 16];
+pub fn sum(block: &[u8]) -> Sum {
+    blake3::hash(block).as_bytes()[..16].try_into().unwrap()
+}
+
+/// What nobody continued for a week.
+pub fn forget_old(side: &FsPath) -> Result<()> {
+    let dir = side.join("large");
+    fs::create_dir_all(&dir)?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.metadata()?.modified()?.elapsed().is_ok_and(|age| age > KEPT) {
+            fs::remove_file(entry.path())?
+        }
+    }
+    Ok(())
+}
+
+impl Place {
+    /// Takes the large files out of a batch whose content is not here. They are to be fetched.
+    pub fn lacking(&mut self, msg: &mut Msg<Body>) -> Result<Vec<Want>> {
+        let Msg::Offer(batch) = msg else { return Ok(vec![]) };
+        let mut wants = vec![];
+        let mut kept = vec![];
+        for item in std::mem::take(&mut batch.items) {
+            let want = item.new.as_ref().filter(|b| b.bytes().is_none()).map(|b| Want { path: item.path.clone(), hash: b.hash(), len: b.len() });
+            match want {
+                Some(want) if self.needed(&want)? && self.side.stat(want.whole().as_bytes())?.is_none() => wants.push(want),
+                _ => kept.push(item),
+            }
+        }
+        batch.items = kept;
+        Ok(wants)
+    }
+    /// Not if the file is here already, or if it will be asked about first.
+    fn needed(&self, want: &Want) -> Result<bool> {
+        let row = self.records.row(&want.path)?;
+        Ok(row.card.is_none() && !row.changed() && row.here() != Some(want.hash))
+    }
+    /// Before the batch is written down, its large files are where it will look for them.
+    pub(crate) fn place_large(&mut self, pack: &Pack<Body>) -> Result<()> {
+        for (i, item) in pack.items.iter().enumerate() {
+            let Some(body) = item.new.as_ref().filter(|b| b.bytes().is_none() && !item.refused) else { continue };
+            let want = Want { path: item.path.clone(), hash: body.hash(), len: body.len() };
+            let to = format!("work/{}/{i}.new", pack.no);
+            if self.side.rename(want.whole().as_bytes(), None, to.as_bytes())? == crate::files::Renamed::Yes {
+                self.placed = true
+            } else if self.needed(&want)? {
+                return Err(Error::new("a large file of a batch is missing")); // it was here when the batch came
+            }
+        }
+        Ok(())
+    }
+
+    /// The person's file, if it still is what was offered.
+    fn offered(&mut self, want: &Want) -> Result<Option<crate::files::Open>> {
+        let Some(Seen { sig: Some(sig), hash }) = self.records.row(&want.path)?.seen else { return Ok(None) };
+        let file = self.root.read(want.path.bytes())?;
+        Ok(match file {
+            Some(file) if hash == want.hash && file.sig()? == sig => Some(file),
+            _ => None,
+        })
+    }
+    /// Sender: what the blocks from `first` on are, at most `most`. `None`: the file is not what was offered any more.
+    pub fn sums(&mut self, want: &Want, first: u32, most: u32) -> Result<Option<Vec<Sum>>> {
+        let Some(file) = self.offered(want)? else { return Ok(None) };
+        let end = want.blocks().min(first.saturating_add(most));
+        Ok(Some((first..end).map(|i| Ok(sum(&file.part(i as u64 * BLOCK as u64, BLOCK)?))).collect::<io::Result<_>>()?))
+    }
+    /// Sender: one block.
+    pub fn block(&mut self, want: &Want, i: u32) -> Result<Option<Vec<u8>>> {
+        let Some(file) = self.offered(want)? else { return Ok(None) };
+        Ok(Some(file.part(i as u64 * BLOCK as u64, BLOCK)?))
+    }
+
+    fn part(&self, want: &Want) -> Result<File> {
+        Ok(File::options().read(true).write(true).create(true).truncate(false).open(self.beside.join(want.part()))?)
+    }
+    /// Receiver: which of these blocks are neither here from an earlier try nor in this laptop's own version.
+    pub fn missing(&mut self, want: &Want, first: u32, sums: &[Sum]) -> Result<Vec<u32>> {
+        let mut part = self.part(want)?;
+        part.set_len(want.len)?;
+        let own = self.root.read(want.path.bytes())?;
+        let mut missing = vec![];
+        for (i, want) in (first..).zip(sums) {
+            let at = i as u64 * BLOCK as u64;
+            part.seek(SeekFrom::Start(at))?;
+            let mut here = vec![];
+            (&mut part).take(BLOCK as u64).read_to_end(&mut here)?;
+            if sum(&here) == *want {
+                continue;
+            }
+            let ours = own.as_ref().map(|f| f.part(at, here.len())).transpose()?.unwrap_or_default();
+            if sum(&ours) == *want {
+                part.seek(SeekFrom::Start(at))?;
+                part.write_all(&ours)?
+            } else {
+                missing.push(i)
+            }
+        }
+        Ok(missing)
+    }
+    /// Receiver: a block that was missing.
+    pub fn add_block(&mut self, want: &Want, i: u32, bytes: &[u8]) -> Result<()> {
+        let at = i as u64 * BLOCK as u64;
+        if bytes.len() > BLOCK || at + bytes.len() as u64 > want.len {
+            return Err(Error::new("a block that is too long"));
+        }
+        let mut part = self.part(want)?;
+        part.seek(SeekFrom::Start(at))?;
+        Ok(part.write_all(bytes)?)
+    }
+    /// Receiver: all blocks came. `false`: they do not make up the file, because it was changed meanwhile.
+    pub fn complete(&mut self, want: &Want) -> Result<bool> {
+        let Some(file) = self.side.read(want.part().as_bytes())? else { return Ok(false) };
+        let same = file.body(0, || true)?.is_some_and(|b| b.hash() == want.hash);
+        drop(file);
+        if same {
+            self.part(want)?.sync_all()?;
+            self.side.remove(want.whole().as_bytes())?;
+            self.side.rename(want.part().as_bytes(), None, want.whole().as_bytes())?;
+        }
+        Ok(same)
+    }
+}

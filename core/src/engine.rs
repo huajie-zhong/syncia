@@ -36,8 +36,10 @@ enum Stage {
     /// The answer to the notes, before the leader's own changes.
     Notes,
     /// The answer to this laptop's changes.
-    Puts,
+    Puts(Option<Last>),
 }
+/// The last change of a batch: is it a deletion, and its path.
+type Last = (bool, Path);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Known {
     /// Both have the same last checkpoint.
@@ -109,13 +111,13 @@ impl Engine {
             (_, Msg::Offer(batch)) if planted("session") => Ok(vec![Msg::Answer(self.receive(env, batch)?)]),
             (Stage::Notes, Msg::Answer(answer)) => {
                 self.adopt(env, answer, false)?;
-                self.puts(env)
+                self.puts(env, None)
             }
-            (Stage::Puts, Msg::Answer(answer)) => {
+            (Stage::Puts(last), Msg::Answer(answer)) => {
                 self.adopt(env, answer, false)?;
-                self.turn_over(env)
+                self.puts(env, last)
             }
-            (Stage::Next(_), Msg::Turn) if self.me == Side::Follower => self.puts(env),
+            (Stage::Next(_), Msg::Turn) if self.me == Side::Follower => self.puts(env, None),
             (Stage::Next(_), Msg::Done) if self.me == Side::Leader => {
                 self.stage = Stage::Idle;
                 Ok(vec![])
@@ -198,23 +200,28 @@ impl Engine {
         // A deletion that the other laptop never heard of is told even if no file differs.
         let news = !planted("tell") && (status.news || !env.untold(None).is_empty());
         if notes.is_empty() && known.known && !news && (!known.learned || planted("quietly")) {
-            return self.puts(env);
+            return self.puts(env, None);
         }
         self.stage = Stage::Notes;
         self.offer(env, !known.known, notes, vec![])
     }
 
-    /// This laptop's own changes.
-    fn puts<E: Env>(&mut self, env: &mut E) -> Res<Vec<Msg<E::Body>>> {
+    /// This laptop's own changes, in as many batches as they need. `after`: where the last batch ended. Deletions come
+    /// last, so that a moved file is never missing on the other laptop.
+    fn puts<E: Env>(&mut self, env: &mut E, after: Option<Last>) -> Res<Vec<Msg<E::Body>>> {
         let put = |(path, row): (Path, Row)| Put { path, base: row.agreed.flatten(), new: row.here() };
-        let puts: Vec<Put> = env.open_rows().into_iter().filter(|(_, r)| r.card.is_none() && !r.doubt && r.changed()).map(put).collect();
+        let place = |p: &Put| (p.new.is_none(), p.path.clone());
+        let mut puts: Vec<Put> = env.open_rows().into_iter().filter(|(_, r)| r.card.is_none() && !r.doubt && r.changed()).map(put).collect();
+        puts.sort_by_key(place);
+        puts.retain(|p| after.as_ref().is_none_or(|last| place(p) > *last));
         if puts.is_empty() {
             return self.turn_over(env);
         }
         if !planted("twopacks") {
             self.checkpoint(env)? // what it received is on disk before it sends anything built on it
         }
-        self.stage = Stage::Puts;
+        puts.truncate(env.room(&puts).max(1));
+        self.stage = Stage::Puts(puts.last().map(place));
         self.offer(env, false, vec![], puts)
     }
     fn turn_over<E: Env>(&mut self, _: &mut E) -> Res<Vec<Msg<E::Body>>> {

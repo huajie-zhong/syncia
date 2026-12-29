@@ -6,8 +6,8 @@ use std::{
     path::{Path as File, PathBuf},
     time::Duration,
 };
-use syncia_core::{At, Change, Changes, Disk, Engine, Env, Hash, Head, Id, Keep, Moved, Msg, Pack, Past, Path, Res, Row, Seen, Side, Sig, Stop, Store};
-use syncia_local::{Body, Options, Place};
+use syncia_core::{At, Change, Changes, Disk, Engine, Env, Hash, Head, Id, Keep, Moved, Msg, Pack, Past, Path, Put, Res, Row, Seen, Side, Sig, Stop, Store};
+use syncia_local::{Body, Options, Place, Want, BLOCK};
 
 const SIDES: [Side; 2] = [Side::Leader, Side::Follower];
 
@@ -63,6 +63,9 @@ impl Disk for Stopping<'_> {
     fn packs(&mut self) -> Vec<u64> {
         self.place.packs()
     }
+    fn room(&self, puts: &[Put]) -> usize {
+        self.place.room(puts)
+    }
     fn pack(&mut self, no: u64) -> Option<Pack<Body>> {
         self.place.pack(no)
     }
@@ -105,6 +108,10 @@ struct Pair {
     laptops: [Laptop; 2],
     session: u64,
     options: Options,
+    /// Large files that a laptop lacked in the last round.
+    wants: Vec<(usize, Want)>,
+    /// Blocks that were sent.
+    blocks: usize,
 }
 impl Pair {
     fn new(coarse: bool) -> Self {
@@ -114,11 +121,11 @@ impl Pair {
             fs::create_dir(&root).unwrap();
             Laptop { root, side, on: None, crashed: false }
         });
-        let options = Options { patience: Duration::from_millis(200), packs: 1 << 20, coarse };
+        let options = Options { patience: Duration::from_millis(200), packs: 1 << 20, large: if coarse { 6 } else { 1 << 20 }, coarse };
         for l in &laptops {
             Place::open(&l.root, &l.side, options).unwrap().pair(Id(1)).unwrap()
         }
-        Pair { _dir: dir, laptops, session: 0, options }
+        Pair { _dir: dir, laptops, session: 0, options, wants: vec![], blocks: 0 }
     }
     fn save(&self, l: usize, path: &str, text: &str) {
         let at = self.laptops[l].root.join(path);
@@ -163,8 +170,13 @@ impl Pair {
         check(place, r.is_err(), left);
         r
     }
-    /// One round. Both programs end after `left` steps.
     fn round(&mut self, left: &mut u32) -> Res<()> {
+        self.round_only(left)?;
+        self.fetch(u32::MAX);
+        Ok(())
+    }
+    /// Both programs end after `left` steps.
+    fn round_only(&mut self, left: &mut u32) -> Res<()> {
         self.session += 1;
         let session = self.session;
         let mut wire: VecDeque<(usize, Vec<u8>)> = VecDeque::new();
@@ -174,7 +186,10 @@ impl Pair {
             wire.extend(pack(1 - l, out))
         }
         while let Some((to, msg)) = wire.pop_front() {
-            let msg = postcard::from_bytes(&msg).unwrap();
+            let mut msg = postcard::from_bytes(&msg).unwrap();
+            if let Some((place, _)) = &mut self.laptops[to].on {
+                self.wants.extend(place.lacking(&mut msg).unwrap().into_iter().map(|w| (to, w)))
+            }
             let out = self.step(to, left, |e, env| e.receive_msg(env, session, msg))?;
             wire.extend(pack(1 - to, out))
         }
@@ -183,8 +198,29 @@ impl Pair {
         }
         Ok(())
     }
+    /// The large files, until the connection ends after `left` blocks.
+    fn fetch(&mut self, mut left: u32) {
+        for (l, want) in std::mem::take(&mut self.wants) {
+            let [a, b] = &mut self.laptops;
+            let (here, there) = if l == 0 { (a, b) } else { (b, a) };
+            let (Some((here, _)), Some((there, _))) = (&mut here.on, &mut there.on) else { continue };
+            let Some(sums) = there.sums(&want, 0, u32::MAX).unwrap() else { continue };
+            let mut all = true;
+            for i in here.missing(&want, 0, &sums).unwrap() {
+                match there.block(&want, i).unwrap().filter(|_| left > 0) {
+                    Some(block) => here.add_block(&want, i, &block).unwrap(),
+                    None => all = false,
+                }
+                left = left.saturating_sub(1);
+                self.blocks += 1
+            }
+            if all {
+                here.complete(&want).unwrap();
+            }
+        }
+    }
     fn sync(&mut self) {
-        for _ in 0..3 {
+        for _ in 0..4 {
             self.round(&mut u32::MAX.clone()).unwrap()
         }
     }
@@ -264,9 +300,9 @@ fn everyday_work() {
 #[test]
 fn ended_at_every_step() {
     let mut total = 0;
-    for crashed in [false, true] {
+    for (crashed, large) in [(false, false), (true, false), (false, true), (true, true)] {
         for stop in 0.. {
-            let mut p = Pair::new(stop % 2 == 1);
+            let mut p = Pair::new(large);
             for l in 0..2 {
                 p.save(l, &format!("{l}/edit"), &format!("old {l}"));
                 p.save(l, &format!("{l}/delete"), &format!("gone {l}"));
@@ -286,6 +322,9 @@ fn ended_at_every_step() {
             // What Syncia had not read before a power cut may be what the cut left, so it would ask.
             for l in 0..2 {
                 p.step(l, &mut u32::MAX.clone(), |e, env| e.notice(env)).unwrap()
+            }
+            if large {
+                p.round(&mut u32::MAX.clone()).unwrap(); // now they are here, and the next round puts them in place
             }
             let mut left = stop;
             let ended = p.round(&mut left).is_err();
@@ -517,6 +556,70 @@ impl Locked {
         use std::os::windows::fs::OpenOptionsExt;
         Some(Locked(fs::File::options().read(true).share_mode(0).open(at).unwrap()))
     }
+}
+
+/// More than one batch can hold goes in several, in the same round, and the space for batches does not grow.
+#[test]
+fn many_batches() {
+    let mut p = Pair::new(false);
+    for i in 0..60 {
+        p.save(i % 2, &format!("{i}"), &format!("{i}{}", "x".repeat(100_000)))
+    }
+    p.round(&mut u32::MAX.clone()).unwrap();
+    assert_eq!(p.files(0).len(), 60);
+    assert_eq!(p.files(0), p.files(1));
+    assert_eq!(fs::metadata(p.laptops[0].side.join("packs")).unwrap().len(), p.options.packs)
+}
+
+/// Only the blocks that differ travel, also after a lost connection, and nothing else waits for them.
+#[test]
+fn large_files() {
+    let mut p = Pair::new(false);
+    let mut data: Vec<u8> = (0..5_000_000u32).flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+    let all = data.len().div_ceil(BLOCK);
+    let save = |p: &Pair, l: usize, name: &str, data: &[u8]| fs::write(p.laptops[l].root.join(name), data).unwrap();
+    let same = |p: &Pair, name: &str, data: &[u8]| (0..2).all(|l| fs::read(p.laptops[l].root.join(name)).is_ok_and(|x| x == data));
+    let once = |p: &mut Pair, left: u32| {
+        // Without `fetch` at its end.
+        p.wants.clear();
+        let wants = {
+            p.round_only(&mut u32::MAX.clone()).unwrap();
+            p.wants.len()
+        };
+        p.fetch(left);
+        wants
+    };
+    save(&p, 0, "data", &data);
+    save(&p, 0, "small", b"text");
+    assert_eq!(once(&mut p, 30), 1);
+    assert!(same(&p, "small", b"text"), "does not wait");
+    once(&mut p, u32::MAX);
+    assert!((all..all + 30).contains(&(p.blocks - (all - 30))), "{} blocks sent for {all}", p.blocks);
+    p.sync();
+    assert!(same(&p, "data", &data));
+
+    p.blocks = 0;
+    data[7_000_000] ^= 1;
+    data.extend([5; 1000]);
+    save(&p, 1, "data", &data);
+    p.sync();
+    assert!(same(&p, "data", &data));
+    assert_eq!(p.blocks, 2);
+
+    // Changed on both.
+    let mine = [&data[..], b"mine"].concat();
+    save(&p, 0, "data", &mine);
+    data[0] ^= 1;
+    save(&p, 1, "data", &data);
+    p.sync();
+    assert_eq!((p.cards().len(), p.blocks), (2, 2));
+    p.choose(0, "data", Keep::Theirs);
+    p.sync();
+    p.sync();
+    assert!(same(&p, "data", &data) && p.cards().is_empty());
+    let kept = fs::read_dir(p.laptops[0].side.join("history")).unwrap().next().unwrap().unwrap().path();
+    assert!(fs::read_dir(kept).unwrap().any(|f| fs::read(f.unwrap().path()).unwrap() == mine));
+    assert_eq!(fs::read_dir(p.laptops[0].side.join("large")).unwrap().count(), 0)
 }
 
 /// `cargo test --release -p syncia-local --test two_folders speed -- --ignored --nocapture`

@@ -103,6 +103,9 @@ impl Packs {
         Ok((self.checksum(&head[..24], &body) == head[24..]).then_some((no, oldest, body)))
     }
 
+    pub fn size(&self) -> u64 {
+        self.size
+    }
     pub fn numbers(&self) -> Vec<u64> {
         self.live.keys().copied().collect()
     }

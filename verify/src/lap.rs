@@ -1,6 +1,6 @@
 //! What the core sees of the simulated world: one laptop. Each call that matters is a step at which anything may happen.
 use crate::sim::*;
-use syncia_core::{At, Change, Changes, Disk, Env, Event, Hash, Head, Id, Moved, Pack, Past, Path, Res, Row, Seen, Sig, Store};
+use syncia_core::{At, Change, Changes, Disk, Env, Event, Hash, Head, Id, Moved, Pack, Past, Path, Put, Res, Row, Seen, Sig, Store};
 pub struct Lap<'a> { pub w: &'a mut World, pub l: usize }
 impl Lap<'_> { fn d(&mut self) -> &mut crate::sim::Disk { &mut self.w.d[self.l] } fn viewed(&mut self, at: &At) { if let At::Live(p) = at { self.w.view(self.l, number(p)) } } }
 impl Disk for Lap<'_> {
@@ -21,6 +21,7 @@ impl Disk for Lap<'_> {
     fn leftovers(&mut self) -> Res<Vec<At>> { Ok(self.d().leftovers()) }
     #[track_caller] fn flush(&mut self) -> Res<()> { self.w.op(self.l)?; self.d().flush_files(); Ok(()) }
     #[track_caller] fn harden(&mut self) -> Res<()> { self.w.op(self.l)?; if !self.w.has("oneflush") { self.d().harden() } Ok(()) }
+    fn room(&self, puts: &[Put]) -> usize { if self.w.has("narrow") { 1 } else { puts.len() } }
     fn packs(&mut self) -> Vec<u64> { self.d().packs() }
     fn pack(&mut self, no: u64) -> Option<Pack<Blob>> { self.d().pack(no) }
     #[track_caller] fn add_pack(&mut self, pack: Pack<Blob>) -> Res<()> { self.w.op(self.l)?; self.d().add_pack(pack); Ok(()) }
