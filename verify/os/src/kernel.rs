@@ -380,9 +380,8 @@ impl Computer {
             self.may_remove(id)?;
             let b = place(self, to)?.0;
             self.may_open(b, WRITE)?;
-            if self.dir(b).is_err() { return Err(Invalid) }
             self.may_move(id)?;
-            if b == id { return Err(Invalid) }
+            if b == id || self.dir(b).is_err() { return Err(Invalid) }
             if self.under(b, id) { return Err(Access) }
         }
         let (b, bn) = place(self, to)?;

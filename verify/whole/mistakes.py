@@ -30,6 +30,10 @@ ALL = [
     ("both-delete", "simulator", [("core/src/land.rs", "if now.is_none() && slot.new.is_none() { Swap::Done }", "if false { Swap::Done }")]),
     ("deleted-while-shut", "simulator", [(PLACE, "                Ok(None) if row.seen.is_none() => {}\n", "                Ok(None) => {}\n                #[allow(unreachable_patterns)]\n")]),
     ("large-in-shut-folder", "simulator", [(LARGE, "            Err(e) if e.one_file => Ok(None),\n            other => other,", "            other => other,")]),
+    ("list-in-round", "simulator", [(FOLDER, "if place.open_rows() != self.left || check(place.new_rules(&self.left), &mut self.error)? {", "if place.open_rows() != self.left {")]),
+    ("save-in-same-tick", "simulator", [(PLACE, "now.filter(|n| sure && Sig {", "now.filter(|n| (sure || true) && Sig {")]),
+    ("log-not-safe", "simulator", [(PLACE, "            self.records.flush()?;\n            self.side.harden(pads)?;\n            self.records.shorten()?;", "            self.records.shorten()?;")]),
+    ("slow-looks-dead", "simulator", [("app/src/hub.rs", "            open.conn.push(Class::Control, 0, vec![PONG])\n        }\n    }\n    fn proved", "        }\n    }\n    fn proved")]),
 ]
 
 def main():
