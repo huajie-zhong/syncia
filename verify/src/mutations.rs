@@ -6,6 +6,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("nocheck", "replaces without looking at the file"), ("gap", "an ordinary rename, which replaces a file created in the gap"),
     ("noflush", "confirms before the pack is on disk"), ("early", "gives packs up before the second flush"), ("forget", "recovery gives packs up before flushing"),
     ("overwrite", "recovery overwrites whatever it finds"), ("nobase", "an edit of the old version is taken for one of the new"), ("noprep", "recovery cannot tell a refused swap from a finished one"),
+    ("setback", "a power cut set a file back and the other laptop came from an old image: the newer version is not mentioned (found by this search)"),
     ("stopped", "a start after a mere stop repeats a batch that was already recorded (found by this search)"),
     ("noask", "a file that came back older after a power cut is taken for an edit"), ("oldpack", "recovery follows a pack although the records are newer"),
     ("missing", "recovery puts a file back that was deleted after the power cut (written in safety.md 20 until this search)"),

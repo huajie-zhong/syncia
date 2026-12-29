@@ -188,7 +188,8 @@ fn recover(w: &mut World, l: usize) -> R<()> {
         let sent = db.offer.as_ref().and_then(|o| o.notes.iter().find_map(|n| if let Note::Put(i) = n { (i.p == p).then_some(i.blob.c) } else if let (Note::Base(q, c), false) = (n, w.has("base")) { (*q == p).then_some(*c) } else { None }));
         let should = sent.or(db.rows[p].agreed); if (!done[p] || sent.is_some()) && (!db.rows[p].card() || !w.has("cardask")) && should.is_some() && should != Some(w.d[l].live(p)) { db.rows[p].ask = true }
         let gone = w.d[l].live(p) == 0 && db.rows[p].agreed.is_some_and(|c| c != 0) && db.offer.as_ref().is_some_and(|o| o.notes.iter().any(|n| matches!(n, Note::Base(q, 0) if *q == p)));
-        if let (true, Some(c)) = (db.rows[p].ask && w.d[l].live(p) == 0 && !w.has("vanished"), should.filter(|&c| c != 0)) { db.rows[p].lost = Some(Blob { c, ..w.blank() }) }      // if the other side lacks it too, that is not agreement
+        let missing = w.d[l].live(p) == 0; let had = if missing { should } else if w.has("setback") { None } else { db.rows[p].agreed.filter(|&c| c != w.d[l].live(p)) };      // a save that was never confirmed and went with the power is not worth a question
+        if let (true, Some(c)) = (db.rows[p].ask && !w.has("vanished"), had.filter(|&c| c != 0)) { db.rows[p].lost = Some(Blob { c, ..w.blank() }) }      // if the other side lacks it too, that is not agreement
         if gone && !done[p] && !w.has("absent") { db.rows[p].ask = true }      // "agreed: none" also stands for "new, about to be copied", so it does not explain a missing file
     } }
     if w.has("forget") { w.op(l)?; w.d[l].forget_packs(u32::MAX) }
