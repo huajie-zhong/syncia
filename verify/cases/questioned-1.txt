@@ -1,7 +1,13 @@
 # mistake: questioned
-sync @1 save 0 0 New
-sync @10 power 0 1 1 false
-losedb 1
-sync @0 power 1 2 1 true
+# laptop 0, path 0: 2 deleted, nobody deleted that version
+save 0 0 New
+save 1 0 New
 sync
-sync @0 power 0 6 1 false
+choose 0 1
+sync @30 power 0 1 4 false
+sync @0 power 1 1 4 false
+sync @14 cut
+sync
+restore 0 6
+sync @0 late
+power 1 6 3 false

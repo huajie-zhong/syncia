@@ -69,6 +69,9 @@ impl Engine {
         if go && !began {
             self.prepare(env, pack)?
         }
+        if go && began && env.ready_paths(pack.no)?.is_empty() && !planted("list") {
+            env.ready(pack.no, &pack.items.iter().map(|i| &i.path).collect::<Vec<_>>())? // damaged by the power cut
+        }
         for (i, item) in pack.items.iter().enumerate() {
             let slot = Slot::new(pack.no, i, item);
             let row = env.row(&item.path);

@@ -43,6 +43,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("fleeting", "a new file that was deleted right after a power cut comes back, because the cut took the record of its arrival (found by this search)"),
     ("number", "after the records were lost a batch gets a number that was used before (found by this search)"),
     ("questioned", "a power cut takes a version that is in an open question, and it is not named (found by this search)"),
+    ("list", "a list of paths that a power cut damaged is not written again, so a save into an old file has no name (found by this search)"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
 ];
 
@@ -54,6 +55,7 @@ pub const SURVIVE: &[(&str, &str)] = &[
     ("vanished", "rare: found in 31 s; cases/vanished-1.txt keeps it"), ("quietly", "rare: found in 26 s; cases/quietly-1.txt keeps it"), ("missing", "rare: cases/missing-1.txt keeps it"), ("behind", "rare: cases/behind-1.txt keeps it"), ("chosen", "rare: cases/chosen-1.txt keeps it"), ("base", "rare: cases/base-1.txt keeps it"), ("forget", "rare: cases/forget-1.txt keeps it"), ("sender", "rare: cases/sender-1.txt keeps it"), ("reuse+trust", "rare: cases/reuse+trust-1.txt keeps it"),
     ("fleeting", "rare: cases/fleeting-1.txt keeps it"), ("number", "rare: cases/number-1.txt keeps it"),
     ("questioned", "rare: cases/questioned-1.txt keeps it"),
+    ("list", "rare: cases/list-1.txt keeps it"),
     // Never found on the core so far, by 30 s of guided search and by every single fault. Either another rule covers them, or they need more.
     ("setback", ""), ("again", ""), ("asked", ""), ("stale", ""), ("unflushed", ""), ("decided", ""),
 ];

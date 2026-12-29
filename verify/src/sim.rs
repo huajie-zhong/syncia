@@ -165,7 +165,7 @@ impl World {
     /// The receiver found the content already there.
     pub fn matched(&mut self, r: usize, p: usize) { self.look(); let since = self.compared[0][p].1.min(self.compared[1][p].1); if self.d[r].live(p) == 0 { let now = self.oracle.now(p); if r == 1 { self.join(p, self.compared[0][p].0, now.1); } else { self.join(p, now.0, self.compared[1][p].0); } } else if let Some(b) = self.d[r].item(p).and_then(|x| x.2.new) { self.oracle.matched(r, p, b.tag, since) } }
     /// Nothing is being swapped on l. A missing file now means a deletion, unless Syncia itself shows the path as undecided.
-    pub fn settled(&mut self, l: usize) { self.look(); for p in 0..PATHS { let row = self.d[l].row(p); let unsure = self.d[l].db().head.point.is_none() || row.agreed.is_none() || row.doubt || row.card.is_some(); if self.d[l].live(p) == 0 && !unsure { let d = &self.d; let torn = self.torn; let over = &self.over; let r = self.oracle.missing(l, p, |c| d[0].has(c) || d[1].has(c) || torn || over.contains(&c)); self.fail(r) } } }
+    pub fn settled(&mut self, l: usize) { self.look(); for p in 0..PATHS { let row = self.d[l].row(p); let unsure = self.d[l].db().head.point.is_none() || row.agreed.is_none() || row.doubt || row.card.is_some() || !row.lost.is_empty(); if self.d[l].live(p) == 0 && !unsure { let d = &self.d; let torn = self.torn; let over = &self.over; let r = self.oracle.missing(l, p, |c| d[0].has(c) || d[1].has(c) || torn || over.contains(&c)); self.fail(r) } } }
     /// Before every operation of laptop `me`.
     #[track_caller]
     pub fn op(&mut self, me: usize) -> Res<()> {
@@ -195,7 +195,7 @@ impl World {
     fn boot(&mut self, l: usize) -> Option<()> { syncia_core::plant(self.bug); self.d[l].all = true; self.engine[l] = None; let e = Engine::start(&mut Lap { w: self, l }, SIDES[l]).ok()?; self.engine[l] = Some(e); self.up[l] = true; self.crashed[l] = false; self.settled(l); Some(()) }
     /// One round, from the start of both programs if necessary, until both are idle. None: something ended it.
     pub fn round(&mut self) -> Option<()> {
-        for l in 0..2 { if !self.up[l] { self.boot(l)? } } if self.wire[1].is_some() { self.session += 1 } let session = self.session; let mut todo = std::collections::VecDeque::new();
+        for l in 0..2 { if !self.up[l] { self.boot(l)? } } if self.wire[1].is_some() || self.late.is_some() { self.session += 1 } let session = self.session; let mut todo = std::collections::VecDeque::new();
         for l in 0..2 { for m in self.with(l, |e, lap| e.begin(lap, session))? { todo.push_back((1 - l, m)) } }
         while let Some((to, m)) = todo.pop_front() {
             self.wire[0] = Some(Box::new((to, session, m.clone()))); self.send(1 - to).ok()?; self.wire[0] = None;

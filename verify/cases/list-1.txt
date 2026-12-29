@@ -1,0 +1,6 @@
+# mistake: list
+save 0 1 New
+save 0 0 New
+sync @21 power 1 1 1 true @13 save 0 1 New
+sync @0 open 1 0
+sync @0 save 1 0 Same
