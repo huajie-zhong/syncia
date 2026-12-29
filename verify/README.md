@@ -72,7 +72,7 @@ Same protocol, same mistakes, on the same machine (4 cores). "Counter bug": comp
 
 –: found in fewer than 3 of 5 runs. The easy half is found by all four within a second or two.
 
-**On the simpler protocol the advantage is small:** 30 mistakes, 5 seeds, 5 s: 85, 88, 92 and 96 of 150. Five of those come from `stopped`, a fault the random search cannot make; without it 85, 83, 87 and 91 of 145. Fewer deep states are left, and what remains rare is rare for all four. Seven are missed by every search from an empty start; only their kept cases guard against them, and TLA+ for some.
+**On the simpler protocol the advantage is small:** 30 mistakes, 5 seeds, 5 s: 85, 88, 92 and 96 of 150. Five of those come from `stopped`, a fault the random search cannot make; without it 85, 83, 87 and 91 of 145. Fewer deep states are left, and what remains rare is rare for all four. Eight are missed by every search from an empty start; only their kept cases guard against them, and TLA+ for some.
 
 ## Mistakes made on purpose
 
