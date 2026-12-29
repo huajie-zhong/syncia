@@ -256,8 +256,8 @@ impl Tree {
         Ok(())
     }
 
-    /// Every ordinary file below `path` that is not ignored, in no order.
-    pub fn list(&mut self, path: &[u8]) -> Result<Vec<Vec<u8>>> {
+    /// Every ordinary file below `path` that is not ignored, in no order. Folders that `skip` names are left out.
+    pub fn list(&mut self, path: &[u8], skip: impl Fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>> {
         let mut out = vec![];
         let mut left = vec![path.to_vec()];
         while let Some(path) = left.pop() {
@@ -290,6 +290,7 @@ impl Tree {
                     kind => kind,
                 };
                 match kind {
+                    FileType::Directory if skip(&full) => {}
                     FileType::Directory => left.push(full),
                     FileType::RegularFile | FileType::Symlink => out.push(full),
                     _ => {} // devices and the like

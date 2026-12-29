@@ -32,15 +32,8 @@ pub struct Source {
 // SAFETY: the raw pointers in `request` point to nothing or to what `Source` owns.
 unsafe impl Send for Source {}
 pub struct Waiter(OwnedHandle);
-thread_local!(static PRIORITY: () = {
-    if std::env::var("NO_PRIORITY").is_err() {
-        // SAFETY: a number that stands for this thread.
-        unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(windows_sys::Win32::System::Threading::GetCurrentThread(), 2) };
-    }
-});
 impl Waiter {
     pub fn wait(&self) {
-        PRIORITY.with(|_| ());
         // SAFETY: the handle is open.
         unsafe { WaitForSingleObject(self.0.as_raw_handle(), INFINITE) };
     }
@@ -84,7 +77,7 @@ impl Source {
     /// and what comes after it is kept for the next one.
     pub fn drain_all(&mut self, marks: &mut Marks) {
         let mut n = 0;
-        if !self.dead && std::env::var("NO_BARRIER").is_err() {
+        if !self.dead {
             // SAFETY: the request was made with this handle; it may have ended already.
             unsafe {
                 CancelIoEx(self.root.as_raw_handle(), &*self.request);

@@ -313,8 +313,8 @@ impl Tree {
         self.flush_disk()
     }
 
-    /// Every ordinary file below `path` that is not ignored, in no order.
-    pub fn list(&mut self, path: &[u8]) -> Result<Vec<Vec<u8>>> {
+    /// Every ordinary file below `path` that is not ignored, in no order. Folders that `skip` names are left out.
+    pub fn list(&mut self, path: &[u8], skip: impl Fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>> {
         let mut out = vec![];
         let mut left = vec![path.to_vec()];
         while let Some(path) = left.pop() {
@@ -333,7 +333,9 @@ impl Tree {
                 let Some(name) = name.to_str().filter(|n| possible(n.as_bytes()) && !ignored(n.as_bytes())) else { continue };
                 let full = if path.is_empty() { name.as_bytes().to_vec() } else { [&path[..], b"/", name.as_bytes()].concat() };
                 if kind.is_dir() {
-                    left.push(full)
+                    if !skip(&full) {
+                        left.push(full)
+                    }
                 } else if kind.is_file() {
                     out.push(full)
                 }

@@ -1,5 +1,5 @@
 //! Two `Folder`s on real folders, with a clock that only the test moves, and a connection that breaks.
-use std::{collections::{BTreeMap, VecDeque}, fs, path::{Path as File, PathBuf}, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet, VecDeque}, fs, path::{Path as File, PathBuf}, time::Duration};
 use syncia::folder::*;
 use syncia_core::{Keep, Side};
 use syncia_local::{Options, Place};
@@ -145,23 +145,51 @@ fn a_day() {
 /// Everything at random: saves, cut connections, programs that end, time that passes.
 #[test]
 fn wild() {
+    many(false)
+}
+/// And at any time a person changes `.synciaignore`, on either laptop.
+#[test]
+fn wild_lists() {
+    many(true)
+}
+fn many(lists: bool) {
     let seeds = std::env::var("SEEDS").map_or(24, |s| s.parse().unwrap());
+    let first: u64 = std::env::var("FIRST").map_or(0, |s| s.parse().unwrap());
     std::thread::scope(|s| {
         for t in 0..4 {
-            s.spawn(move || (t..seeds).step_by(4).for_each(one));
+            s.spawn(move || (first + t..first + seeds).step_by(4).for_each(|seed| one(seed, lists)));
         }
     })
 }
-fn one(seed: u64) {
+fn texts(top: &File) -> Vec<String> {
+    let mut out = vec![];
+    for e in fs::read_dir(top).into_iter().flatten() {
+        let at = e.unwrap().path();
+        if at.is_dir() { out.extend(texts(&at)) } else { out.push(String::from_utf8_lossy(&fs::read(at).unwrap()).into()) }
+    }
+    out
+}
+const LISTS: [(&str, &[&str]); 6] = [("", &[]), ("/a\n", &["a"]), ("/a\nb\n", &["a", "b/c", "b/d"]), ("c\n", &["b/c"]), ("!/b/c\nb\n/e/*/g\n", &["b/d", "e/f/g"]), ("*\n", &["a", "b/c", "b/d", "e/f/g"])];
+fn one(seed: u64, lists: bool) {
     let mut dice = Dice(seed * 7919 + 3);
     let large = if seed % 2 == 0 { 6 } else { 1 << 20 };
     let mut w = World::new(large);
+    // What was saved, until a person saves or deletes on top of it.
+    let mut saved: BTreeSet<String> = BTreeSet::new();
     for i in 0..80 {
         let l = dice.roll(2) as usize;
+        if lists && dice.roll(8) == 0 {
+            w.save(l, ".synciaignore", LISTS[dice.roll(6) as usize].0)
+        }
         let path = ["a", "b/c", "b/d", "e/f/g"][dice.roll(4) as usize];
         match dice.roll(10) {
-            0..3 => w.save(l, path, &format!("{seed}.{i}")),
+            0..3 => {
+                w.files(l).get(path).map(|old| saved.remove(old));
+                w.save(l, path, &format!("{seed}.{i}"));
+                saved.insert(format!("{seed}.{i}"));
+            }
             3 => {
+                w.files(l).get(path).map(|old| saved.remove(old));
                 let _ = fs::remove_file(w.roots[l].join(path));
                 w.step(l, Event::Changed)
             }
@@ -183,8 +211,59 @@ fn one(seed: u64) {
         w.answer(0, Keep::Mine)
     }
     w.wait(Duration::from_secs(40));
-    assert_eq!(w.files(0), w.files(1), "seed {seed}");
+    for f in w.folders.iter().filter(|_| std::env::var("SHOW").is_ok()) {
+        println!("{seed}: {:?} {:?} {:?} questions {:?} next {:?} now {:?}", f.state(), f.done(), f.error, f.questions(), f.next(), w.now)
+    }
+    let mut all: Vec<BTreeMap<String, String>> = (0..2).map(|l| w.files(l)).collect();
+    let list = all[0].get(".synciaignore").cloned().unwrap_or_default();
+    let ignored = LISTS.iter().find(|x| x.0 == list).unwrap().1;
+    let there: BTreeSet<String> = (0..2).flat_map(|l| [w.roots[l].clone(), w.roots[l].with_extension("side").join("history"), w.roots[l].with_extension("side").join("work")]).flat_map(|r| texts(&r)).collect();
+    assert!(saved.is_subset(&there), "seed {seed}: lost {:?}", saved.difference(&there));
+    for files in &mut all {
+        files.retain(|p, _| !ignored.contains(&&p[..]))
+    }
+    assert_eq!(all[0], all[1], "seed {seed}, {list:?}");
     for f in &w.folders {
         assert!(f.done(), "seed {seed}: {:?}, {:?}, {:?}, {:?}", f.state(), f.theirs, f.questions(), f.error)
     }
+}
+
+/// `.synciaignore`: files that it names stay as they are on both laptops, and come together again when it does not.
+#[test]
+fn own_list() {
+    let mut w = World::new(1 << 20);
+    let quiet = |w: &mut World| w.wait(Duration::from_secs(20));
+    w.connect(true);
+    for name in ["data/1", "data/2", "x.log", "main.rs"] {
+        w.save(0, name, name)
+    }
+    quiet(&mut w);
+    assert_eq!(w.files(1).len(), 4);
+    // Ignored and removed at once: the other laptop keeps its files. What changes besides is synced without a question.
+    fs::write(w.roots[0].join(".synciaignore"), "/data\n*.log\n").unwrap();
+    fs::remove_dir_all(w.roots[0].join("data")).unwrap();
+    w.save(0, "main.rs", "2");
+    w.save(1, "data/1", "changed");
+    quiet(&mut w);
+    assert!(w.folders[0].done() && w.folders[1].done());
+    assert_eq!(w.files(1)["data/1"], "changed");
+    assert_eq!((w.files(1).len(), w.files(0).len()), (5, 3));
+    assert_eq!((&w.files(1)["main.rs"][..], w.files(1).contains_key(".synciaignore")), ("2", true));
+    w.save(1, "x.log", "mine");
+    w.save(1, "data/3", "3");
+    quiet(&mut w);
+    assert!(w.folders[0].done() && w.folders[1].done());
+    assert_eq!((w.files(0).len(), &w.files(0)["x.log"][..]), (3, "x.log"));
+    // Not ignored any more: what one of them lacks is copied, and a file that differs is asked about.
+    fs::write(w.roots[1].join(".synciaignore"), "nothing\n").unwrap();
+    w.save(1, "main.rs", "3");
+    quiet(&mut w);
+    quiet(&mut w);
+    assert_eq!((w.files(0).len(), &w.files(0)["data/1"][..], &w.files(0)["main.rs"][..]), (6, "changed", "3"));
+    let questions = w.folders[0].questions();
+    assert_eq!(questions.iter().map(|q| q.path.bytes()).collect::<Vec<_>>(), [b"x.log"]);
+    w.answer(0, Keep::Theirs);
+    quiet(&mut w);
+    assert_eq!(w.files(0), w.files(1));
+    assert!(w.folders[0].done() && w.folders[1].done())
 }

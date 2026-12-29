@@ -225,6 +225,13 @@ impl Folder {
             self.timers.day = Some(now + HOUR);
             check(place.count_day(), &mut self.error)?
         }
+        if self.link.is_some() && check(place.new_rules(&self.left), &mut self.error)? {
+            engine.checkpoint(place)?;
+            engine.tidy(place)?;
+            check(place.take_rules(), &mut self.error)?;
+            self.again = true;
+            self.timers.look = Some(now)
+        }
         for (questions, keep) in std::mem::take(&mut self.answers) {
             engine.notice(place)?;
             // Not if there is something else to decide by now.
@@ -242,6 +249,9 @@ impl Folder {
             self.again |= news(place) || place.open_rows() != self.left;
             if place.unsure() {
                 self.timers.look = Some(now + AGAIN)
+            }
+            if check(place.new_rules(&self.left), &mut self.error)? {
+                self.timers.look = Some(now)
             }
         }
         if due(&mut self.timers.retry) && news(place) {

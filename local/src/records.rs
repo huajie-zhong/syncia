@@ -123,6 +123,24 @@ impl Records {
         Ok(s.query_row([], |r| r.get(0).map(id)).optional()?)
     }
 
+    /// As if there had never been such files. The next round compares everything if `whole`.
+    pub fn forget(&mut self, hidden: impl Fn(&[u8]) -> bool, whole: bool, rules: &[u8]) -> Result<()> {
+        let mut head = self.head()?;
+        let t = self.0.transaction()?;
+        for table in ["files", "log"] {
+            let paths: Vec<Vec<u8>> = t.prepare(&format!("SELECT DISTINCT path FROM {table} WHERE path IS NOT NULL"))?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            for path in paths.into_iter().filter(|p| hidden(p)) {
+                t.execute(&format!("DELETE FROM {table} WHERE path = ?"), [path])?;
+            }
+        }
+        if whole {
+            (head.point, head.offer) = (None, None);
+            t.execute("REPLACE INTO meta VALUES ('head', ?)", [postcard::to_stdvec(&head)?])?;
+        }
+        t.execute("REPLACE INTO meta VALUES ('rules', ?)", [rules])?;
+        t.commit()?;
+        self.flush()
+    }
     pub fn commit(&mut self, change: Change) -> Result<()> {
         let head = postcard::to_stdvec(&change.head)?;
         let t = self.0.transaction()?;

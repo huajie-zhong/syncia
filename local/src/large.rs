@@ -60,6 +60,9 @@ impl Place {
         let mut wants = vec![];
         let mut kept = vec![];
         for item in std::mem::take(&mut batch.items) {
+            if self.hidden(item.path.bytes()) {
+                continue; // the other laptop keeps it for later, until it has the same list
+            }
             if item.new.as_ref().is_some_and(|b| !Tree::holds(item.path.bytes(), b.kind())) {
                 self.denied.insert(item.path);
                 continue; // this laptop cannot have such a file

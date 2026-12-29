@@ -1,5 +1,6 @@
 //! One laptop: the synced folder and what Syncia keeps beside it.
 use crate::{
+    ignore::{Rules, LIST},
     files::{absolute, boot, flush_dir, prepare_program, Body, Clock, Kind, Lease, Renamed, Tree},
     packs::{self, Packs},
     records::Records,
@@ -7,7 +8,7 @@ use crate::{
     Error, Result,
 };
 use std::{cell::RefCell, collections::{BTreeSet, HashMap}, fs, path::Path as File, time::Duration};
-use syncia_core::{At, Body as _, Change, Changes, Disk, Engine, Env, Hash, Head, Id, Moved, Pack, Past, Path, Put, Res, Row, Seen, Side, Sig, Stop, Store};
+use syncia_core::{At, Body as _, Change, Changes, Disk, Engine, Env, Hash, Head, Id, LogOp, Moved, Pack, Past, Path, Put, Res, Row, Seen, Side, Sig, Stop, Store};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -35,6 +36,10 @@ pub struct Place {
     all: bool,
     /// Files that differ from the records and were not looked at yet.
     pending: BTreeSet<Path>,
+    /// The person's own list. What an earlier one ignored stays ignored until nothing else is open: `take_rules`.
+    rules: Vec<Rules>,
+    /// The list is another one now, so nothing is looked at until `take_rules`.
+    stale: bool,
     /// Files that changed in the last minutes. Only used on Windows.
     recent: HashMap<Path, std::time::Instant>,
     /// The path of `root`, and what was there at the start.
@@ -132,13 +137,61 @@ impl Place {
         if root.device()? != side.device()? {
             return Err(Error::new("Syncia's own folder must be on the same file system as the synced one"));
         }
-        Ok(Place { root, side, id, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), placed: false, error: RefCell::new(None), _alone: alone })
+        let rules: Vec<Vec<u8>> = records.meta("rules")?.map_or(Ok(vec![]), |b| postcard::from_bytes(&b))?;
+        let rules = rules.into_iter().map(Rules::new).collect();
+        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), placed: false, error: RefCell::new(None), _alone: alone })
     }
     /// From now on only what changes is looked at. `told` is called after every change, from another thread.
     pub fn watch(&mut self, told: impl Fn() + Send + 'static) -> Result<()> {
         self.watch = Some(Watch::new(&self.at, told)?);
         self.all = true;
         Ok(())
+    }
+    /// This file is not synced, because the person's list says so.
+    pub(crate) fn hidden(&self, path: &[u8]) -> bool {
+        path != LIST && self.rules.iter().any(|r| r.ignored(path))
+    }
+    fn list(&mut self, path: &[u8]) -> Result<Vec<Path>> {
+        let rules = &self.rules;
+        let mut all = self.root.list(path, |dir| rules.iter().any(|r| r.skipped(dir)))?;
+        all.retain(|p| !self.hidden(p));
+        Ok(all.iter().map(|p| Path::new(p)).collect())
+    }
+    /// The list as it is on disk. `None`: it cannot be read now.
+    fn list_now(&mut self) -> Result<Option<Vec<u8>>> {
+        match self.root.read(LIST).and_then(|f| f.map_or(Ok(vec![]), |f| f.read())) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.one_file => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    /// The person's list changed, or an earlier one can go: `take_rules` is needed.
+    /// `left`: what was open after the last round. If the same is open now, it waits for the other laptop's list, and
+    /// that one may wait for this.
+    pub fn new_rules(&self, left: &[(Path, Row)]) -> Result<bool> {
+        let looked = !self.all && self.pending.is_empty();
+        Ok(self.stale || self.rules.len() > 1 && looked && left.iter().all(|r| r.0.bytes() != LIST) && self.records.open_rows()? == left)
+    }
+    /// Only between two rounds, when nothing is unfinished on disk. Files that are ignored from now on leave the
+    /// records on this laptop, and nothing happens to them. Those that no longer are count as new on both laptops. As the
+    /// other one may not know the last list, everything is compared then. That waits until every change that can be synced
+    /// is synced, because such a comparison cannot tell a change from an old version.
+    pub fn take_rules(&mut self) -> Result<()> {
+        let now = Rules::new(self.list_now()?.unwrap_or_else(|| self.rules.last().map_or(vec![], |r| r.text.clone())));
+        let mut whole = false;
+        let last = self.rules.last().map_or(&b""[..], |r| &r.text);
+        if now.text != last {
+            self.rules.retain(|old| !now.only_adds_to(old));
+            self.rules.push(now)
+        } else if !self.stale {
+            self.rules.drain(..self.rules.len() - 1);
+            whole = true
+        }
+        (self.stale, self.all) = (false, true);
+        let texts: Vec<&[u8]> = self.rules.iter().map(|r| &r.text[..]).collect();
+        let texts = postcard::to_stdvec(&texts)?;
+        let rules = &self.rules;
+        self.records.forget(|p| p != LIST && rules.iter().any(|r| r.ignored(p)), whole, &texts)
     }
     /// Some files may have changed without a word so far. Worth another look in a while.
     pub fn unsure(&self) -> bool {
@@ -167,7 +220,7 @@ impl Place {
             return Ok(()); // another folder in the place of one that was synced: what it lacks may have been deleted in it
         }
         let head = Head { point: Some(id), ..self.records.head()? };
-        self.records.commit(Change { log: vec![syncia_core::LogOp::Pass(id)], head, ..Change::default() })?;
+        self.records.commit(Change { log: vec![LogOp::Pass(id)], head, ..Change::default() })?;
         self.records.flush()
     }
     /// Everything is on disk, and the next start knows that no power cut came in between.
@@ -310,7 +363,11 @@ impl Place {
         // No event says that a folder can be read again.
         marks.names.extend(std::mem::take(&mut self.root.unread).into_iter().map(|name| (name, true)));
         self.all |= marks.lost;
-        if self.all {
+        if self.all || marks.names.contains_key(LIST) {
+            let last = self.rules.last().map_or(&b""[..], |r| &r.text).to_vec();
+            self.stale |= self.list_now()?.is_some_and(|now| now != last)
+        }
+        if self.all || self.stale {
             return Ok(());
         }
         let mut paths = BTreeSet::new();
@@ -321,12 +378,13 @@ impl Place {
                 let short = cfg!(windows) && name.windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit());
                 self.all |= short && self.records.row(&path)?.seen.is_none();
                 if moved {
-                    paths.extend(self.root.list(&name)?.iter().map(|p| Path::new(p)));
+                    paths.extend(self.list(&name)?);
                     paths.extend(self.records.below(&name)?)
                 }
             }
             paths.insert(path);
         }
+        paths.retain(|p| !self.hidden(p.bytes()));
         // NTFS reports what is written through an open file only some time later, but it tells whoever asks.
         let now = std::time::Instant::now();
         self.recent.retain(|_, at| now - *at < Duration::from_secs(600));
@@ -379,7 +437,7 @@ impl Place {
     pub fn differs(&mut self) -> Result<bool> {
         self.gather()?;
         self.still_there()?;
-        Ok(self.all || !self.pending.is_empty())
+        Ok(self.all || self.stale || !self.pending.is_empty())
     }
     /// A folder that is gone, or not mounted, says nothing about its files.
     fn still_there(&self) -> Result<()> {
@@ -391,10 +449,14 @@ impl Place {
     }
     fn try_changes(&mut self) -> Result<Changes> {
         self.gather()?;
+        if self.stale {
+            self.still_there()?;
+            return Ok(Changes::Some(vec![]));
+        }
         let pending = std::mem::take(&mut self.pending);
         if std::mem::take(&mut self.all) {
             self.recent.clear();
-            let all = self.root.list(b"")?.iter().map(|p| Path::new(p)).collect();
+            let all = self.list(b"")?;
             self.still_there()?;
             return Ok(Changes::All(all));
         }
@@ -512,7 +574,7 @@ impl Place {
                 _ => (name == "ready").then_some(At::Ready(no)),
             }
         };
-        let mut all: Vec<At> = self.side.list(b"work")?.into_iter().filter_map(at).collect();
+        let mut all: Vec<At> = self.side.list(b"work", |_| false)?.into_iter().filter_map(at).collect();
         all.sort();
         Ok(all)
     }
@@ -698,7 +760,9 @@ impl Store for Place {
     fn first_point(&self) -> Option<Id> {
         self.or_default(self.records.first_point())
     }
-    fn commit(&mut self, change: Change) -> Res<()> {
+    fn commit(&mut self, mut change: Change) -> Res<()> {
+        change.rows.retain(|path, _| !self.hidden(path.bytes()));
+        change.log.retain(|op| !matches!(op, LogOp::Had(past) if self.hidden(past.path.bytes())));
         // Nothing is written that was decided from an answer which failed.
         self.keep_error(Ok(()))?;
         let r = self.records.commit(change);
