@@ -41,7 +41,9 @@ fn random(seconds: u64, first: u64, most: u32) -> i32 {
 fn every(most: u32) -> i32 {
     let cases = search::every();
     println!("{} cases", cases.len());
-    all("every", most, |n| cases.get(n as usize).cloned())
+    let len = cases.len() as u64;
+    // Not one story after the other: 7919 is prime, so each comes once.
+    all("every", most, |n| (n < len).then(|| cases[(n * 7919 % len) as usize].clone()))
 }
 /// Stops after `most` findings.
 fn all(name: &str, most: u32, case: impl Fn(u64) -> Option<world::Case> + Sync) -> i32 {
