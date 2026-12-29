@@ -5,8 +5,9 @@ Keeps folders on two laptops the same, Windows and WSL Ubuntu included. In devel
 | | |
 |---|---|
 | `core/` | decides, puts files in place and recovers after crashes. No threads, no clock, no direct access to files |
-| `local/` | this laptop's disk and database for the core. Linux so far; its tests sync two real folders, end the program at every step, and let other programs save meanwhile |
+| `local/` | this laptop's disk and database for the core, on Linux and Windows. Its tests sync two real folders, end the program at every step, fill the disk, and let other programs save meanwhile |
+| `app/` | the program: when to look and when to talk, the encrypted connection, pairing, and the command line. Its tests run it twice, kill it and cut the connection |
 | `verify/` | runs the core on two simulated laptops and searches for lost or resurrected files ([README](verify/README.md)) |
 | `tools/` | measurements on real disks and virtual machines that the simulator is built on |
 
-`cargo test --release --workspace` checks everything in about 30 seconds.
+`cargo test --release --workspace` checks everything in about two minutes.
