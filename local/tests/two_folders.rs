@@ -1,0 +1,494 @@
+//! The core on real files: two folders on this machine play the two laptops. The program is ended at every single step.
+//! What only a power cut does is left to the simulator and to `tools/powercut`.
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs,
+    path::{Path as File, PathBuf},
+    time::Duration,
+};
+use syncia_core::{At, Change, Changes, Disk, Engine, Env, Hash, Head, Id, Keep, Moved, Msg, Pack, Past, Path, Res, Row, Seen, Side, Sig, Stop, Store};
+use syncia_local::{Body, Options, Place};
+
+const SIDES: [Side; 2] = [Side::Leader, Side::Follower];
+
+/// Ends the program after so many steps.
+struct Stopping<'a> {
+    place: &'a mut Place,
+    left: &'a mut u32,
+    crashed: bool,
+}
+impl Stopping<'_> {
+    fn step(&mut self) -> Res<()> {
+        *self.left = self.left.checked_sub(1).ok_or(Stop)?;
+        Ok(())
+    }
+}
+macro_rules! steps {
+    ($($name:ident($($arg:ident: $of:ty),*) -> $out:ty;)*) => {
+        $(fn $name(&mut self, $($arg: $of),*) -> Res<$out> {
+            self.step()?;
+            self.place.$name($($arg),*)
+        })*
+    };
+}
+macro_rules! asks {
+    ($($name:ident($($arg:ident: $of:ty),*) -> $out:ty;)*) => {
+        $(fn $name(&self, $($arg: $of),*) -> $out {
+            self.place.$name($($arg),*)
+        })*
+    };
+}
+impl Disk for Stopping<'_> {
+    type Body = Body;
+    steps! {
+        changes() -> Changes;
+        stat(at: &At) -> Option<Sig>;
+        look(at: &At) -> Option<Seen>;
+        read(at: &At) -> Option<Body>;
+        write(at: &At, body: &Body) -> ();
+        ready(no: u64, paths: &[&Path]) -> ();
+        ready_paths(no: u64) -> Vec<Path>;
+        rename(from: &At, to: &At) -> Moved;
+        remove(at: &At) -> ();
+        keep(from: &At, path: Option<&Path>) -> Option<At>;
+        in_use(at: &At) -> bool;
+        damaged(at: &At, body: &Body) -> bool;
+        leftovers() -> Vec<At>;
+        flush() -> ();
+        harden() -> ();
+        add_pack(pack: Pack<Body>) -> ();
+        flush_packs() -> ();
+        drop_packs(no: u64) -> ();
+    }
+    fn packs(&mut self) -> Vec<u64> {
+        self.place.packs()
+    }
+    fn pack(&mut self, no: u64) -> Option<Pack<Body>> {
+        self.place.pack(no)
+    }
+}
+impl Store for Stopping<'_> {
+    asks! {
+        head() -> Head;
+        row(path: &Path) -> Row;
+        rows() -> Vec<(Path, Row)>;
+        open_rows() -> Vec<(Path, Row)>;
+        had(path: &Path, hash: &Hash) -> bool;
+        past() -> Vec<Past>;
+        untold(again: Option<Id>) -> Vec<Past>;
+        points() -> Vec<Id>;
+        first_point() -> Option<Id>;
+    }
+    steps! {
+        commit(change: Change) -> ();
+        flush_records() -> ();
+    }
+}
+impl Env for Stopping<'_> {
+    fn random(&mut self) -> Id {
+        self.place.random()
+    }
+    fn crashed(&self) -> bool {
+        self.crashed || self.place.crashed()
+    }
+}
+
+struct Laptop {
+    root: PathBuf,
+    side: PathBuf,
+    on: Option<(Place, Engine)>,
+    /// Treat the next start as one after a power cut that happened to take nothing.
+    crashed: bool,
+}
+struct Pair {
+    _dir: tempfile::TempDir,
+    laptops: [Laptop; 2],
+    session: u64,
+    options: Options,
+}
+impl Pair {
+    fn new(coarse: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let laptops = ["valeria", "aria"].map(|name| {
+            let (root, side) = (dir.path().join(name), dir.path().join(format!("{name}.syncia")));
+            fs::create_dir(&root).unwrap();
+            Laptop { root, side, on: None, crashed: false }
+        });
+        let options = Options { patience: Duration::from_millis(200), packs: 1 << 20, coarse };
+        for l in &laptops {
+            Place::open(&l.root, &l.side, options).unwrap().pair(Id(1)).unwrap()
+        }
+        Pair { _dir: dir, laptops, session: 0, options }
+    }
+    fn save(&self, l: usize, path: &str, text: &str) {
+        let at = self.laptops[l].root.join(path);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, text).unwrap()
+    }
+    fn delete(&self, l: usize, path: &str) {
+        fs::remove_file(self.laptops[l].root.join(path)).unwrap()
+    }
+    fn files(&self, l: usize) -> BTreeMap<String, String> {
+        tree(&self.laptops[l].root)
+    }
+    fn text(&self, l: usize, path: &str) -> Option<String> {
+        self.files(l).remove(path)
+    }
+    /// Everything that is still somewhere on this laptop.
+    fn anywhere(&self, l: usize) -> BTreeSet<String> {
+        let side = &self.laptops[l].side;
+        let own = ["history", "work"].into_iter().flat_map(|d| tree(&side.join(d)).into_values());
+        self.files(l).into_values().chain(own).collect()
+    }
+    fn cards(&self) -> Vec<(Path, Row)> {
+        self.laptops.iter().flat_map(|l| &l.on).flat_map(|(place, _)| place.open_rows()).filter(|r| r.1.card.is_some()).collect()
+    }
+
+    fn end(&mut self) {
+        for l in &mut self.laptops {
+            l.on = None
+        }
+    }
+    fn step<T>(&mut self, l: usize, left: &mut u32, f: impl FnOnce(&mut Engine, &mut Stopping) -> Res<T>) -> Res<T> {
+        let laptop = &mut self.laptops[l];
+        if laptop.on.is_none() {
+            let mut place = Place::open(&laptop.root, &laptop.side, self.options).unwrap();
+            let engine = Engine::start(&mut Stopping { place: &mut place, left, crashed: laptop.crashed }, SIDES[l]);
+            check(&place, engine.is_err(), left);
+            laptop.on = Some((place, engine?));
+            laptop.crashed = false
+        }
+        let (place, engine) = laptop.on.as_mut().unwrap();
+        let r = f(engine, &mut Stopping { place, left, crashed: false });
+        check(place, r.is_err(), left);
+        r
+    }
+    /// One round. Both programs end after `left` steps.
+    fn round(&mut self, left: &mut u32) -> Res<()> {
+        self.session += 1;
+        let session = self.session;
+        let mut wire: VecDeque<(usize, Vec<u8>)> = VecDeque::new();
+        let pack = |to, msgs: Vec<Msg<Body>>| msgs.into_iter().map(|m| (to, postcard::to_stdvec(&m).unwrap())).collect::<Vec<_>>();
+        for l in 0..2 {
+            let out = self.step(l, left, |e, env| e.begin(env, session))?;
+            wire.extend(pack(1 - l, out))
+        }
+        while let Some((to, msg)) = wire.pop_front() {
+            let msg = postcard::from_bytes(&msg).unwrap();
+            let out = self.step(to, left, |e, env| e.receive_msg(env, session, msg))?;
+            wire.extend(pack(1 - to, out))
+        }
+        for l in 0..2 {
+            self.step(l, left, |e, env| if session % 2 == 0 { e.tidy(env) } else { e.checkpoint(env) })?
+        }
+        Ok(())
+    }
+    fn sync(&mut self) {
+        for _ in 0..3 {
+            self.round(&mut u32::MAX.clone()).unwrap()
+        }
+    }
+    fn choose(&mut self, l: usize, path: &str, keep: Keep) {
+        assert!(self.step(l, &mut u32::MAX.clone(), |e, env| e.choose(env, &Path::new(path.as_bytes()), keep)).unwrap())
+    }
+}
+fn check(place: &Place, stopped: bool, left: &u32) {
+    if let Some(e) = place.error() {
+        panic!("{e}")
+    }
+    assert!(!stopped || *left == 0, "stopped without a reason")
+}
+fn tree(top: &File) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut left = vec![top.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        for e in fs::read_dir(&dir).into_iter().flatten() {
+            let at = e.unwrap().path();
+            if at.is_dir() {
+                left.push(at)
+            } else {
+                out.insert(at.strip_prefix(top).unwrap().to_str().unwrap().into(), String::from_utf8_lossy(&fs::read(&at).unwrap()).into());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn everyday_work() {
+    for coarse in [false, true] {
+        let mut p = Pair::new(coarse);
+        p.save(0, "notes.txt", "one");
+        p.save(0, "src/deep/main.rs", "fn main() {}");
+        p.save(1, "only here.txt", "aria's");
+        p.sync();
+        assert_eq!(p.files(0), p.files(1));
+        assert_eq!(p.files(0).len(), 3);
+
+        p.save(1, "notes.txt", "two");
+        p.delete(0, "only here.txt");
+        p.sync();
+        assert_eq!(p.files(0), p.files(1));
+        assert_eq!(p.text(0, "notes.txt").as_deref(), Some("two"));
+        assert_eq!(p.files(1).len(), 2);
+        assert!(p.anywhere(0).contains("one"), "old version kept");
+        assert!(p.anywhere(1).contains("aria's"), "deleted file kept");
+
+        // Both changed it: nothing moves until somebody answers.
+        p.save(0, "notes.txt", "valeria's");
+        p.save(1, "notes.txt", "aria's");
+        p.sync();
+        assert_eq!((p.text(0, "notes.txt").unwrap(), p.text(1, "notes.txt").unwrap()), ("valeria's".into(), "aria's".into()));
+        assert_eq!(p.cards().len(), 2);
+        p.choose(0, "notes.txt", Keep::Theirs);
+        p.sync();
+        assert_eq!(p.files(0), p.files(1));
+        assert_eq!(p.text(0, "notes.txt").as_deref(), Some("aria's"));
+        assert!(p.anywhere(0).contains("valeria's") && p.cards().is_empty());
+
+        // Nothing is left over once it is quiet.
+        p.sync();
+        for l in &p.laptops {
+            assert!(tree(&l.side.join("work")).is_empty() && fs::read_dir(l.side.join("work")).unwrap().next().is_none())
+        }
+        for l in &mut p.laptops {
+            l.on.take().unwrap().0.close().unwrap()
+        }
+        p.sync();
+        assert!(p.cards().is_empty())
+    }
+}
+
+/// The program ends at every single step of a sync that brings a new file, an edit and a deletion both ways, and then
+/// at every eighth step of the repair as well.
+#[test]
+fn ended_at_every_step() {
+    let mut total = 0;
+    for crashed in [false, true] {
+        for stop in 0.. {
+            let mut p = Pair::new(stop % 2 == 1);
+            for l in 0..2 {
+                p.save(l, &format!("{l}/edit"), &format!("old {l}"));
+                p.save(l, &format!("{l}/delete"), &format!("gone {l}"));
+            }
+            p.sync();
+            for l in 0..2 {
+                p.save(l, &format!("{}/edit", 1 - l), &format!("new {l}"));
+                p.delete(l, &format!("{}/delete", 1 - l));
+                p.save(l, &format!("{l}/more/new"), &format!("made {l}"))
+            }
+            let want = p.files(0).into_iter().filter(|x| !x.0.starts_with("0/")).chain(p.files(1).into_iter().filter(|x| !x.0.starts_with("1/")));
+            let mut want: BTreeMap<_, _> = want.filter(|x| !x.0.ends_with("delete")).collect();
+            for l in 0..2 {
+                want.insert(format!("{l}/more/new"), format!("made {l}"));
+            }
+
+            // What Syncia had not read before a power cut may be what the cut left, so it would ask.
+            for l in 0..2 {
+                p.step(l, &mut u32::MAX.clone(), |e, env| e.notice(env)).unwrap()
+            }
+            let mut left = stop;
+            let ended = p.round(&mut left).is_err();
+            total += 1;
+            let mut again = stop * 8 % 60;
+            for l in &mut p.laptops {
+                l.crashed = crashed
+            }
+            if ended {
+                p.end();
+                let _ = p.round(&mut again);
+                p.end();
+            }
+            p.sync();
+            assert!(p.cards().is_empty(), "question after stop {stop}, crashed {crashed}: {:?}", p.cards());
+            assert_eq!(p.files(0), want, "stop {stop}, crashed {crashed}");
+            assert_eq!(p.files(1), want, "stop {stop}, crashed {crashed}");
+            for l in 0..2 {
+                let all = p.anywhere(l);
+                assert!(all.contains(&format!("old {l}")) && all.contains(&format!("gone {l}")), "stop {stop}: {all:?}")
+            }
+            if !ended {
+                break;
+            }
+        }
+    }
+    assert!(total > 200, "{total} runs")
+}
+
+struct Dice(u64);
+impl Dice {
+    fn roll(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(0x5851F42D4C957F2D).wrapping_add(0x14057B7EF767814F);
+        (self.0 >> 33) % n
+    }
+}
+
+/// Anybody does anything, the programs end at any moment. What was once on a laptop and was not overwritten or deleted
+/// there by a person is still somewhere on it.
+#[test]
+fn nothing_is_lost() {
+    let seeds = std::env::var("SEEDS").map_or(40, |s| s.parse().unwrap());
+    std::thread::scope(|s| {
+        for t in 0..4 {
+            s.spawn(move || (t..seeds).step_by(4).for_each(wild));
+        }
+    })
+}
+fn wild(seed: u64) {
+    let mut p = Pair::new(seed % 2 == 1);
+    let mut dice = Dice(seed * 1_000_003 + 7);
+    let mut held: [BTreeSet<String>; 2] = Default::default();
+    for step in 0..60 {
+        let (l, path) = (dice.roll(2) as usize, ["a", "b/c", "b/d", "e/f/g"][dice.roll(4) as usize]);
+        match dice.roll(10) {
+            0..4 => {
+                if let Some(old) = p.text(l, path) {
+                    held[l].remove(&old);
+                }
+                p.save(l, path, &format!("{seed}.{step}"))
+            }
+            4 => {
+                if let Some(old) = p.text(l, path) {
+                    held[l].remove(&old);
+                    p.delete(l, path)
+                }
+            }
+            5..7 => {
+                let stopped = p.round(&mut (dice.roll(180) as u32)).is_err();
+                if stopped {
+                    p.end();
+                    for x in &mut p.laptops {
+                        x.crashed = dice.roll(3) == 0
+                    }
+                }
+            }
+            7 => {
+                let cards = p.cards();
+                if !cards.is_empty() && p.laptops.iter().all(|l| l.on.is_some()) {
+                    let card = &cards[dice.roll(cards.len() as u64) as usize].0;
+                    let keep = if dice.roll(2) == 0 { Keep::Mine } else { Keep::Theirs };
+                    let _ = p.step(l, &mut u32::MAX.clone(), |e, env| e.choose(env, card, keep));
+                }
+            }
+            _ => p.sync(),
+        }
+        for l in 0..2 {
+            held[l].extend(p.files(l).into_values());
+            let all = p.anywhere(l);
+            if let Some(lost) = held[l].iter().find(|x| !all.contains(*x)) {
+                panic!("seed {seed}, step {step}: {lost} is nowhere on laptop {l}")
+            }
+        }
+    }
+    for _ in 0..4 {
+        p.sync();
+        for (path, row) in p.cards() {
+            if row.choice.is_none() {
+                let _ = p.step(0, &mut u32::MAX.clone(), |e, env| e.choose(env, &path, Keep::Mine));
+            }
+        }
+    }
+    p.sync();
+    assert!(p.cards().is_empty(), "seed {seed}: {:?}", p.cards());
+    assert_eq!(p.files(0), p.files(1), "seed {seed}")
+}
+
+/// Another program saves the very file that is being replaced, at a random moment, in one of the ways programs do.
+#[test]
+fn saved_during_a_landing() {
+    let rounds = std::env::var("ROUNDS").map_or(400, |s| s.parse().unwrap());
+    std::thread::scope(|s| {
+        for t in 0..3 {
+            s.spawn(move || collide(t, rounds));
+        }
+    })
+}
+fn collide(kind: u64, rounds: u64) {
+    use std::io::{Seek, Write};
+    let mut p = Pair::new(kind == 0);
+    let mut dice = Dice(kind + 1);
+    let (mut asked, mut slowest) = (0, Duration::from_millis(3));
+    p.save(0, "f", "start");
+    p.sync();
+    for i in 0..rounds {
+        let mine = format!("{kind}.{i} from this program");
+        p.save(0, "f", &format!("{kind}.{i} arrives"));
+        let at = p.laptops[1].root.join("f");
+        let wait = Duration::from_nanos(dice.roll(slowest.as_nanos() as u64));
+        let began = std::time::Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let early = (kind == 2).then(|| fs::File::options().write(true).open(&at).ok()).flatten();
+                std::thread::sleep(wait);
+                match (kind, early) {
+                    (0, _) => {
+                        // As most editors do.
+                        let temp = at.with_extension("tmp");
+                        fs::write(&temp, &mine).unwrap();
+                        fs::rename(&temp, &at).unwrap()
+                    }
+                    (2, Some(mut file)) => {
+                        file.rewind().unwrap();
+                        file.write_all(mine.as_bytes()).unwrap();
+                        file.set_len(mine.len() as u64).unwrap()
+                    }
+                    _ => fs::write(&at, &mine).unwrap(),
+                }
+            });
+            p.round(&mut u32::MAX.clone()).unwrap();
+            slowest = (slowest * 7 + began.elapsed()) / 8 // without the time that the other program sleeps
+        });
+        assert!(p.anywhere(1).contains(&mine), "kind {kind}, round {i}: the save is gone; there is {:?}", p.anywhere(1));
+        p.sync();
+        assert!(p.anywhere(1).contains(&mine), "kind {kind}, round {i}: the save is gone after a while");
+        let cards = p.cards();
+        if cards.is_empty() {
+            assert_eq!(p.files(0), p.files(1));
+            assert_eq!(p.text(1, "f"), Some(mine), "kind {kind}, round {i}: replaced, and nobody was told")
+        } else {
+            asked += 1;
+            for (path, _) in cards {
+                let _ = p.step(1, &mut u32::MAX.clone(), |e, env| e.choose(env, &path, Keep::Mine));
+            }
+            p.sync();
+            p.sync();
+            assert_eq!(p.files(0), p.files(1), "{:?}", p.cards())
+        }
+        for l in 0..2 {
+            let _ = fs::remove_dir_all(p.laptops[l].side.join("history"));
+        }
+    }
+    println!("kind {kind}: {rounds} landings, {asked} questions, a sync takes {slowest:?}")
+}
+
+/// `cargo test --release -p syncia-local --test two_folders speed -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement"]
+fn speed() {
+    let n: usize = std::env::var("FILES").map_or(20_000, |s| s.parse().unwrap());
+    let mut p = Pair::new(false);
+    p.options.packs = 64 << 20;
+    let text = "x".repeat(6000);
+    for i in 0..n {
+        p.save(0, &format!("{}/{}/{i}", i % 40, i % 7), &format!("{i}{text}"))
+    }
+    let mut time = |what: &str, f: &mut dyn FnMut(&mut Pair)| {
+        let (began, cpu) = (std::time::Instant::now(), cpu());
+        f(&mut p);
+        println!("{what:34} {:8.1} ms, {:7.1} ms CPU", began.elapsed().as_secs_f64() * 1e3, (self::cpu() - cpu).as_secs_f64() * 1e3)
+    };
+    let round = &mut |p: &mut Pair| p.round(&mut u32::MAX.clone()).unwrap();
+    time(&format!("{n} new files"), round);
+    time("next round", round);
+    time("nothing new", round);
+    time("one edit", &mut |p| {
+        p.save(0, "1/1/1", "edited");
+        p.round(&mut u32::MAX.clone()).unwrap()
+    });
+    time("nothing new", round);
+}
+fn cpu() -> Duration {
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    let ticks: u64 = stat.rsplit(") ").next().unwrap().split(' ').skip(11).take(2).map(|x| x.parse::<u64>().unwrap()).sum();
+    Duration::from_millis(ticks * 10)
+}

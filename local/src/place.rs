@@ -1,0 +1,442 @@
+//! One laptop: the synced folder and what Syncia keeps beside it.
+use crate::{
+    files::{absolute, ignore_lease_signal, Body, Clock, Lease, Tree},
+    packs::{self, Packs},
+    records::Records,
+    Error, Result,
+};
+use std::{cell::RefCell, collections::HashMap, fs, path::Path as File, time::Duration};
+use syncia_core::{At, Change, Changes, Disk, Engine, Env, Hash, Head, Id, Moved, Pack, Past, Path, Res, Row, Seen, Side, Sig, Stop, Store};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// How long a file that keeps changing is read again before Syncia goes on without it.
+    pub patience: Duration,
+    pub packs: u64,
+    /// Do not rely on times that differ for any two writes. Only for tests.
+    pub coarse: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Options { patience: Duration::from_secs(2), packs: packs::SIZE, coarse: false }
+    }
+}
+
+pub struct Place {
+    root: Tree,
+    side: Tree,
+    packs: Packs,
+    records: Records,
+    options: Options,
+    crashed: bool,
+    clock: Clock,
+    fine: bool,
+    /// Where files went in history.
+    kept: HashMap<u64, Vec<u8>>,
+    /// Set once, and from then on nothing is done any more.
+    error: RefCell<Option<Error>>,
+    _alone: fs::File,
+}
+
+fn boot() -> Result<Vec<u8>> {
+    Ok(fs::read("/proc/sys/kernel/random/boot_id")?)
+}
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut bytes = [0; N];
+    let n = rustix::rand::getrandom(&mut bytes[..], rustix::rand::GetRandomFlags::empty())?;
+    if n == N { Ok(bytes) } else { Err(Error::new("no random numbers")) }
+}
+
+impl Place {
+    /// `side` is made if it is not there. If only the database is gone, everything else that Syncia knew goes too:
+    /// without records nothing says which batches are finished.
+    pub fn open(root: &File, side: &File, options: Options) -> Result<Self> {
+        ignore_lease_signal();
+        fs::create_dir_all(side)?;
+        let (root, side) = (absolute(root)?, absolute(side)?);
+        if side.starts_with(&root) || root.starts_with(&side) {
+            return Err(Error::new("Syncia's own folder must be beside the synced one"));
+        }
+        let alone = fs::File::create(side.join("lock"))?;
+        alone.try_lock().map_err(|_| Error::new("Syncia is already running for this folder"))?;
+        let (at, file) = (side.join("records.db"), side.join("packs"));
+        let records = match Records::open(&at)? {
+            Some(records) => records,
+            None => {
+                for name in ["records.db", "records.db-wal", "records.db-shm"] {
+                    match fs::remove_file(side.join(name)) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                        _ => {}
+                    }
+                }
+                Packs::create(&file, options.packs, random()?)?;
+                fs::File::open(&side)?.sync_all()?;
+                Records::create(&at)?
+            }
+        };
+        let packs = Packs::open(&file)?;
+        let running = records.meta("running")?;
+        let crashed = match &running {
+            None => {
+                records.set_meta("running", &boot()?)?;
+                records.flush()?;
+                false
+            }
+            Some(was) => *was != boot()?,
+        };
+        let clock = Clock::new(&side.join("clock"))?;
+        let fine = !options.coarse && clock.fine()?;
+        let (root, side) = (Tree::open(&root)?, Tree::open(&side)?);
+        if root.device()? != side.device()? {
+            return Err(Error::new("Syncia's own folder must be on the same file system as the synced one"));
+        }
+        Ok(Place { root, side, packs, records, options, crashed, clock, fine, kept: HashMap::new(), error: RefCell::new(None), _alone: alone })
+    }
+    /// Repairs what was interrupted. Until that is done, a power cut before it still counts as one.
+    pub fn start(&mut self, me: Side) -> Res<Engine> {
+        let engine = Engine::start(self, me)?;
+        if self.crashed {
+            self.keep_error(boot().and_then(|boot| self.records.set_meta("running", &boot)).and_then(|_| self.records.flush()))?;
+            self.crashed = false
+        }
+        Ok(engine)
+    }
+    /// Only when a person connects the two folders: from then on a file that one of them lacks is new to it. Without
+    /// this, as after lost records, it might as well have been deleted there.
+    pub fn pair(&mut self, id: Id) -> Result<()> {
+        if self.records.head()?.point.is_some() {
+            return Err(Error::new("this folder is connected already"));
+        }
+        let head = Head { point: Some(id), ..self.records.head()? };
+        self.records.commit(Change { log: vec![syncia_core::LogOp::Pass(id)], head, ..Change::default() })?;
+        self.records.flush()
+    }
+    /// Everything is on disk, and the next start knows that no power cut came in between.
+    pub fn close(mut self) -> Result<()> {
+        if let Some(error) = self.error() {
+            return Err(error);
+        }
+        self.flush_files()?;
+        self.packs.flush()?;
+        self.records.flush()?;
+        self.records.forget_meta("running")?;
+        self.records.flush()
+    }
+    /// Why the core had to stop.
+    pub fn error(&self) -> Option<Error> {
+        self.error.borrow_mut().take()
+    }
+    fn keep_error<T>(&self, r: Result<T>) -> Res<T> {
+        let mut error = self.error.borrow_mut();
+        if error.is_some() {
+            return Err(Stop);
+        }
+        r.map_err(|e| {
+            *error = Some(e);
+            Stop
+        })
+    }
+    /// For questions that cannot fail. If one does, nothing that is decided from the answer is carried out.
+    fn or_default<T: Default>(&self, r: Result<T>) -> T {
+        self.keep_error(r).unwrap_or_default()
+    }
+
+    fn flush_files(&mut self) -> Result<()> {
+        self.root.flush()?;
+        self.side.flush()
+    }
+    /// The signature, if any later write would give another one.
+    fn settled(&self, sig: Sig) -> Result<Option<Sig>> {
+        Ok((self.fine || sig.modified.max(sig.changed) < self.clock.now()?).then_some(sig))
+    }
+
+    /// The tree and the name below it.
+    fn find(&mut self, at: &At) -> Result<(&mut Tree, Vec<u8>)> {
+        let work = |no: &u64, name: String| format!("work/{no}/{name}").into_bytes();
+        Ok(match at {
+            At::Live(p) => (&mut self.root, p.bytes().to_vec()),
+            At::New(no, i) => (&mut self.side, work(no, format!("{i}.new"))),
+            At::Old(no, i) => (&mut self.side, work(no, format!("{i}.old"))),
+            At::Ready(no) => (&mut self.side, work(no, "ready".into())),
+            At::Kept(n) => {
+                let path = self.kept.get(n).cloned().ok_or_else(|| Error::new("not in history"))?;
+                (&mut self.side, path)
+            }
+        })
+    }
+
+    /// One state of the file that really existed. The flag is false if it changed all the time.
+    fn steady(&mut self, at: &At) -> Result<Option<(Option<Sig>, Vec<u8>, bool)>> {
+        let start = std::time::Instant::now();
+        loop {
+            let (tree, path) = self.find(at)?;
+            let Some(file) = tree.read(&path)? else { return Ok(None) };
+            if let Lease::Held(lease) = file.lease()? {
+                let (sig, bytes) = (file.sig()?, file.read()?);
+                if lease.undisturbed() {
+                    return Ok(Some((self.settled(sig)?, bytes, true)));
+                }
+            }
+            // It counts if nothing changed meanwhile and any change would show.
+            let sig = file.sig()?;
+            let sure = self.settled(sig)?;
+            let bytes = file.read()?;
+            let (tree, path) = self.find(at)?;
+            let same = tree.stat(&path)? == Some(sig);
+            if same && sure.is_some() {
+                return Ok(Some((sure, bytes, true)));
+            }
+            if start.elapsed() > self.options.patience {
+                return Ok(Some((None, bytes, false)));
+            }
+            std::thread::sleep(Duration::from_millis(3))
+        }
+    }
+
+    fn try_rename(&mut self, from: &At, to: &At) -> Result<Moved> {
+        let (tree, a) = self.find(from)?;
+        let Some(before) = tree.stat(&a)? else { return Ok(Moved::No) };
+        let b = self.find(to)?.1;
+        if !self.rename_path(from, &a, to, &b)? {
+            return Ok(Moved::No);
+        }
+        let (tree, b) = self.find(to)?;
+        let now = tree.stat(&b)?;
+        // The rename itself changes only one of the times.
+        let ours = now.filter(|n| Sig { changed: before.changed, ..*n } == before);
+        self.tidy(from)?;
+        Ok(Moved::Done(match ours {
+            Some(sig) => self.settled(sig)?,
+            None => None,
+        }))
+    }
+    fn rename_path(&mut self, from: &At, a: &[u8], to: &At, b: &[u8]) -> Result<bool> {
+        match (matches!(from, At::Live(_)), matches!(to, At::Live(_))) {
+            (true, true) => self.root.rename(a, None, b),
+            (false, false) => self.side.rename(a, None, b),
+            (true, false) => self.root.rename(a, Some(&mut self.side), b),
+            (false, true) => self.side.rename(a, Some(&mut self.root), b),
+        }
+    }
+    /// The folder of a batch goes with its last file.
+    fn tidy(&mut self, at: &At) -> Result<()> {
+        match at {
+            At::New(no, _) | At::Old(no, _) | At::Ready(no) => self.side.remove_dir(format!("work/{no}").as_bytes()),
+            _ => Ok(()),
+        }
+    }
+    fn try_keep(&mut self, from: &At, path: Option<&Path>) -> Result<Option<At>> {
+        let a = self.find(from)?.1;
+        let name = path.map_or(&b"unknown"[..], |p| p.bytes());
+        let day = [b"history/", date().as_bytes(), b"/", name].concat();
+        let n = self.kept.len() as u64;
+        let to = At::Kept(n);
+        for again in 1.. {
+            let b = if again == 1 { day.clone() } else { [&day[..], format!("~{again}").as_bytes()].concat() };
+            if self.rename_path(from, &a, &to, &b)? {
+                self.kept.insert(n, b);
+                self.tidy(from)?;
+                return Ok(Some(to));
+            }
+            let (tree, a) = self.find(from)?;
+            if tree.stat(&a)?.is_none() {
+                return Ok(None);
+            }
+        }
+        unreachable!()
+    }
+    fn try_ready(&mut self, no: u64, paths: &[&Path]) -> Result<()> {
+        let list = postcard::to_stdvec(paths)?;
+        let (tree, path) = self.find(&At::Ready(no))?;
+        tree.replace(&path, &[blake3::hash(&list).as_bytes(), &list[..]].concat())
+    }
+    fn try_ready_paths(&mut self, no: u64) -> Result<Vec<Path>> {
+        let (tree, path) = self.find(&At::Ready(no))?;
+        let bytes = match tree.read(&path)? {
+            Some(file) => file.read()?,
+            None => return Ok(vec![]),
+        };
+        match bytes.split_at_checked(32) {
+            Some((sum, list)) if sum == blake3::hash(list).as_bytes() => Ok(postcard::from_bytes(list)?),
+            _ => Ok(vec![]),
+        }
+    }
+    fn try_leftovers(&mut self) -> Result<Vec<At>> {
+        let at = |path: Vec<u8>| {
+            let path = String::from_utf8(path).ok()?;
+            let (no, name) = path.strip_prefix("work/")?.split_once('/')?;
+            let no = no.parse().ok()?;
+            match name.split_once('.') {
+                Some((i, "new")) => Some(At::New(no, i.parse().ok()?)),
+                Some((i, "old")) => Some(At::Old(no, i.parse().ok()?)),
+                _ => (name == "ready").then_some(At::Ready(no)),
+            }
+        };
+        let mut all: Vec<At> = self.side.list(b"work")?.into_iter().filter_map(at).collect();
+        all.sort();
+        Ok(all)
+    }
+    fn try_remove(&mut self, at: &At) -> Result<()> {
+        let (tree, path) = self.find(at)?;
+        tree.remove(&path)?;
+        if matches!(at, At::Ready(_)) {
+            tree.remove(&[&path[..], b".new"].concat())?
+        }
+        self.tidy(at)
+    }
+    /// Blocks of the new file, zeros in between, and possibly an early end: what a power cut leaves.
+    fn try_damaged(&mut self, at: &At, body: &Body) -> Result<bool> {
+        let (tree, path) = self.find(at)?;
+        let Some(file) = tree.read(&path)? else { return Ok(false) };
+        let (here, whole) = (file.read()?, body.bytes());
+        Ok(here.len() <= whole.len() && here.chunks(4096).zip(whole.chunks(4096)).all(|(a, b)| a.iter().all(|&x| x == 0) || a == &b[..a.len()]))
+    }
+}
+
+/// Today, UTC.
+fn date() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // Days since 1 March of year 0; a year then ends with its leap day.
+    let days = secs / 86_400 + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let year = era * 400 + year + (month >= 10) as u64;
+    format!("{year}-{:02}-{:02}", if month < 10 { month + 3 } else { month - 9 }, day - (153 * month + 2) / 5 + 1)
+}
+
+impl Disk for Place {
+    type Body = Body;
+    /// Until there is a watcher, every call lists the whole folder.
+    fn changes(&mut self) -> Res<Changes> {
+        let files = self.root.list(b"");
+        Ok(Changes::All(self.keep_error(files)?.iter().map(|p| Path::new(p)).collect()))
+    }
+    fn stat(&mut self, at: &At) -> Res<Option<Sig>> {
+        let r = self.find(at).and_then(|(tree, path)| tree.stat(&path));
+        self.keep_error(r)
+    }
+    fn look(&mut self, at: &At) -> Res<Option<Seen>> {
+        let r = self.steady(at);
+        Ok(self.keep_error(r)?.map(|(sig, bytes, _)| Seen { sig, hash: Hash(*blake3::hash(&bytes).as_bytes()) }))
+    }
+    fn read(&mut self, at: &At) -> Res<Option<Body>> {
+        let r = self.steady(at);
+        Ok(self.keep_error(r)?.filter(|x| x.2).map(|x| Body::new(x.1)))
+    }
+    fn write(&mut self, at: &At, body: &Body) -> Res<()> {
+        let r = self.find(at).and_then(|(tree, path)| tree.write(&path, body.bytes()));
+        self.keep_error(r)
+    }
+    fn ready(&mut self, no: u64, paths: &[&Path]) -> Res<()> {
+        let r = self.try_ready(no, paths);
+        self.keep_error(r)
+    }
+    fn ready_paths(&mut self, no: u64) -> Res<Vec<Path>> {
+        let r = self.try_ready_paths(no);
+        self.keep_error(r)
+    }
+    fn rename(&mut self, from: &At, to: &At) -> Res<Moved> {
+        let r = self.try_rename(from, to);
+        self.keep_error(r)
+    }
+    fn remove(&mut self, at: &At) -> Res<()> {
+        let r = self.try_remove(at);
+        self.keep_error(r)
+    }
+    fn keep(&mut self, from: &At, path: Option<&Path>) -> Res<Option<At>> {
+        let r = self.try_keep(from, path);
+        self.keep_error(r)
+    }
+    fn in_use(&mut self, at: &At) -> Res<bool> {
+        let r = self.find(at).and_then(|(tree, path)| match tree.read(&path)? {
+            Some(file) => Ok(matches!(file.lease()?, Lease::Refused)),
+            None => Ok(false),
+        });
+        self.keep_error(r)
+    }
+    fn damaged(&mut self, at: &At, body: &Body) -> Res<bool> {
+        let r = self.try_damaged(at, body);
+        self.keep_error(r)
+    }
+    fn leftovers(&mut self) -> Res<Vec<At>> {
+        let r = self.try_leftovers();
+        self.keep_error(r)
+    }
+    fn flush(&mut self) -> Res<()> {
+        let r = self.flush_files();
+        self.keep_error(r)
+    }
+    /// ext4 keeps what was flushed once (measured, `tools/powercut`).
+    fn harden(&mut self) -> Res<()> {
+        self.keep_error(Ok(()))
+    }
+
+    fn packs(&mut self) -> Vec<u64> {
+        self.packs.numbers()
+    }
+    fn pack(&mut self, no: u64) -> Option<Pack<Body>> {
+        let r = self.packs.get(no).and_then(|b| b.map(|b| Ok(postcard::from_bytes(&b)?)).transpose());
+        self.or_default(r)
+    }
+    fn add_pack(&mut self, pack: Pack<Body>) -> Res<()> {
+        let r = postcard::to_stdvec(&pack).map_err(Error::from).and_then(|b| self.packs.add(pack.no, &b));
+        self.keep_error(r)
+    }
+    fn flush_packs(&mut self) -> Res<()> {
+        self.keep_error(self.packs.flush())
+    }
+    fn drop_packs(&mut self, no: u64) -> Res<()> {
+        self.packs.drop_until(no);
+        self.keep_error(Ok(()))
+    }
+}
+
+impl Store for Place {
+    fn head(&self) -> Head {
+        self.or_default(self.records.head())
+    }
+    fn row(&self, path: &Path) -> Row {
+        self.or_default(self.records.row(path))
+    }
+    fn rows(&self) -> Vec<(Path, Row)> {
+        self.or_default(self.records.rows())
+    }
+    fn open_rows(&self) -> Vec<(Path, Row)> {
+        self.or_default(self.records.open_rows())
+    }
+    fn had(&self, path: &Path, hash: &Hash) -> bool {
+        self.or_default(self.records.had(path, hash))
+    }
+    fn past(&self) -> Vec<Past> {
+        self.or_default(self.records.past())
+    }
+    fn untold(&self, again: Option<Id>) -> Vec<Past> {
+        self.or_default(self.records.untold(again))
+    }
+    fn points(&self) -> Vec<Id> {
+        self.or_default(self.records.points())
+    }
+    fn first_point(&self) -> Option<Id> {
+        self.or_default(self.records.first_point())
+    }
+    fn commit(&mut self, change: Change) -> Res<()> {
+        // Nothing is written that was decided from an answer which failed.
+        self.keep_error(Ok(()))?;
+        let r = self.records.commit(change);
+        self.keep_error(r)
+    }
+    fn flush_records(&mut self) -> Res<()> {
+        self.keep_error(self.records.flush())
+    }
+}
+
+impl Env for Place {
+    fn random(&mut self) -> Id {
+        Id(u128::from_be_bytes(self.or_default(random())))
+    }
+    fn crashed(&self) -> bool {
+        self.crashed
+    }
+}

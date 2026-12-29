@@ -13,6 +13,7 @@
 use crate::{record::*, types::*};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Msg<B> {
     Hello(Hello),
     Status(Status),
@@ -23,6 +24,7 @@ pub enum Msg<B> {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Hello {
     pub point: Option<Id>,
     pub open: Option<Open>,
@@ -31,6 +33,7 @@ pub struct Hello {
 }
 /// A batch without an answer.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Open {
     pub id: Id,
     pub whole: bool,
@@ -38,6 +41,7 @@ pub struct Open {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Status {
     /// Only open rows and those that the leader named if the records fit together, otherwise all.
     pub lines: Vec<(Path, Line)>,
@@ -49,11 +53,13 @@ pub struct Status {
 
 /// What a laptop remembers of versions that are gone.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Memory {
     pub past: Vec<(Path, Hash)>,
     pub points: Points,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Points {
     All(Vec<Id>),
     /// Nothing before this one is remembered any more.
@@ -62,12 +68,14 @@ pub enum Points {
 
 /// An offer with everything that is needed to carry it out.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Batch<B> {
     pub offer: Offer,
     pub items: Vec<Item<B>>,
     pub memory: Memory,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Item<B> {
     pub path: Path,
     pub base: Version,
@@ -75,6 +83,7 @@ pub struct Item<B> {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Answer {
     pub id: Id,
     /// What is missing here was not received, and is offered again.
@@ -82,6 +91,7 @@ pub struct Answer {
     pub memory: Memory,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Got {
     /// In place now, and after any crash.
     Landed,

@@ -21,6 +21,7 @@ pub struct Row {
 }
 /// A person's answer to a question.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Keep {
     Mine,
     Theirs,
@@ -56,6 +57,7 @@ impl Row {
 }
 /// A row as the other laptop sees it.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Line {
     pub here: Version,
     pub agreed: Option<Version>,
@@ -74,6 +76,7 @@ impl Line {
 /// A version that a path once had and lost. `told`: the batch that carried this to the other laptop; it only counts
 /// if that batch became a checkpoint.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Past {
     pub path: Path,
     pub hash: Hash,
@@ -81,6 +84,7 @@ pub struct Past {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Head {
     /// The last checkpoint.
     pub point: Option<Id>,
@@ -91,6 +95,7 @@ pub struct Head {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Offer {
     pub id: Id,
     /// The records did not fit together before it.
@@ -100,6 +105,7 @@ pub struct Offer {
 }
 /// What both laptops write into their records.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Note {
     /// Both have this.
     Same { path: Path, version: Version },
@@ -110,6 +116,7 @@ pub enum Note {
 }
 /// A change made on one laptop only.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Put {
     pub path: Path,
     pub base: Version,

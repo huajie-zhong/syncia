@@ -23,6 +23,7 @@ pub enum At {
 
 /// One batch as it arrived, on disk as a whole or not at all.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pack<B> {
     /// Counts up on this laptop.
     pub no: u64,
@@ -32,6 +33,7 @@ pub struct Pack<B> {
     pub items: Vec<PackItem<B>>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PackItem<B> {
     pub path: Path,
     pub base: Version,
@@ -118,6 +120,9 @@ pub trait Store {
     fn untold(&self, again: Option<Id>) -> Vec<Past>;
     /// The checkpoints passed, oldest first.
     fn points(&self) -> Vec<Id>;
+    fn first_point(&self) -> Option<Id> {
+        self.points().first().copied()
+    }
     fn commit(&mut self, change: Change) -> Res<()>;
     fn flush_records(&mut self) -> Res<()>;
 }

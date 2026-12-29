@@ -2,6 +2,7 @@ use std::{fmt, sync::Arc};
 
 /// Below the synced folder, '/' between names. Raw bytes, because Linux allows any.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Path(Arc<[u8]>);
 impl Path {
     pub fn new(bytes: &[u8]) -> Self {
@@ -19,6 +20,7 @@ impl fmt::Debug for Path {
 
 /// BLAKE3 of a content.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Hash(pub [u8; 32]);
 impl fmt::Debug for Hash {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -31,6 +33,7 @@ pub type Version = Option<Hash>;
 
 /// Random, never used twice. Names a batch, and the checkpoint that both laptops have once it is done.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Id(pub u128);
 
 /// What the file system says about a file without opening it. Any ordinary write changes it.
@@ -51,6 +54,7 @@ pub struct Seen {
 
 /// The laptop that leads a round, and the other one. Fixed by the device numbers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Side {
     Leader,
     Follower,

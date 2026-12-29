@@ -287,10 +287,9 @@ impl Engine {
 
     /// `whole`: everything. Otherwise what the other laptop may not know yet, and what it was told in batch `again`.
     fn memory<E: Env>(&self, env: &E, whole: bool, again: Option<Id>) -> Memory {
-        let points = env.points();
         if !whole {
             let past = env.untold(again).into_iter().map(|p| (p.path, p.hash)).collect();
-            return Memory { past, points: Points::From(points.first().copied()) };
+            return Memory { past, points: Points::From(env.first_point()) };
         }
         let mut past: Vec<_> = env.past().into_iter().map(|p| (p.path, p.hash)).collect();
         // An agreed file that is gone or changed is about to be in the list.
@@ -298,7 +297,7 @@ impl Engine {
             Some(Some(old)) if r.here() != Some(old) => Some((path, old)),
             _ => None,
         }));
-        Memory { past, points: Points::All(points) }
+        Memory { past, points: Points::All(env.points()) }
     }
     /// Afterwards both remember the same: every version that either of them knew, complete since a checkpoint that both
     /// had passed.

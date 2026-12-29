@@ -1,0 +1,18 @@
+[package]
+name = "syncia-local"
+version = "0.1.0"
+edition = "2021"
+description = "This laptop's disk and database for the core."
+
+[dependencies]
+syncia-core = { path = "../core", features = ["serde"] }
+blake3 = "1"
+postcard = { version = "1", features = ["use-std"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+rustix = { version = "1", features = ["fs", "rand"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive", "rc"] }
+
+[dev-dependencies]
+postcard = { version = "1", features = ["use-std"] }
+tempfile = "3"

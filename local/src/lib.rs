@@ -1,0 +1,60 @@
+//! What the core needs from this laptop: files, batches and records. The simulator in `verify/` says what each of
+//! these must promise; here they are made of real files. Linux only so far.
+//!
+//! ```text
+//! <root>/...                      the synced folder
+//! <side>/work/<no>/<i>.new        a new file, prepared
+//! <side>/work/<no>/<i>.old        the file that it replaced
+//! <side>/work/<no>/ready          the paths of the batch; exists once all new files do
+//! <side>/history/<date>/...       older versions
+//! <side>/packs                    batches as they arrived
+//! <side>/records.db               the database
+//! ```
+//! `<side>` must be on the same file system as `<root>`, because every move is a rename.
+
+mod files;
+mod packs;
+mod place;
+mod records;
+
+pub use files::Body;
+pub use place::{Options, Place};
+pub use records::Records;
+
+use std::fmt;
+
+/// What went wrong with the disk or the database. The core only learns that it must stop.
+#[derive(Debug)]
+pub struct Error(String);
+impl Error {
+    fn new(what: impl fmt::Display) -> Self {
+        Error(what.to_string())
+    }
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Error {}
+impl From<rustix::io::Errno> for Error {
+    fn from(e: rustix::io::Errno) -> Self {
+        Error(e.to_string())
+    }
+}
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error(e.to_string())
+    }
+}
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Error(format!("database: {e}"))
+    }
+}
+impl From<postcard::Error> for Error {
+    fn from(e: postcard::Error) -> Self {
+        Error(format!("encoding: {e}"))
+    }
+}
+type Result<T> = std::result::Result<T, Error>;
