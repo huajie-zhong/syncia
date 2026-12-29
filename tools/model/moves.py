@@ -13,7 +13,7 @@ Planted mistakes: see BUGS.
 import collections, sys
 BUGS = {'occupied': 'renames although the new name is taken', 'forget': 'renames the folder, not its records', 'twice': 'ignores that the folder was renamed here too',
         'apart': 'takes a move apart into "gone here" and "new there" if the folder changed on the other laptop',
-        'target': 'forgets that a folder with the new name was deleted just before', 'path': 'deletes under the old name although the folder was renamed there', 'blind': 'applies a file without comparing versions'}
+        'target': 'forgets that a folder with the new name was deleted just before', 'path': 'deletes under the old name although the folder was renamed there (needs 6 actions)', 'blind': 'applies a file without comparing versions'}
 NAMES = 'pqr'; FILES = 'ab'
 W = collections.namedtuple('W', 'laps agreed moves truth dropped cards')  # laps, agreed: sorted ((folder, file), instance)   moves: pending rename per laptop   dropped: instances deleted by hand per laptop
 def T(d): return tuple(sorted(d.items()))

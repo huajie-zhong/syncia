@@ -22,8 +22,10 @@ Variants plant a bug that the check must find:
   newfile   write each pack as a new file, as first designed (only NTFS shows this)
   novoid    recover undone landings as if they had finished
 
-`single` is no bug but the simpler rule of 29 December: flush the files of the last batch before the
-next one and give its pack up at once, so recovery never has more than one unfinished batch.
+`single` is the simpler rule of 29 December: flush the files of the last batch before the next one and
+give its pack up at once, so recovery never has more than one unfinished batch. NTFS loses renames with
+it (1 of the first 24 cuts). `double` is the same, but gives the pack up only after some unimportant
+renames and a second flush, so the journal page that a cut can tear holds nothing that matters.
 """
 import hashlib, json, os, random, shutil, socket, sqlite3, struct, sys, time, zlib
 
@@ -176,7 +178,7 @@ class Side:
         rename(source, f)
 
     def apply(self, n, ops, undo, undone):
-        if self.variant == 'single' and self.held(): self.checkpoint()
+        if self.variant in ('single', 'double') and self.held(): self.checkpoint()
         void = [v for v in undone if v in self.held()]
         blob = b''; plan = []
         for p, b in ops.items():
@@ -223,16 +225,22 @@ class Side:
                     for f in (self.live(p), f'{self.work(n)}{i}.old'):
                         if os.path.exists(f):
                             with open(f, 'r+b') as h: flush_soft(h)
-        go = self.held() if self.variant in ('early', 'single') else self.flushed
+        if self.variant == 'double' and self.fresh:
+            self.commit('insert or replace into oldest select 1, coalesce((select n from oldest), 0)')
+            pad = self.data + 'pad'; k = next((k for k in (0, 1) if os.path.exists(f'{pad}{k}')), None)
+            if k is None: k = 0; write(pad + '0', b'x')
+            for _ in range(200): rename(f'{pad}{k}', f'{pad}{1 - k}'); k = 1 - k
+            with open(f'{pad}{k}', 'r+b') as h: h.write(b'x'); flush_soft(h)
+        go = self.held() if self.variant in ('early', 'single', 'double') else self.flushed
         oldest = min((n for n in self.held() if n not in go), default=max(self.held(), default=0) + 1)
-        self.db.execute('pragma synchronous=full'); self.db.execute('begin')
-        self.db.execute('insert or replace into oldest values(1, max(?, coalesce((select n from oldest), 0)))', (oldest,))
-        self.db.execute('commit'); self.db.execute('pragma synchronous=normal')
+        self.commit('insert or replace into oldest values(1, max(?, coalesce((select n from oldest), 0)))', oldest)
         for n in self.released:
             self.ring.used.pop(n, None)
             if self.variant == 'newfile' and os.path.exists(f'{self.ring.path}/{n}'): os.remove(f'{self.ring.path}/{n}')
         for n, ops in go.items(): self.release(n, ops)
-        self.released = list(go); self.flushed = {} if self.variant in ('early', 'single') else self.fresh; self.fresh = {}
+        self.released = list(go); self.flushed = {} if self.variant in ('early', 'single', 'double') else self.fresh; self.fresh = {}
+    def commit(self, q, *a):                                             # with a flush of the whole device
+        self.db.execute('pragma synchronous=full'); self.db.execute('begin'); self.db.execute(q, a); self.db.execute('commit'); self.db.execute('pragma synchronous=normal')
     def settle(self):
         for _ in range(3): self.checkpoint()
     def release(self, n, ops):

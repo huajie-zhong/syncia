@@ -15,7 +15,7 @@ def one(seed, root, variant='', batches=25):
     side.checkpoint(); end = rng.randint(6, batches); stops = {rng.randint(1, end) for _ in range(3)}
     for n in range(1, end + 1):
         ops, undo = script.batches[n]
-        if variant == 'single' and side.held(): snaps = {}; last = n - 1
+        if variant in ('single', 'double') and side.held(): snaps = {}; last = n - 1
         if side.apply(n, ops, undo, undone): undone.append(n)
         if n in stops: side.checkpoint(); snaps = {}; last = n           # what a checkpoint flushed cannot be forgotten
         snaps[n] = f'{root}/{n}'; shutil.copytree(live, snaps[n], ignore=shutil.ignore_patterns('packs'))

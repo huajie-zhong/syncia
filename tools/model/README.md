@@ -1,6 +1,6 @@
 # Checking the rules
 
-**Superseded by `verify/`** for agreement, recovery and restores. Still needed here: `worktrees.py`, `moves.py` (6 actions still bring a deleted file back: open), `closing.py`.
+**Superseded by `verify/`** for agreement, recovery and restores. Still needed here: `worktrees.py`, `moves.py` (clean up to 6 actions, 3.7 million states), `closing.py`.
 
 Small models that try every order of events within a bound. The rules are in design/spec/consistency.md.
 
