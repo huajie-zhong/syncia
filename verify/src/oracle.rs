@@ -31,6 +31,8 @@ impl Oracle {
         if let (true, Some(m)) = (self.all[old as usize].loose, self.all[old as usize].undoes) { if self.follows(new, self.all[old as usize].parents[0], l) || self.follows(new, m, l) { return true } }
         // the same text written independently on both: whoever continues from one of them has seen the text of the other
         if self.content(old) != 0 && (0..=new).any(|z| self.all[z as usize].path == self.all[old as usize].path && self.content(z) == self.content(old) && self.from(new, z) && !self.from(old, z) && !self.from(z, old)) { return true }
+        // a decision that only confirmed a version which `new` was made from, against one that `new` has nothing of (`chose` in Syncia.tla)
+        let o = &self.all[old as usize]; if o.joined && o.parents.iter().any(|&w| self.content(w) == o.content && self.from(new, w) && o.parents.iter().all(|&q| self.content(q) == o.content || !self.from(new, q) || self.from(w, q))) { return true }
         // taken back to a text that the other side had already received, or received later
         if self.content(old) != 0 && (0..old).any(|z| self.content(z) == self.content(old) && self.all[z as usize].seen == [true; 2] && self.from(old, z) && self.from(new, z) && !self.between(old, z).any(|v| self.from(new, v))) { return true }
         self.from(new, old) || self.all[old as usize].undoes.is_some_and(|m| self.from(new, m) && (self.all[old as usize].loose || !self.between(old, m).any(|v| self.from(new, v))))

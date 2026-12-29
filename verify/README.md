@@ -41,6 +41,27 @@ Same protocol, same mistakes, on the same machine (4 cores). "Counter bug": comp
 | cargo-mutants 27.1 | changes the code by itself | used |
 | turmoil 0.7, madsim 0.2, loom, shuttle | read, not run. They simulate the network and clock of async code, or threads; turmoil's docs say that rename durability is not covered, and that is where most gaps were | look again when there is async or threaded code |
 
+## Mistakes made on purpose
+
+**44 entries by hand** (`mutations.rs`), 36 found by a fresh search within 3 million runs each. The other 8:
+
+| Not found | Why |
+|---|---|
+| `count`, `open`, `decided` | Real holes that the random search reaches rarely or never. TLC, one in about 20 million runs, and Proptest found them; a kept case catches each now |
+| `reuse`, `trust` | A second check stops the damage. With both checks off, `count+trust` and `reuse+trust` are found |
+| `choice`, `choice+trust` | The next sync makes a checkpoint anyway; until then the result is the decision or a card |
+| `putback` | Found once by an earlier version. Since recovery records every durable batch, no way to it is known |
+
+**327 by cargo-mutants**, of which 35 do not compile. The 2-second tests catch 259 of 292, a search of 2 million runs 9 more. The remaining 24:
+
+| Number | What they change | Meaning |
+|---|---|---|
+| 9 | only more questions, code of planted mistakes, or a check that is done again later | harmless |
+| 4 | the `putback` rule | see above |
+| 4 | what a card stores, or where a refused version goes at first | the next sync or the release corrects it |
+| 2 | the shared memory of deleted files, in rare places | checked by the TLA+ specification |
+| 5 | details of recovery: torn files in a slot, a deletion while recovery runs, refused items | **a real coverage gap:** the search does not reach them often enough |
+
 ## What a clean result means
 
 | Claim | Status |
@@ -68,7 +89,7 @@ What nobody could tell, and what the judge therefore accepts:
 - a file created and deleted within the gap of one swap;
 - a save that was torn by the power cut before it was flushed.
 
-After a restore, lost records or pruning the judge also accepts questions that were not strictly needed.
+After a restore, lost records or pruning, and in one case of a second power cut during recovery, the judge also accepts questions that were not strictly needed.
 
 ## From here to the app
 

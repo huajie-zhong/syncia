@@ -1,6 +1,8 @@
 # Checking the rules
 
-Two small models try every order of events within a bound. The rules are in design/spec/consistency.md.
+**Superseded by `verify/`** for agreement, recovery and restores. Still needed here: `worktrees.py`, `moves.py` (6 actions still bring a deleted file back: open), `closing.py`.
+
+Small models that try every order of events within a bound. The rules are in design/spec/consistency.md.
 
     rustc -O transaction.rs && ./transaction        about a minute; `v` also prints how each violation comes about
     ./transaction 2 1 2 1 20000000                  one larger case: edits on S, edits on R, power cuts, link cuts, most states
