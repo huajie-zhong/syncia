@@ -145,7 +145,8 @@ impl Folder {
     /// When `Tick` is due.
     pub fn next(&self) -> Option<Time> {
         let t = &self.timers;
-        [t.look, t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day].into_iter().flatten().min()
+        // While the other laptop is away no file is read. All of it waits until it is back.
+        [t.look.filter(|_| self.link.is_some()), t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day].into_iter().flatten().min()
     }
     /// Returns what to send.
     pub fn step(&mut self, now: Time, event: Event) -> Vec<Talk> {
@@ -179,7 +180,10 @@ impl Folder {
             Event::Up(link) => {
                 (self.link, self.round, self.running, self.again) = (Some(link), 0, false, true);
                 (self.said, self.theirs) = (None, None);
-                self.fetch.clear()
+                self.fetch.clear();
+                if self.timers.look.is_some() {
+                    self.timers.look = Some(now) // what was saved while it was away
+                }
             }
             Event::Down => {
                 (self.link, self.running) = (None, false);
@@ -231,7 +235,7 @@ impl Folder {
             let answers: Vec<_> = questions.into_iter().filter(same).map(|q| (q.path, keep)).collect();
             self.again |= engine.choose_all(place, &answers)?
         }
-        if due(&mut self.timers.look) {
+        if self.link.is_some() && due(&mut self.timers.look) {
             self.timers.since = None;
             engine.notice(place)?;
             // Also what a question is about can change.
@@ -428,7 +432,7 @@ impl Folder {
         place.open_rows().into_iter().filter_map(question).collect()
     }
     pub fn denied(&self) -> Vec<Path> {
-        self.on.iter().flat_map(|(place, _)| place.denied().cloned()).collect()
+        self.on.iter().flat_map(|(place, _)| place.denied()).collect()
     }
 }
 

@@ -185,9 +185,9 @@ impl Place {
     pub fn error(&self) -> Option<Error> {
         self.error.borrow_mut().take()
     }
-    /// Files that Syncia leaves alone for now, because a program locks them or they belong to somebody else.
-    pub fn denied(&self) -> impl Iterator<Item = &Path> {
-        self.denied.iter()
+    /// Files and folders that Syncia leaves alone for now, because a program locks them or they belong to somebody else.
+    pub fn denied(&self) -> Vec<Path> {
+        self.denied.iter().cloned().chain(self.root.unread.iter().map(|p| Path::new(p))).collect()
     }
     /// An answer about one file. If it is the person's, and it cannot be read now, it looks as it did last time: an
     /// error must never look like a deletion. Any other such file is as good as none.

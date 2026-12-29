@@ -122,6 +122,8 @@ fn a_day() {
     w.connect(false);
     w.save(0, "two", "mine");
     w.save(1, "two", "yours");
+    // Until the connection is back, no file is looked at.
+    assert!(w.folders.iter().all(|f| f.next().unwrap() > w.now + Duration::from_secs(600)));
     w.wait(Duration::from_secs(60));
     assert!(!w.folders[0].done());
     w.connect(true);
