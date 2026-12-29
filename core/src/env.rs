@@ -66,7 +66,8 @@ pub enum Changes {
     Some(Vec<Path>),
 }
 
-/// The file system. Nothing is durable before `flush`, and on NTFS not even then: see `harden`.
+/// The file system. A file of the person that cannot be read now looks as it did when the core last saw it, never as if
+/// it were deleted. Nothing is durable before `flush`, and on NTFS not even then: see `harden`.
 pub trait Disk {
     type Body: Body;
     /// First waits until every change made before this call has been reported.

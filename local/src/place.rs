@@ -1,11 +1,11 @@
 //! One laptop: the synced folder and what Syncia keeps beside it.
 use crate::{
-    files::{absolute, ignore_lease_signal, Body, Clock, Lease, Tree},
+    files::{absolute, boot, flush_dir, prepare_program, Body, Clock, Lease, Renamed, Tree},
     packs::{self, Packs},
     records::Records,
     Error, Result,
 };
-use std::{cell::RefCell, collections::HashMap, fs, path::Path as File, time::Duration};
+use std::{cell::RefCell, collections::{BTreeSet, HashMap}, fs, path::Path as File, time::Duration};
 use syncia_core::{At, Change, Changes, Disk, Engine, Env, Hash, Head, Id, Moved, Pack, Past, Path, Res, Row, Seen, Side, Sig, Stop, Store};
 
 #[derive(Clone, Copy, Debug)]
@@ -33,25 +33,24 @@ pub struct Place {
     fine: bool,
     /// Where files went in history.
     kept: HashMap<u64, Vec<u8>>,
+    /// Files that could not be read or moved when Syncia last tried.
+    denied: BTreeSet<Path>,
     /// Set once, and from then on nothing is done any more.
     error: RefCell<Option<Error>>,
     _alone: fs::File,
 }
 
-fn boot() -> Result<Vec<u8>> {
-    Ok(fs::read("/proc/sys/kernel/random/boot_id")?)
-}
 fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
-    let n = rustix::rand::getrandom(&mut bytes[..], rustix::rand::GetRandomFlags::empty())?;
-    if n == N { Ok(bytes) } else { Err(Error::new("no random numbers")) }
+    getrandom::fill(&mut bytes).map_err(Error::new)?;
+    Ok(bytes)
 }
 
 impl Place {
     /// `side` is made if it is not there. If only the database is gone, everything else that Syncia knew goes too:
     /// without records nothing says which batches are finished.
     pub fn open(root: &File, side: &File, options: Options) -> Result<Self> {
-        ignore_lease_signal();
+        prepare_program();
         fs::create_dir_all(side)?;
         let (root, side) = (absolute(root)?, absolute(side)?);
         if side.starts_with(&root) || root.starts_with(&side) {
@@ -70,7 +69,7 @@ impl Place {
                     }
                 }
                 Packs::create(&file, options.packs, random()?)?;
-                fs::File::open(&side)?.sync_all()?;
+                flush_dir(&side)?;
                 Records::create(&at)?
             }
         };
@@ -90,7 +89,7 @@ impl Place {
         if root.device()? != side.device()? {
             return Err(Error::new("Syncia's own folder must be on the same file system as the synced one"));
         }
-        Ok(Place { root, side, packs, records, options, crashed, clock, fine, kept: HashMap::new(), error: RefCell::new(None), _alone: alone })
+        Ok(Place { root, side, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), error: RefCell::new(None), _alone: alone })
     }
     /// Repairs what was interrupted. Until that is done, a power cut before it still counts as one.
     pub fn start(&mut self, me: Side) -> Res<Engine> {
@@ -126,6 +125,27 @@ impl Place {
     pub fn error(&self) -> Option<Error> {
         self.error.borrow_mut().take()
     }
+    /// Files that Syncia leaves alone for now, because a program locks them or they belong to somebody else.
+    pub fn denied(&self) -> impl Iterator<Item = &Path> {
+        self.denied.iter()
+    }
+    /// An answer about one file. If it is the person's, and it cannot be read now, it looks as it did last time: an
+    /// error must never look like a deletion. Any other such file is as good as none.
+    fn answer<T>(&mut self, at: &At, r: Result<T>, before: impl FnOnce(Option<Seen>) -> T) -> Res<T> {
+        let r = match (r, at) {
+            (Err(e), At::Live(path)) if e.one_file => {
+                self.denied.insert(path.clone());
+                self.records.row(path).map(|row| before(row.seen))
+            }
+            (Err(e), _) if e.one_file => Ok(before(None)),
+            (r, At::Live(path)) => {
+                self.denied.remove(path);
+                r
+            }
+            (r, _) => r,
+        };
+        self.keep_error(r.map_err(|e| Error { what: format!("{at:?}: {e}"), ..e }))
+    }
     fn keep_error<T>(&self, r: Result<T>) -> Res<T> {
         let mut error = self.error.borrow_mut();
         if error.is_some() {
@@ -147,7 +167,7 @@ impl Place {
     }
     /// The signature, if any later write would give another one.
     fn settled(&self, sig: Sig) -> Result<Option<Sig>> {
-        Ok((self.fine || sig.modified.max(sig.changed) < self.clock.now()?).then_some(sig))
+        Ok((self.fine || self.clock.after(sig.modified.max(sig.changed))?).then_some(sig))
     }
 
     /// The tree and the name below it.
@@ -165,13 +185,18 @@ impl Place {
         })
     }
 
+    /// On Windows nobody can open the file for writing while Syncia reads it alone, so that is only done with files
+    /// that were taken out already.
+    fn alone(at: &At) -> bool {
+        cfg!(unix) || matches!(at, At::Old(..) | At::Kept(_))
+    }
     /// One state of the file that really existed. The flag is false if it changed all the time.
     fn steady(&mut self, at: &At) -> Result<Option<(Option<Sig>, Vec<u8>, bool)>> {
         let start = std::time::Instant::now();
         loop {
             let (tree, path) = self.find(at)?;
             let Some(file) = tree.read(&path)? else { return Ok(None) };
-            if let Lease::Held(lease) = file.lease()? {
+            if let (true, Lease::Held(lease)) = (Self::alone(at), file.lease()?) {
                 let (sig, bytes) = (file.sig()?, file.read()?);
                 if lease.undisturbed() {
                     return Ok(Some((self.settled(sig)?, bytes, true)));
@@ -197,8 +222,10 @@ impl Place {
         let (tree, a) = self.find(from)?;
         let Some(before) = tree.stat(&a)? else { return Ok(Moved::No) };
         let b = self.find(to)?.1;
-        if !self.rename_path(from, &a, to, &b)? {
-            return Ok(Moved::No);
+        match self.rename_path(from, &a, to, &b)? {
+            Renamed::Yes => {}
+            Renamed::No => return Ok(Moved::No),
+            Renamed::Busy => return Ok(Moved::Busy),
         }
         let (tree, b) = self.find(to)?;
         let now = tree.stat(&b)?;
@@ -210,12 +237,16 @@ impl Place {
             None => None,
         }))
     }
-    fn rename_path(&mut self, from: &At, a: &[u8], to: &At, b: &[u8]) -> Result<bool> {
-        match (matches!(from, At::Live(_)), matches!(to, At::Live(_))) {
+    fn rename_path(&mut self, from: &At, a: &[u8], to: &At, b: &[u8]) -> Result<Renamed> {
+        let r = match (matches!(from, At::Live(_)), matches!(to, At::Live(_))) {
             (true, true) => self.root.rename(a, None, b),
             (false, false) => self.side.rename(a, None, b),
             (true, false) => self.root.rename(a, Some(&mut self.side), b),
             (false, true) => self.side.rename(a, Some(&mut self.root), b),
+        };
+        match r {
+            Err(e) if e.one_file => Ok(Renamed::Busy),
+            r => r,
         }
     }
     /// The folder of a batch goes with its last file.
@@ -233,14 +264,21 @@ impl Place {
         let to = At::Kept(n);
         for again in 1.. {
             let b = if again == 1 { day.clone() } else { [&day[..], format!("~{again}").as_bytes()].concat() };
-            if self.rename_path(from, &a, &to, &b)? {
-                self.kept.insert(n, b);
-                self.tidy(from)?;
-                return Ok(Some(to));
+            match self.rename_path(from, &a, &to, &b)? {
+                Renamed::Yes => {
+                    self.kept.insert(n, b);
+                    self.tidy(from)?;
+                    return Ok(Some(to));
+                }
+                Renamed::Busy => return Ok(None), // it stays where it is
+                Renamed::No => {}
             }
             let (tree, a) = self.find(from)?;
             if tree.stat(&a)?.is_none() {
                 return Ok(None);
+            }
+            if again > 10_000 {
+                return Err(Error::new("no free name in history"));
             }
         }
         unreachable!()
@@ -315,15 +353,16 @@ impl Disk for Place {
     }
     fn stat(&mut self, at: &At) -> Res<Option<Sig>> {
         let r = self.find(at).and_then(|(tree, path)| tree.stat(&path));
-        self.keep_error(r)
+        let unlike = Sig { size: 0, modified: 0, changed: 0, file: 0 };
+        self.answer(at, r, |seen| seen.map(|s| s.sig.unwrap_or(unlike)))
     }
     fn look(&mut self, at: &At) -> Res<Option<Seen>> {
-        let r = self.steady(at);
-        Ok(self.keep_error(r)?.map(|(sig, bytes, _)| Seen { sig, hash: Hash(*blake3::hash(&bytes).as_bytes()) }))
+        let r = self.steady(at).map(|x| x.map(|(sig, bytes, _)| Seen { sig, hash: Hash(*blake3::hash(&bytes).as_bytes()) }));
+        self.answer(at, r, |seen| seen)
     }
     fn read(&mut self, at: &At) -> Res<Option<Body>> {
-        let r = self.steady(at);
-        Ok(self.keep_error(r)?.filter(|x| x.2).map(|x| Body::new(x.1)))
+        let r = self.steady(at).map(|x| x.filter(|x| x.2).map(|x| Body::new(x.1)));
+        self.answer(at, r, |_| None)
     }
     fn write(&mut self, at: &At, body: &Body) -> Res<()> {
         let r = self.find(at).and_then(|(tree, path)| tree.write(&path, body.bytes()));
@@ -354,7 +393,7 @@ impl Disk for Place {
             Some(file) => Ok(matches!(file.lease()?, Lease::Refused)),
             None => Ok(false),
         });
-        self.keep_error(r)
+        self.answer(at, r, |_| true)
     }
     fn damaged(&mut self, at: &At, body: &Body) -> Res<bool> {
         let r = self.try_damaged(at, body);
@@ -368,9 +407,9 @@ impl Disk for Place {
         let r = self.flush_files();
         self.keep_error(r)
     }
-    /// ext4 keeps what was flushed once (measured, `tools/powercut`).
     fn harden(&mut self) -> Res<()> {
-        self.keep_error(Ok(()))
+        let r = self.side.harden();
+        self.keep_error(r)
     }
 
     fn packs(&mut self) -> Vec<u64> {

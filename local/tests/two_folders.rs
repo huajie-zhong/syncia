@@ -207,7 +207,7 @@ fn tree(top: &File) -> BTreeMap<String, String> {
             if at.is_dir() {
                 left.push(at)
             } else {
-                out.insert(at.strip_prefix(top).unwrap().to_str().unwrap().into(), String::from_utf8_lossy(&fs::read(&at).unwrap()).into());
+                out.insert(at.strip_prefix(top).unwrap().to_str().unwrap().replace('\\', "/"), String::from_utf8_lossy(&fs::read(&at).unwrap()).into());
             }
         }
     }
@@ -461,6 +461,64 @@ fn collide(kind: u64, rounds: u64) {
     println!("kind {kind}: {rounds} landings, {asked} questions, a sync takes {slowest:?}")
 }
 
+/// A file that nobody may read or move is neither lost nor deleted on the other laptop, and the rest goes on.
+#[test]
+fn locked_files() {
+    let mut p = Pair::new(false);
+    for name in ["theirs changes", "mine changes", "new", "free"] {
+        if name != "new" {
+            p.save(1, name, "old");
+        }
+    }
+    p.sync();
+    p.save(1, "new", "made");
+    p.save(1, "mine changes", "edited");
+    p.save(0, "theirs changes", "arrives");
+    p.save(0, "free", "arrives");
+    let locked: Vec<_> = ["theirs changes", "mine changes", "new"].iter().map(|name| Locked::new(&p.laptops[1].root.join(name))).collect();
+    if locked.iter().any(|l| l.is_none()) {
+        return; // root may read everything
+    }
+    p.sync();
+    assert_eq!(p.text(0, "mine changes").as_deref(), Some("old"), "not deleted");
+    assert_eq!(p.text(0, "new"), None);
+    assert_eq!(p.laptops[1].on.as_ref().unwrap().0.denied().count(), 3);
+    drop(locked);
+    assert_eq!(p.text(1, "theirs changes").as_deref(), Some("old"));
+    assert_eq!(p.text(1, "free").as_deref(), Some("arrives"));
+    p.sync();
+    assert_eq!(p.files(0), p.files(1));
+    assert_eq!(p.files(0).into_values().collect::<Vec<_>>(), ["arrives", "edited", "made", "arrives"]);
+    assert!(p.cards().is_empty() && p.laptops[1].on.as_ref().unwrap().0.denied().count() == 0)
+}
+#[cfg(unix)]
+struct Locked(PathBuf);
+#[cfg(unix)]
+impl Locked {
+    fn new(at: &File) -> Option<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(at, fs::Permissions::from_mode(0)).unwrap();
+        let locked = Locked(at.into());
+        fs::read(at).is_err().then_some(locked)
+    }
+}
+#[cfg(unix)]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644)).unwrap()
+    }
+}
+#[cfg(windows)]
+struct Locked(#[allow(dead_code)] fs::File);
+#[cfg(windows)]
+impl Locked {
+    fn new(at: &File) -> Option<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        Some(Locked(fs::File::options().read(true).share_mode(0).open(at).unwrap()))
+    }
+}
+
 /// `cargo test --release -p syncia-local --test two_folders speed -- --ignored --nocapture`
 #[test]
 #[ignore = "a measurement"]
@@ -487,6 +545,11 @@ fn speed() {
     });
     time("nothing new", round);
 }
+#[cfg(windows)]
+fn cpu() -> Duration {
+    Duration::ZERO
+}
+#[cfg(unix)]
 fn cpu() -> Duration {
     let stat = fs::read_to_string("/proc/self/stat").unwrap();
     let ticks: u64 = stat.rsplit(") ").next().unwrap().split(' ').skip(11).take(2).map(|x| x.parse::<u64>().unwrap()).sum();

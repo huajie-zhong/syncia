@@ -1,60 +1,29 @@
-//! Files and folders by name, without ever following a link out of the synced folder.
+//! Linux: every folder on the way is opened by itself and must not be a link.
+use super::{split, usable, Renamed};
 use crate::Result;
 use rustix::{
     fd::{AsFd, OwnedFd},
     fs::*,
     io::Errno,
 };
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::{collections::BTreeSet, fmt, os::fd::AsRawFd, path::PathBuf, sync::Arc};
-use syncia_core::{Hash, Sig};
+use std::{collections::BTreeSet, os::fd::AsRawFd, path::PathBuf};
+use syncia_core::Sig;
 
-/// A whole file in memory. Its hash is always computed here, never taken from outside.
-#[derive(Clone)]
-pub struct Body {
-    bytes: Arc<[u8]>,
-    hash: Hash,
+pub fn possible(_: &[u8]) -> bool {
+    true
 }
-impl Body {
-    pub fn new(bytes: Vec<u8>) -> Self {
-        let hash = Hash(*blake3::hash(&bytes).as_bytes());
-        Body { bytes: bytes.into(), hash }
-    }
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
+/// Another one after every start of the system.
+pub fn boot() -> Result<Vec<u8>> {
+    Ok(std::fs::read("/proc/sys/kernel/random/boot_id")?)
 }
-impl syncia_core::Body for Body {
-    fn hash(&self) -> Hash {
-        self.hash
-    }
-}
-impl fmt::Debug for Body {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{:?}, {} bytes", self.hash, self.bytes.len())
-    }
-}
-impl Serialize for Body {
-    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.serialize_bytes(&self.bytes)
-    }
-}
-impl<'de> Deserialize<'de> for Body {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        struct Bytes;
-        impl serde::de::Visitor<'_> for Bytes {
-            type Value = Body;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("the bytes of a file")
-            }
-            fn visit_bytes<E>(self, bytes: &[u8]) -> std::result::Result<Body, E> {
-                Ok(Body::new(bytes.to_vec()))
-            }
-        }
-        d.deserialize_bytes(Bytes)
-    }
+pub fn flush_dir(at: &std::path::Path) -> Result<()> {
+    Ok(std::fs::File::open(at)?.sync_all()?)
 }
 
+/// The file belongs to somebody else.
+pub fn only_this(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::EACCES | libc::EPERM))
+}
 /// `None` instead of an error if there is no such file, or if something else has its name.
 fn found<T>(r: rustix::io::Result<T>) -> Result<Option<T>> {
     match r {
@@ -80,13 +49,6 @@ pub struct Tree {
 }
 const DIR: OFlags = OFlags::DIRECTORY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 
-fn split(path: &[u8]) -> (&[u8], &[u8]) {
-    match path.iter().rposition(|&b| b == b'/') {
-        Some(i) => (&path[..i], &path[i + 1..]),
-        None => (&[], path),
-    }
-}
-
 impl Tree {
     pub fn open(at: &std::path::Path) -> Result<Self> {
         Ok(Tree { top: open(at, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?, files: BTreeSet::new(), dirs: BTreeSet::new() })
@@ -96,6 +58,9 @@ impl Tree {
     }
     /// `make`: missing folders are made. `None`: there is no such folder, or a file has the name of one.
     fn dir(&mut self, path: &[u8], make: bool) -> Result<Option<OwnedFd>> {
+        if !path.is_empty() && !usable(path) {
+            return Ok(None);
+        }
         let mut dir = self.top.try_clone()?;
         let mut done = 0;
         for name in path.split(|&b| b == b'/').filter(|n| !n.is_empty()) {
@@ -119,11 +84,17 @@ impl Tree {
         Ok(Some(dir))
     }
     pub fn stat(&mut self, path: &[u8]) -> Result<Option<Sig>> {
+        if !usable(path) {
+            return Ok(None);
+        }
         let (dir, name) = split(path);
         let Some(dir) = self.dir(dir, false)? else { return Ok(None) };
         Ok(found(statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW))?.filter(regular).map(|s| sig(&s)))
     }
     pub fn read(&mut self, path: &[u8]) -> Result<Option<Open>> {
+        if !usable(path) {
+            return Ok(None);
+        }
         let (dir, name) = split(path);
         let Some(dir) = self.dir(dir, false)? else { return Ok(None) };
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
@@ -177,12 +148,15 @@ impl Tree {
             Err(e) => Err(e.into()),
         }
     }
-    /// Into another tree, or within this one. `false`: the target exists, or the source does not.
-    pub fn rename(&mut self, from: &[u8], other: Option<&mut Tree>, to: &[u8]) -> Result<bool> {
+    /// Into another tree, or within this one.
+    pub fn rename(&mut self, from: &[u8], other: Option<&mut Tree>, to: &[u8]) -> Result<Renamed> {
+        if !usable(from) || !usable(to) {
+            return Ok(Renamed::No);
+        }
         let ((from_dir, from_name), (to_dir, to_name)) = (split(from), split(to));
-        let Some(a) = self.dir(from_dir, false)? else { return Ok(false) };
+        let Some(a) = self.dir(from_dir, false)? else { return Ok(Renamed::No) };
         if !found(statat(&a, from_name, AtFlags::SYMLINK_NOFOLLOW))?.is_some_and(|s| regular(&s)) {
-            return Ok(false); // before any folder is made for it
+            return Ok(Renamed::No); // before any folder is made for it
         }
         let into = |tree: &mut Tree| -> Result<bool> {
             let Some(b) = tree.dir(to_dir, true)? else { return Ok(false) };
@@ -206,7 +180,7 @@ impl Tree {
                 tree.files.insert(to.to_vec());
             }
         }
-        Ok(moved)
+        Ok(if moved { Renamed::Yes } else { Renamed::No })
     }
 
     /// Everything written, moved or removed since the last time.
@@ -228,12 +202,22 @@ impl Tree {
         Ok(())
     }
 
+    /// ext4 keeps what was flushed once (measured, `tools/powercut`).
+    pub fn harden(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Every ordinary file below `path`, in no order.
     pub fn list(&mut self, path: &[u8]) -> Result<Vec<Vec<u8>>> {
         let mut out = vec![];
         let mut left = vec![path.to_vec()];
         while let Some(path) = left.pop() {
-            let Some(dir) = self.dir(&path, false)? else { continue };
+            let dir = match self.dir(&path, false) {
+                Ok(Some(dir)) => dir,
+                Ok(None) => continue,
+                Err(e) if e.one_file => continue,
+                Err(e) => return Err(e),
+            };
             for entry in Dir::read_from(&dir)? {
                 let entry = entry?;
                 let name = entry.file_name().to_bytes();
@@ -317,22 +301,30 @@ impl Drop for Held<'_> {
         let _ = self.0.set(libc::F_UNLCK);
     }
 }
-/// A program that wants to write sends this signal to whoever holds the lease; by default it ends the program.
-pub fn ignore_lease_signal() {
+/// When a program wants to write to a file with a lease, whoever holds it gets a signal, which would end the program.
+pub fn prepare_program() {
     // SAFETY: no handler is run.
     unsafe { libc::signal(libc::SIGIO, libc::SIG_IGN) };
 }
 
 /// The file system's own time: that of a file which was changed just now.
-pub struct Clock(std::fs::File);
+pub struct Clock {
+    file: std::fs::File,
+    last: std::cell::Cell<i64>,
+}
 impl Clock {
     pub fn new(at: &std::path::Path) -> Result<Self> {
-        Ok(Clock(std::fs::File::create(at)?))
+        Ok(Clock { file: std::fs::File::create(at)?, last: 0.into() })
     }
     pub fn now(&self) -> Result<i64> {
         let now = Timespec { tv_sec: 0, tv_nsec: UTIME_NOW };
-        futimens(&self.0, &Timestamps { last_access: now, last_modification: now })?;
-        Ok(sig(&fstat(&self.0)?).changed)
+        futimens(&self.file, &Timestamps { last_access: now, last_modification: now })?;
+        self.last.set(sig(&fstat(&self.file)?).changed);
+        Ok(self.last.get())
+    }
+    /// It is later than `time`. Asks the file system only if the last answer does not say so already.
+    pub fn after(&self, time: i64) -> Result<bool> {
+        Ok(time < self.last.get() || time < self.now()?)
     }
     /// Two changes never get the same time, if somebody looked in between: Linux 6.13 and later.
     pub fn fine(&self) -> Result<bool> {

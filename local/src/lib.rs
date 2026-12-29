@@ -1,5 +1,5 @@
 //! What the core needs from this laptop: files, batches and records. The simulator in `verify/` says what each of
-//! these must promise; here they are made of real files. Linux only so far.
+//! these must promise; here they are made of real files.
 //!
 //! ```text
 //! <root>/...                      the synced folder
@@ -25,36 +25,41 @@ use std::fmt;
 
 /// What went wrong with the disk or the database. The core only learns that it must stop.
 #[derive(Debug)]
-pub struct Error(String);
+pub struct Error {
+    what: String,
+    /// Only this file cannot be used now, because it is locked or belongs to somebody else. Not a reason to stop.
+    one_file: bool,
+}
 impl Error {
     fn new(what: impl fmt::Display) -> Self {
-        Error(what.to_string())
+        Error { what: what.to_string(), one_file: false }
     }
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.what)
     }
 }
 impl std::error::Error for Error {}
-impl From<rustix::io::Errno> for Error {
-    fn from(e: rustix::io::Errno) -> Self {
-        Error(e.to_string())
-    }
-}
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
-        Error(e.to_string())
+        Error { what: e.to_string(), one_file: files::only_this(&e) }
+    }
+}
+#[cfg(unix)]
+impl From<rustix::io::Errno> for Error {
+    fn from(e: rustix::io::Errno) -> Self {
+        std::io::Error::from(e).into()
     }
 }
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
-        Error(format!("database: {e}"))
+        Error::new(format!("database: {e}"))
     }
 }
 impl From<postcard::Error> for Error {
     fn from(e: postcard::Error) -> Self {
-        Error(format!("encoding: {e}"))
+        Error::new(format!("encoding: {e}"))
     }
 }
 type Result<T> = std::result::Result<T, Error>;

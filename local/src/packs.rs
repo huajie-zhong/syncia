@@ -4,12 +4,39 @@
 //! other in it and start again at the front when the end is reached. Each starts on a block of its own:
 //! number, oldest batch still needed, length, checksum, content.
 use crate::{Error, Result};
-use std::{collections::BTreeMap, fs::File, ops::Range, os::unix::fs::FileExt, path::Path};
+use std::{collections::BTreeMap, fs::File, io, ops::Range, path::Path};
 
 const BLOCK: u64 = 4096;
 const HEAD: usize = 8 + 8 + 8 + 32;
 /// 64 MB.
 pub const SIZE: u64 = 64 << 20;
+
+#[cfg(unix)]
+fn write_at(file: &File, bytes: &[u8], pos: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, bytes, pos)
+}
+#[cfg(unix)]
+fn read_at(file: &File, bytes: &mut [u8], pos: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, bytes, pos)
+}
+#[cfg(windows)]
+fn write_at(file: &File, mut bytes: &[u8], mut pos: u64) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let n = std::os::windows::fs::FileExt::seek_write(file, bytes, pos)?;
+        (bytes, pos) = (&bytes[n..], pos + n as u64)
+    }
+    Ok(())
+}
+#[cfg(windows)]
+fn read_at(file: &File, mut bytes: &mut [u8], mut pos: u64) -> io::Result<()> {
+    while !bytes.is_empty() {
+        match std::os::windows::fs::FileExt::seek_read(file, bytes, pos)? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            n => (bytes, pos) = (&mut bytes[n..], pos + n as u64),
+        }
+    }
+    Ok(())
+}
 
 pub struct Packs {
     file: File,
@@ -27,10 +54,10 @@ impl Packs {
         let mut done = 0;
         while done < size {
             let n = (size - done).min(zeros.len() as u64);
-            file.write_all_at(&zeros[..n as usize], done)?;
+            write_at(&file, &zeros[..n as usize], done)?;
             done += n
         }
-        file.write_all_at(&key, 0)?;
+        write_at(&file, &key, 0)?;
         file.sync_all()?;
         Ok(())
     }
@@ -41,7 +68,7 @@ impl Packs {
             return Err(Error::new("the file for batches is damaged"));
         }
         let mut key = [0; 32];
-        file.read_exact_at(&mut key, 0)?;
+        read_at(&file, &mut key, 0)?;
         let mut packs = Packs { file, key, size, live: BTreeMap::new() };
         let mut first = 0;
         let mut pos = BLOCK;
@@ -65,14 +92,14 @@ impl Packs {
     }
     fn read_at(&self, pos: u64) -> Result<Option<(u64, u64, Vec<u8>)>> {
         let mut head = [0; HEAD];
-        self.file.read_exact_at(&mut head, pos)?;
+        read_at(&self.file, &mut head, pos)?;
         let number = |i: usize| u64::from_le_bytes(head[i * 8..i * 8 + 8].try_into().unwrap());
         let (no, oldest, len) = (number(0), number(1), number(2));
         if no == 0 || len > self.size || pos + HEAD as u64 + len > self.size {
             return Ok(None);
         }
         let mut body = vec![0; len as usize];
-        self.file.read_exact_at(&mut body, pos + HEAD as u64)?;
+        read_at(&self.file, &mut body, pos + HEAD as u64)?;
         Ok((self.checksum(&head[..24], &body) == head[24..]).then_some((no, oldest, body)))
     }
 
@@ -94,7 +121,7 @@ impl Packs {
         let sum = self.checksum(&all, body);
         all.extend(sum);
         all.extend(body);
-        self.file.write_all_at(&all, start)?;
+        write_at(&self.file, &all, start)?;
         self.live.insert(no, start..start + need);
         Ok(())
     }
@@ -108,7 +135,7 @@ impl Packs {
         }
         let start = self.live.values().map(|r| r.end).max().unwrap_or(BLOCK);
         let size = start + need;
-        self.file.write_all_at(&vec![0; (size - self.size.min(size)) as usize], self.size)?;
+        write_at(&self.file, &vec![0; (size - self.size.min(size)) as usize], self.size)?;
         self.file.sync_all()?;
         self.size = self.size.max(size);
         Ok(start)
@@ -157,7 +184,7 @@ mod tests {
         packs.add(1, &[1; 9000]).unwrap();
         packs.add(2, &[2; 9000]).unwrap();
         let start = packs.live[&2].start;
-        packs.file.write_all_at(&[0; 100], start + 8192).unwrap();
+        write_at(&packs.file, &[0; 100], start + 8192).unwrap();
         assert_eq!(Packs::open(&at).unwrap().numbers(), [1])
     }
 }
