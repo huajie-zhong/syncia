@@ -64,8 +64,10 @@ impl Oracle {
     pub fn never_was(&mut self, l: usize, p: usize, aside: Tag) { self.side[l].now[p] = self.lift(aside.0, l) }
     /// A power cut undid the deletion that a batch had started from, and the person deleted the file again before Syncia ran: the disk looks as if the batch had never begun.
     pub fn never_there(&mut self, l: usize, p: usize) { let now = self.side[l].now[p]; if let Some(v) = (0..now).rev().find(|&v| { let x = &self.all[v as usize]; x.path == p && x.content == 0 && x.seen == [true; 2] && self.from(now, v) }) { self.side[l].now[p] = v; self.side[l].promised[p] = None } }
-    /// What laptop 0 knows of path p. `heard` false: the version that both became is not known there yet.
-    pub fn tell(&mut self, p: usize, v: u16, heard: bool) { let now = self.side[0].now[p]; if !heard { self.all[now as usize].seen[0] = self.all[now as usize].by == Some(0) && !self.all[now as usize].joined } self.side[0].now[p] = v; self.all[v as usize].seen[0] = true }
+    pub fn knows(&self) -> Vec<bool> { self.all.iter().map(|x| x.seen[0]).collect() }
+    /// Laptop 0 offered version a as the same on both. Until the answer arrives it knows only what it knew before.
+    pub fn unheard(&mut self, p: usize, a: u16, knew: &[bool]) { let now = self.side[0].now[p]; self.all[now as usize].seen[0] = knew.get(now as usize).is_some_and(|&k| k); self.heard(p, a) }
+    pub fn heard(&mut self, p: usize, v: u16) { self.side[0].now[p] = v; self.all[v as usize].seen[0] = true }
     /// After a power cut, a return to the older text looks like a landing that was undone. Only the file's times would tell, and they are not modelled.
     pub fn same_as_undone(&mut self, l: usize, p: usize, base: u8) { let v = self.side[l].now[p]; let x = &mut self.all[v as usize]; if x.content == base && x.undoes.is_some() && x.by == Some(l) { x.loose = true } }
     /// After a power cut l shows what a durable batch was bringing anyway: no matter how it got there, it has landed.
