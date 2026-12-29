@@ -1,6 +1,6 @@
 //! verify quick | deep [seconds] | mutants | hunt <mistake|correct> [seed] [runs] | explore <mistake|correct> [theme|each] [depth] [states] | replay <file|events> [mistake] | record <mistake> <seed>
 use std::{fs, time::Instant};
-use verify::{cases::{self, known}, events::Event, explore, hunt, guide, mutations, sim::World};
+use verify::{cases::{self, known}, events::Event, explore, hunt, guide, sweep, mutations, sim::World};
 fn text(e: &[Event], sep: &str) -> String { e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(sep) }
 fn keep(e: &[Event], why: &str, bug: &str) -> String { let name = if bug.is_empty() { "correct" } else { bug }; let mut n = 1; let f = loop { let f = format!("cases/{name}-{n}.txt"); if !std::path::Path::new(&f).exists() { break f } n += 1 }; fs::write(&f, format!("# mistake: {name}\n# {why}\n{}\n", text(e, "\n"))).unwrap(); f }
 /// One seed range per thread. Prints and keeps what it finds.
@@ -15,6 +15,12 @@ fn every(bug: &'static str, only: &str, depth: Option<usize>, most: usize) -> bo
         let s = Instant::now(); let (n, d, r) = explore::explore(bug, t.1, depth.unwrap_or(t.2), most); let name = if bug.is_empty() { "correct" } else { bug };
         match r { None => println!("{name:16} every order, {:12} nothing up to {d} events, {n} states, {:.1} s", t.0, s.elapsed().as_secs_f32()), Some((e, why)) => { found = true; println!("{name:16} every order, {:12} found, {} events, {n} states, {:.1} s: {why}\n                 {}", t.0, e.len(), s.elapsed().as_secs_f32(), text(&e, ", ")); if bug.is_empty() { println!("                 kept as {}", keep(&e, &why, bug)) } else { return true } } } }
     found
+}
+/// Every single fault at every step, with each continuation.
+fn sweeps(bug: &'static str, threads: u64) -> Option<Vec<Event>> {
+    let t = Instant::now(); let mut n = 0; for after in sweep::afters() { let r: Vec<_> = std::thread::scope(|s| { let after = &after; (0..threads as usize).map(|i| s.spawn(move || sweep::sweep(bug, after, i, threads as usize))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect() });
+        n += r.iter().map(|x| x.0).sum::<u64>(); if let Some((e, why)) = r.into_iter().find_map(|x| x.1) { let (e, why) = hunt::small(bug, &e, &why); println!("{bug:14} sweep: {:.1} s, {} events: {why}\n               {}", t.elapsed().as_secs_f32(), e.len(), text(&e, ", ")); return Some(e) } }
+    println!("{bug:14} sweep: nothing in {n} runs, {:.1} s", t.elapsed().as_secs_f32()); None
 }
 /// Both guided searches on one mistake until one of them finds it.
 fn find(bug: &'static str, secs: u64, threads: u64, save: bool) -> Option<Vec<Event>> {
@@ -38,18 +44,17 @@ fn main() {
         "quick" => cases::replay("cases") & !random("", 1, 1_000_000, threads) & !every("", "race", None, 1_000_000) & !every("", "restore", Some(7), 1_000_000),
         "deep" => { let end = num(2).unwrap_or(600); let t = Instant::now(); let mut ok = cases::replay("cases") & !every("", "each", None, 3_000_000); let mut seed = num(3).unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()) << 24; println!("first seed {seed}"); while ok && t.elapsed().as_secs() < end { ok &= !random("", seed, 4_000_000, threads); seed += 4_000_000 } ok }
         "mutants" => { let (mut left, secs) = (vec![], num(2).unwrap_or(20)); for (m, _) in mutations::ALL { if find(m, secs, threads, false).is_none() { left.push(*m) } } println!("{} of {} mistakes found. Not found: {left:?}", mutations::ALL.len() - left.len(), mutations::ALL.len()); left.iter().all(|m| mutations::SURVIVE.iter().any(|x| x.0 == *m)) }
+        "sweep" => { let mut ok = true; for m in a.get(2).map_or("correct", |s| s).split(',') { let bug = known(m); if sweeps(bug, threads).is_some() { ok = bug != "" } else if bug != "" { ok = false } } ok }
         "find" => { for m in a[2].split(',') { find(known(m), num(3).unwrap_or(20), threads, true); } true }
         "hunt" => !random(known(&a[2]), num(3).unwrap_or(1), num(4).unwrap_or(1_000_000), threads),
         "explore" => !every(known(&a[2]), a.get(3).map_or("each", |s| s), num(4).map(|n| n as usize), num(5).unwrap_or(2_000_000) as usize),
         "effective" => { for (name, aim) in [("swarm", false), ("aimed", true)] { println!("{name:8} {:26} {:>9} {:>9} {:>9}", "", "planned", "happened", "changed"); for (k, n) in guide::effective(aim, 1, num(2).unwrap_or(200_000), 12) { println!("{:8} {k:26} {:9} {:8.0}% {:8.0}%", "", n[0], 100.0 * n[1] as f64 / n[0].max(1) as f64, 100.0 * n[2] as f64 / n[0].max(1) as f64) } } true }
-        "stages" => { let end = std::time::Duration::from_secs(num(3).unwrap_or(10)); let list: Vec<&'static str> = if a[2] == "gaps" { mutations::GAPS.to_vec() } else { vec![known(&a[2])] };
-            for bug in list { let r: Vec<_> = std::thread::scope(|s| [guide::How::Swarm, guide::How::Feedback].map(|h| s.spawn(move || (h, guide::stages(bug, h, 3, end, 12)))).into_iter().map(|h| h.join().unwrap()).collect()); for (h, (n, x)) in r { println!("{bug:14} {:8} {n:9} runs: reached {}, activated {}, spread {}, noticed {}", if h == guide::How::Swarm { "swarm" } else { "directed" }, x[0], x[1], x[2], x[3]) } } true }
         "bench" => bench(&a[2], num(3).unwrap_or(10), num(4).unwrap_or(5), threads),
         "guided" => { let end = num(3).unwrap_or(60); let seed = num(4).unwrap_or(1); let how = guide::HOWS.iter().find(|h| h.0 == a[2]).expect("swarm, aimed, feedback or snapshot").1; let start = &if num(5) == Some(0) { vec![] } else { cases::all("cases") }; let t = Instant::now();
             let r: Vec<_> = std::thread::scope(|s| (0..threads).map(|i| s.spawn(move || guide::search(how, "", seed * 100 + i, std::time::Duration::from_secs(end), 12, start, u64::MAX))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect()); println!("{} runs, {:.0} s", r.iter().map(|x| x.0).sum::<u64>(), t.elapsed().as_secs_f32());
             for (_, d, x) in &r { if let Some((e, why)) = x { let (s, why) = hunt::small("", e, why); println!("{:.1} s, {} events made {}: {why}\n                 {}\n                 kept as {}", d.as_secs_f32(), e.len(), s.len(), text(&s, ", "), keep(&s, &why, "")) } } r.iter().all(|x| x.2.is_none()) }
         "record" => { let bug = known(&a[2]); let (_, r) = hunt::hunt(bug, num(3).unwrap_or(1), num(4).unwrap_or(3_000_000), 12, &std::sync::atomic::AtomicBool::new(false)); if let Some((_, e, why)) = r { println!("{}", keep(&e, &why, bug)) } true }
-        "replay" => { let text = fs::read_to_string(&a[2]).unwrap_or_else(|_| a[2].replace(", ", "\n")); let mut w = World::new(known(a.get(3).map_or("correct", |s| s)));
+        "replay" => { let text = fs::read_to_string(&a[2]).unwrap_or_else(|_| a[2].replace(", ", "\n")); let mut w = World::new(known(a.get(3).map_or("correct", |s| s))); w.trace = std::env::var("TRACE").is_ok();
             for l in text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) { w.apply(l.parse().unwrap()); println!("{l:44} files {:?} cards {:?} {}", [0, 1].map(|l| [0, 1].map(|p| w.d[l].live(p))), w.cards(), w.wrong.clone().unwrap_or_default()) }
             for l in 0..2 { println!("{l}: {:?}", w.d[l].db()) } println!("{}", w.oracle.show()); let r = w.finish(); println!("end: {r:?}"); r.is_none() }
         _ => { println!("quick | deep [seconds] [seed] | mutants [runs] | hunt <mistake|correct> [seed] [runs] | explore <mistake|correct> [theme|each] [depth] [states] | replay <file|events> [mistake] | record <mistake> [seed]"); false }

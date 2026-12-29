@@ -19,6 +19,8 @@ impl Oracle {
         let s = Side { now: ids.clone(), promised: vec![None; paths] };
         (Oracle { all, side: [s.clone(), s], excused: vec![false; paths], both: vec![false; paths], open_edit: [vec![false; paths], vec![false; paths]], third: false }, ids.into_iter().map(Tag).collect())
     }
+    /// Any tag, for files that are not a person's.
+    pub fn first(&self) -> Tag { Tag(0) }
     pub fn show(&self) -> String { let mut t = String::new(); for (i, v) in self.all.iter().enumerate() { t += &format!("  v{i}: path {} content {} from {:?} by {:?} seen {:?}{}{}\n", v.path, v.content, v.parents, v.by, v.seen, v.undoes.map_or(String::new(), |u| format!(" undoes v{u}")), if v.joined { " joined" } else { "" }) } t + &format!("  now {:?} {:?}", self.side[0].now, self.side[1].now) }
     /// `new` is `old`, or was made from it by a chain of acts of people.
     fn from(&self, new: u16, old: u16) -> bool { let mut todo = vec![new]; let mut i = 0; while i < todo.len() { let v = todo[i]; if v == old { return true } i += 1; let x = &self.all[v as usize]; for &q in &x.parents { if !todo.contains(&q) { todo.push(q) } } } false }

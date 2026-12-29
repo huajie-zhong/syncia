@@ -1,0 +1,200 @@
+//! The first thing after a start, before the watcher and before any message.
+//!
+//! After a power cut there is at most one unfinished batch. It is finished file by file, only where the disk shows
+//! exactly the steps of a swap. Everything else stays as it is, and what differs from the records is doubted. A power
+//! cut may come at any step of this too.
+use crate::{engine::Engine, env::*, land::*, planted::planted, record::*, types::*};
+use std::collections::BTreeSet;
+
+impl Engine {
+    pub(crate) fn recover<E: Env>(&mut self, env: &mut E) -> Res<()> {
+        if !planted("unflushed") {
+            // If only the program ended, what it wrote is there but may not be on disk yet.
+            env.flush_records()?;
+            env.flush_packs()?
+        }
+        let crashed = env.crashed();
+        let pack = self.unfinished(env);
+        let mut draft = Draft::new(env);
+
+        // Saves that went into an old file, before anything leaves its slot. Not noted yet means that nobody had time
+        // to do anything after them.
+        let mut came = vec![];
+        for (i, item) in pack.iter().flat_map(|p| p.items.iter().enumerate()) {
+            let old = At::Old(pack.as_ref().unwrap().no, i as u32);
+            came.push(self.unknown(env, None, &old, &item.path)?.is_some())
+        }
+        if self.late_saves(env, &mut draft)? {
+            self.commit(env, draft)?;
+            self.flush_records(env)?;
+            draft = Draft::new(env)
+        }
+
+        let mut left = vec![];
+        if let Some(pack) = &pack {
+            left = self.finish_batch(env, &mut draft, pack, crashed, &came)?
+        }
+        self.walk(env, &mut draft, crashed && !planted("noask"))?;
+        for (path, hash) in left {
+            let mut row = draft.row(env, &path);
+            row.lose(hash); // the sender was told that this one is safe
+            draft.put(&path, row)
+        }
+        if let (true, Some(pack)) = (planted("forget"), &pack) {
+            let mut early = Draft::new(env);
+            early.head().released = pack.no;
+            draft.head().released = pack.no;
+            self.commit(env, early)?;
+            env.flush_records()?
+        }
+        self.flush_all(env, Some(draft))?;
+        match pack {
+            Some(pack) => self.give_up(env, pack.no),
+            None => Ok(()),
+        }
+    }
+
+    /// Returns the new versions that could not be put in place.
+    fn finish_batch<E: Env>(&mut self, env: &mut E, draft: &mut Draft, pack: &Pack<E::Body>, crashed: bool, came: &[bool]) -> Res<Vec<(Path, Hash)>> {
+        let recorded = env.points().contains(&pack.id);
+        let mut results = vec![];
+        let mut left = vec![];
+        let go = crashed || !recorded && !planted("stopped");
+        let began = env.stat(&At::Ready(pack.no))?.is_some();
+        if go && !began {
+            self.prepare(env, pack)?
+        }
+        for (i, item) in pack.items.iter().enumerate() {
+            let slot = Slot::new(pack.no, i, item);
+            let row = env.row(&item.path);
+            // Recorded, but not as landed: it was refused, or decided since.
+            let asked = (row.card.is_some() || recorded && row.agreed != Some(slot.new)) && !planted("asked");
+            // It was in use and went back, or was about to.
+            let waits = recorded && row.card.is_none() && row.agreed == Some(slot.base) && slot.base != slot.new;
+            if crashed && waits && !item.refused && !planted("waits") {
+                if env.look(&slot.live)?.is_none() && env.look(&slot.old)?.map(|s| s.hash) == slot.base {
+                    env.rename(&slot.old, &slot.live)?;
+                }
+                continue;
+            }
+            let done = item.refused || !go || self.finish(env, item, &slot, began, asked, came[i])?;
+            if let (false, Some(hash)) = (done, slot.new) {
+                left.push((item.path.clone(), hash))
+            }
+            results.push((item.path.clone(), slot.new, if done && !item.refused { Got::Landed } else { Got::Changed(slot.new) }))
+        }
+        // If the records are older than the batch, it cannot be written on top of them. The files are compared then.
+        if !recorded && (env.head().point == pack.after || planted("behind")) {
+            let batch = Offer { id: pack.id, whole: false, notes: vec![], puts: vec![] };
+            draft.record(env, self.me, &batch, &results)
+        }
+        Ok(left)
+    }
+
+    /// One file of an interrupted batch. `false`: the disk shows something that no swap leaves behind.
+    fn finish<E: Env>(&mut self, env: &mut E, item: &PackItem<E::Body>, slot: &Slot, began: bool, asked: bool, came: bool) -> Res<bool> {
+        let hash = |seen: Option<Seen>| seen.map(|s| s.hash);
+        let mut here = hash(env.look(&slot.live)?);
+        let old = hash(env.look(&slot.old)?);
+        if here.is_none() && old.is_some() && old != slot.base && !planted("out") {
+            if came {
+                env.rename(&slot.old, &slot.live)?; // somebody's save came out, and the power went before it was put back
+            }
+            return Ok(false);
+        }
+        let fresh = env.stat(&slot.fresh)?.is_some();
+        if here == slot.new && fresh && !asked && !planted("spare") {
+            env.remove(&slot.fresh)?
+        }
+        if here == slot.new || asked {
+            return Ok(true); // a file with an open question is not touched
+        }
+        if let (true, false, Some(new)) = (began, fresh, &item.new) {
+            // The new file had left its slot. What is here now is that file, damaged, or something that came later.
+            let damaged = here.is_some() && env.damaged(&slot.live, new)?;
+            if !damaged && !planted("noprep") {
+                return Ok(false);
+            }
+            if damaged {
+                let aside = env.keep(&slot.live, Some(slot.path))?;
+                if let Some(aside) = aside {
+                    if hash(env.look(&aside)?) != here || env.in_use(&aside)? {
+                        env.rename(&aside, &slot.live)?;
+                        return Ok(false);
+                    }
+                }
+                here = None
+            }
+        }
+        let old = hash(env.look(&slot.old)?);
+        if here.is_some() && old.is_some() {
+            return Ok(false);
+        }
+        if let Some(new) = &item.new {
+            if hash(env.look(&slot.fresh)?) != slot.new {
+                env.write(&slot.fresh, new)? // it may be damaged too
+            }
+        }
+        if here.is_some() {
+            return Ok(matches!(self.swap(env, slot, &mut vec![])?, Swap::Done));
+        }
+        if old.is_none() && slot.base.is_some() && !planted("missing") {
+            return Ok(false); // deleted after the power cut
+        }
+        Ok(matches!(env.rename(&slot.fresh, &slot.live)?, Moved::Done(_)))
+    }
+
+    /// Looks at every file once. After a crash, whatever the records do not explain is doubted.
+    fn walk<E: Env>(&mut self, env: &mut E, draft: &mut Draft, doubting: bool) -> Res<()> {
+        let (Changes::All(files) | Changes::Some(files)) = env.changes()?;
+        let mut paths: BTreeSet<Path> = files.into_iter().collect();
+        paths.extend(env.rows().into_iter().map(|r| r.0));
+        paths.extend(draft.change.rows.keys().cloned());
+        for path in paths {
+            let now = self.now(env, &path)?;
+            let before = draft.row(env, &path).here();
+            draft.saw(env, &path, now);
+            if doubting {
+                self.doubt(env, draft, &path, before)
+            }
+        }
+        Ok(())
+    }
+    /// `before`: what was here when Syncia last looked before the crash.
+    fn doubt<E: Env>(&mut self, env: &E, draft: &mut Draft, path: &Path, before: Version) {
+        let mut row = draft.row(env, path);
+        let here = row.here();
+        let sent = draft.change.head.offer.as_ref().and_then(|o| {
+            let put = o.puts.iter().find(|p| p.path == *path).map(|p| p.new);
+            put.or_else(|| {
+                o.notes.iter().find_map(|n| match n {
+                    Note::Same { path: q, version } if q == path && !planted("base") => Some(*version),
+                    // The other laptop may give up its version for the one that was here.
+                    Note::Decided { path: q, .. } if q == path && !planted("chosen") => Some(before),
+                    _ => None,
+                })
+            })
+        });
+        let should = sent.or(row.agreed);
+        // "Agreed: nothing" also stands for "new, about to be copied", so it does not explain a missing file.
+        let gone = here.is_none() && matches!(row.agreed, Some(Some(_))) && !planted("absent");
+        if should == Some(here) && !gone && !row.doubt {
+            return;
+        }
+        row.doubt |= should != Some(here) || gone;
+        row.choice = None; // the answer was about what was here before
+        // The other laptop may lack that version too, and that would not be agreement. A save that was never confirmed
+        // and went with the power is not worth a question.
+        let had = match here {
+            None => should.flatten(),
+            Some(_) if planted("setback") => None,
+            Some(_) => row.agreed.flatten().filter(|&h| Some(h) != here),
+        };
+        if let (true, Some(hash)) = (row.lost.is_empty() && !planted("vanished"), had) {
+            row.lose(hash)
+        }
+        draft.put(path, row)
+    }
+}
+
+use crate::message::Got;

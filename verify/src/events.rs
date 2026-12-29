@@ -1,28 +1,29 @@
 //! Events as text, how each is carried out, and the check at the end of a run. Every list of events is a valid run;
 //! what does not apply is skipped, so events can be removed freely when a counterexample is made smaller.
-use crate::{protocol, sim::*};
+use crate::sim::*;
 use std::{fmt, str::FromStr};
 #[derive(Clone, Copy, PartialEq, Eq, Hash)] pub enum Event { Save(usize, usize, Act), Sync([Option<(u32, Fault)>; 2]), Restore(usize, usize), LoseDb(usize), Prune(usize), Choose(usize, usize), Power(usize, u8, u8, bool) }
 use Event::*;
 impl World {
-    pub fn cards(&self) -> [bool; PATHS] { std::array::from_fn(|p| (0..2).any(|l| self.d[l].db().rows[p].card())) }
+    pub fn cards(&self) -> [bool; PATHS] { std::array::from_fn(|p| (0..2).any(|l| self.d[l].carded(p))) }
     fn sync(&mut self, plan: Vec<(u32, Fault)>) {
-        self.start(plan); self.running = true; let done = protocol::sync(self).is_ok(); self.running = false; for l in 0..2 { if self.up[l] { self.settled(l) } }
-        if done && !self.interrupted { for p in 0..PATHS { let card = self.cards()[p]; if !card && self.d.iter().all(|d| d.live(p) == 0) { for l in 0..2 { self.oracle.gone_too(l, p) } } let r = self.oracle.met(p, card, self.d.iter().any(|d| d.db().rows[p].ask)); self.fail(r);
-            if !card && self.d[0].live(p) != self.d[1].live(p) { self.fail(Err(format!("path {p} differs after a quiet synchronization and nobody says so"))) }
-            for l in 0..2 { let row = &self.d[l].db().rows[p]; if row.card() && row.held.map_or(0, |b| b.c) != self.d[1 - l].live(p) { self.fail(Err(format!("the card on laptop {l}, path {p} shows something the other laptop does not have"))) } } } }
+        self.start(plan); self.running = true; let done = self.round().is_some(); let interrupted = self.interrupted; self.steps = self.ops; self.running = false; self.start(vec![]); for l in 0..2 { if self.up[l] { self.settled(l) } }
+        if done && !interrupted { for p in 0..PATHS { let card = self.cards()[p]; if !card && self.d.iter().all(|d| d.live(p) == 0) { for l in 0..2 { self.oracle.gone_too(l, p) } } let r = self.oracle.met(p, card, self.d.iter().any(|d| d.row(p).doubt)); self.fail(r);
+            if !card && self.d[0].live(p) != self.d[1].live(p) && !self.d.iter().any(|d| d.held(p)) {      // a file that a program still has open waits
+                self.fail(Err(format!("path {p} differs after a quiet synchronization and nobody says so"))) }
+            for l in 0..2 { if self.d[l].row(p).card.is_some_and(|c| text(c) != self.d[1 - l].live(p)) { self.fail(Err(format!("the card on laptop {l}, path {p} shows something the other laptop does not have"))) } } } }
     }
     pub fn apply(&mut self, e: Event) {
         if self.wrong.is_some() { return } self.remember();
         match e {
-            Save(l, p, a) => self.save(l, p, a), Sync(f) => self.sync(f.into_iter().flatten().collect()), Restore(l, n) => self.restore(l, n), LoseDb(l) => self.lose_db(l), Prune(l) => protocol::prune(&mut self.d[l]), Power(l, f, d, t) => self.power(l, f, d, t),
-            Choose(p, x) => if !(self.d[x].live(p) >= crate::oracle::GARBAGE && self.d[1 - x].live(p) < crate::oracle::GARBAGE) && protocol::choose(self, p, x) { self.oracle.answered(p); for l in 0..2 { if self.d[l].live(p) == 0 { self.oracle.accepts_gone(l, p) } } if self.d[0].live(p) == self.d[1].live(p) && self.oracle.now(p).0 == self.oracle.now(p).1 { return } let c = self.d[x].live(p); let t = self.oracle.choose(p, x, c); self.retag(x, p, t) }
+            Save(l, p, a) => self.save(l, p, a), Sync(f) => self.sync(f.into_iter().flatten().collect()), Restore(l, n) => self.restore(l, n), LoseDb(l) => self.lose_db(l), Prune(l) => { self.with(l, |e, lap| e.forget_oldest(lap)); } Power(l, f, d, t) => self.power(l, f, d, t),
+            Choose(p, x) => if !(self.d[x].live(p) >= crate::oracle::GARBAGE && self.d[1 - x].live(p) < crate::oracle::GARBAGE) && self.choose(p, x) { self.oracle.answered(p); for l in 0..2 { if self.d[l].live(p) == 0 { self.oracle.accepts_gone(l, p) } } if self.d[0].live(p) == self.d[1].live(p) && self.oracle.now(p).0 == self.oracle.now(p).1 { return } let c = self.d[x].live(p); let t = self.oracle.choose(p, x, c); self.retag(x, p, t) }
         }
     }
     /// People stop, faults stop: everything must come to an end, with equal files after all questions are answered.
     pub fn finish(&self) -> Option<String> {
         let mut w = self.clone(); for d in &mut w.d { d.close() } for _ in 0..2 { w.apply(Sync([None; 2])) }
-        for p in 0..PATHS { w.apply(Choose(p, self.next as usize % 2)); w.apply(Choose(p, 1 - self.next as usize % 2)) } for _ in 0..2 { w.apply(Sync([None; 2])) }
+        for p in 0..PATHS { for x in [self.next as usize % 2, 1 - self.next as usize % 2] { if !(0..2).any(|l| w.d[l].row(p).choice.is_some()) { w.apply(Choose(p, x)) } } } for _ in 0..2 { w.apply(Sync([None; 2])) }
         if w.wrong.is_none() && (w.cards() != [false; PATHS] || (0..PATHS).any(|p| w.d[0].live(p) != w.d[1].live(p))) { w.wrong = Some("does not come to rest: files differ or a question returns".into()) } if w.wrong.is_none() { w.wrong = w.untold_save() } w.wrong
     }
 }

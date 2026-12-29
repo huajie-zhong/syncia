@@ -3,9 +3,7 @@ name = "verify"
 version = "0.1.0"
 edition = "2021"
 [dependencies]
+syncia-core = { path = "../core", features = ["planted"] }
+mimalloc = { version = "0.1", default-features = false }
 [dev-dependencies]
 proptest = "1.12"
-[profile.release]
-debug-assertions = true
-[profile.test]
-opt-level = 2

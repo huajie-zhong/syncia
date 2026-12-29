@@ -1,0 +1,9 @@
+[package]
+name = "syncia-core"
+version = "0.1.0"
+edition = "2021"
+description = "Decides and lands. No threads, no clock, no direct access to files."
+
+[features]
+# Mistakes that the simulator switches on to check that it finds them. Without this they do not exist.
+planted = []

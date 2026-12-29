@@ -7,7 +7,7 @@ pub const THEMES: &[(&str, Theme, usize)] = &[("restore", Theme::Restore, 8), ("
 pub fn events(w: &World, t: Theme) -> Vec<Event> {
     use Event::*; let mut v = vec![]; let acts: &[Act] = if matches!(t, Theme::Restore) { &[Act::New] } else { &[Act::New, Act::Delete, Act::First] };
     for l in 0..2 { for &a in acts { v.push(Save(l, 0, a)) } } v.push(Sync([None; 2]));
-    let mut quiet = w.clone(); quiet.apply(Sync([None; 2])); let n = quiet.ops;          // how many places a fault can hit
+    let mut quiet = w.clone(); quiet.apply(Sync([None; 2])); let n = quiet.steps;          // how many places a fault can hit
     if matches!(t, Theme::Restore | Theme::Records | Theme::All) { for l in 0..2 { for i in 0..w.images(l) { v.push(Restore(l, i)) } } }
     if matches!(t, Theme::Records | Theme::All) { for l in 0..2 { v.push(LoseDb(l)); v.push(Prune(l)); v.push(Choose(0, l)) } for k in 0..n { v.push(Sync([Some((k, Fault::Cut)), None])) } }
     if matches!(t, Theme::Power | Theme::PowerTwice | Theme::All) {

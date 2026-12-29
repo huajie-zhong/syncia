@@ -1,0 +1,343 @@
+//! Putting files in place, and the flushes that make it last.
+use crate::{engine::Engine, env::*, message::*, planted::planted, record::*, types::*};
+
+pub(crate) enum Swap {
+    Done,
+    /// Somebody saved first.
+    Edited,
+    /// A program has the file open.
+    Busy,
+}
+
+/// The receiver's work for one item.
+pub(crate) struct Slot<'a> {
+    pub path: &'a Path,
+    pub base: Version,
+    pub new: Version,
+    pub live: At,
+    pub fresh: At,
+    pub old: At,
+}
+impl<'a> Slot<'a> {
+    pub fn new<B: Body>(no: u64, i: usize, item: &'a PackItem<B>) -> Self {
+        let i = i as u32;
+        Slot { path: &item.path, base: item.base, new: item.version(), live: At::Live(item.path.clone()), fresh: At::New(no, i), old: At::Old(no, i) }
+    }
+}
+
+impl Engine {
+    pub(crate) fn commit<E: Env>(&mut self, env: &mut E, draft: Draft) -> Res<()> {
+        self.unflushed = true;
+        self.unsure = true;
+        env.commit(draft.change)
+    }
+    pub(crate) fn flush_records<E: Env>(&mut self, env: &mut E) -> Res<()> {
+        if self.unflushed || self.lazy {
+            env.flush_records()?;
+            (self.unflushed, self.lazy) = (false, false)
+        }
+        Ok(())
+    }
+    fn harden<E: Env>(&mut self, env: &mut E) -> Res<()> {
+        env.harden()?;
+        self.sure = env.head().released;
+        self.unsure = false;
+        Ok(())
+    }
+
+    /// Hash of the file as it is now. Reads it only if it changed since it was last read.
+    pub(crate) fn now<E: Env>(&mut self, env: &mut E, path: &Path) -> Res<Option<Seen>> {
+        let live = At::Live(path.clone());
+        if self.wary && !planted("wary") {
+            return env.look(&live);
+        }
+        let sig = env.stat(&live)?;
+        match env.row(path).seen {
+            Some(seen) if sig.is_some() && seen.sig == sig => Ok(Some(seen)),
+            _ if sig.is_none() => Ok(None),
+            _ => env.look(&live),
+        }
+    }
+    /// Brings the rows of these paths up to date.
+    pub(crate) fn refresh<E: Env>(&mut self, env: &mut E, paths: &[Path]) -> Res<()> {
+        let mut draft = Draft::new(env);
+        for path in paths {
+            let now = self.now(env, path)?;
+            draft.saw(env, path, now)
+        }
+        if draft.is_empty() {
+            return Ok(());
+        }
+        self.commit(env, draft)
+    }
+
+    /// Carries out a batch from the other laptop. Depends only on the batch and on this laptop's own disk, so it does
+    /// not matter how much later it runs.
+    pub(crate) fn receive<E: Env>(&mut self, env: &mut E, batch: Batch<E::Body>) -> Res<Answer> {
+        let Batch { offer, items, memory } = batch;
+        let paths: Vec<Path> = items.iter().map(|i| i.path.clone()).collect();
+        self.refresh(env, &paths)?;
+        let mut results = vec![];
+        let mut seen = vec![];
+        if !items.is_empty() {
+            let items: Vec<_> = items.into_iter().map(|i| self.pack_item(env, i)).collect();
+            let no = self.next_no(env)?;
+            if self.unflushed && !planted("order") {
+                self.flush_records(env)?; // a durable pack must not follow a lost record
+            }
+            let pack = Pack { no, id: offer.id, after: env.head().point, items };
+            env.add_pack(pack.clone())?;
+            env.flush_packs()?;
+            self.prepare(env, &pack)?;
+            for (i, item) in pack.items.iter().enumerate() {
+                let slot = Slot::new(no, i, item);
+                let swap = if item.refused { Swap::Edited } else { self.swap(env, &slot, &mut seen)? };
+                let got = match swap {
+                    Swap::Done => Got::Landed,
+                    Swap::Edited => Got::Changed(slot.new),
+                    Swap::Busy if planted("busy") => Got::Changed(slot.new),
+                    Swap::Busy => Got::Later,
+                };
+                results.push((item.path.clone(), slot.new, got))
+            }
+        }
+        let later = results.iter().any(|r| r.2 == Got::Later);
+
+        let mut draft = Draft::new(env);
+        self.merge(env, &mut draft, &memory, offer.id);
+        draft.record(env, self.me, &offer, &results);
+        for (path, now) in seen {
+            draft.saw(env, &path, now)
+        }
+        draft.log(LogOp::Tell(offer.id, offer.whole));
+        self.commit(env, draft)?;
+        if results.is_empty() || later {
+            // Without a batch on disk that says the same, the records must be.
+            self.flush_records(env)?;
+            if !results.is_empty() {
+                self.harden(env)?
+            }
+        }
+        let open = Open { id: offer.id, whole: offer.whole, puts: results.into_iter().map(|r| (r.0, r.1)).collect() };
+        Ok(self.answer(env, &open))
+    }
+    pub(crate) fn prepare<E: Env>(&self, env: &mut E, pack: &Pack<E::Body>) -> Res<()> {
+        for (i, item) in pack.items.iter().enumerate().filter(|x| !x.1.refused) {
+            if let Some(new) = &item.new {
+                env.write(&At::New(pack.no, i as u32), new)?
+            }
+        }
+        env.ready(pack.no, &pack.items.iter().map(|i| &i.path).collect::<Vec<_>>())
+    }
+    fn pack_item<E: Env>(&self, env: &E, item: Item<E::Body>) -> PackItem<E::Body> {
+        let row = env.row(&item.path);
+        let new = item.new.as_ref().map(|b| b.hash());
+        let refused = !planted("nocheck") && (row.card.is_some() || row.changed() && new != row.here());
+        let base = if planted("trust") { row.agreed.flatten() } else { item.base };
+        PackItem { path: item.path, base, new: item.new, refused }
+    }
+    /// Never the number of anything that is still on disk.
+    fn next_no<E: Env>(&self, env: &mut E) -> Res<u64> {
+        let used = env.leftovers()?.into_iter().map(|at| number(&at)).chain(env.packs().iter().map(|p| p.no)).max().unwrap_or(0);
+        Ok(used.max(env.head().released) + 1)
+    }
+
+    /// Takes the old file out, looks at what came out, puts the new one in. Nothing is ever replaced.
+    pub(crate) fn swap<E: Env>(&mut self, env: &mut E, slot: &Slot, seen: &mut Vec<(Path, Option<Seen>)>) -> Res<Swap> {
+        let now = self.now(env, slot.path)?;
+        seen.push((slot.path.clone(), now));
+        let here = now.map(|s| s.hash);
+        if here == slot.new {
+            env.event(Event::Same(slot.path));
+            if slot.new.is_some() && !planted("spare") {
+                env.remove(&slot.fresh)?
+            }
+            return Ok(Swap::Done);
+        }
+        if here != slot.base && !planted("nocheck") {
+            return Ok(Swap::Edited);
+        }
+        if now.is_some() {
+            match env.rename(&slot.live, &slot.old)? {
+                Moved::Done(_) => {}
+                Moved::Busy => return Ok(Swap::Busy),
+                Moved::No => return self.not_done(env, slot, seen, Swap::Edited),
+            }
+            // Between the last look and the rename there is always a gap, so the file that came out is what counts.
+            let back = if env.in_use(&slot.old)? {
+                Some(Swap::Busy)
+            } else if env.look(&slot.old)?.map(|s| s.hash) != slot.base && !planted("nocheck") {
+                Some(Swap::Edited)
+            } else {
+                None
+            };
+            if let Some(why) = back {
+                env.rename(&slot.old, &slot.live)?;
+                return self.not_done(env, slot, seen, why);
+            }
+        }
+        seen.push((slot.path.clone(), None));
+        if let Some(hash) = slot.new {
+            match env.rename(&slot.fresh, &slot.live)? {
+                Moved::Done(_) if planted("sig") => {
+                    let sig = env.stat(&slot.live)?;
+                    seen.push((slot.path.clone(), Some(Seen { sig, hash })))
+                }
+                Moved::Done(sig) => seen.push((slot.path.clone(), Some(Seen { sig, hash }))),
+                // Somebody created the file in the gap. The new one stays where it is: that is how recovery sees it.
+                _ => return self.not_done(env, slot, seen, Swap::Edited),
+            }
+        }
+        Ok(Swap::Done) // a file created from here on is an edit after this
+    }
+    fn not_done<E: Env>(&mut self, env: &mut E, slot: &Slot, seen: &mut Vec<(Path, Option<Seen>)>, why: Swap) -> Res<Swap> {
+        let now = env.look(&slot.live)?;
+        seen.push((slot.path.clone(), now));
+        Ok(why)
+    }
+
+    /// Files, then records, then once more, because NTFS can lose what was flushed only once.
+    pub(crate) fn flush_all<E: Env>(&mut self, env: &mut E, draft: Option<Draft>) -> Res<()> {
+        if !planted("early") {
+            env.flush()?
+        }
+        if let Some(draft) = draft {
+            self.commit(env, draft)?
+        }
+        self.flush_records(env)?;
+        if !planted("early") {
+            self.harden(env)?
+        }
+        Ok(())
+    }
+    /// Makes what landed last for good. Runs before the next batch, and some seconds after the last one.
+    pub fn checkpoint<E: Env>(&mut self, env: &mut E) -> Res<()> {
+        self.notice(env)?;
+        let mut draft = Draft::new(env);
+        if self.late_saves(env, &mut draft)? {
+            self.commit(env, draft)?
+        }
+        match self.unfinished(env).map(|p| p.no) {
+            Some(no) => {
+                self.flush_all(env, None)?;
+                self.give_up(env, no)
+            }
+            None if self.unsure && !planted("sender") => self.flush_all(env, None),
+            None => Ok(()),
+        }
+    }
+    /// The batch that is not finished on disk. There is never more than one.
+    pub(crate) fn unfinished<E: Env>(&self, env: &mut E) -> Option<Pack<E::Body>> {
+        let released = env.head().released;
+        env.packs().into_iter().filter(|p| p.no > released).next_back()
+    }
+    /// The batch is on disk twice. That it is finished needs no flush: finishing it again changes nothing, as long as
+    /// its old files are in their slots. So they go to history one checkpoint later, when the number is sure.
+    pub(crate) fn give_up<E: Env>(&mut self, env: &mut E, no: u64) -> Res<()> {
+        let sure = if planted("soon") { no } else { self.sure };
+        env.drop_packs(self.sure)?;
+        let packs = env.packs();
+        let mut leave = vec![];
+        let mut stay = vec![];
+        for at in env.leftovers()? {
+            let of = number(&at);
+            if of > sure && packs.iter().any(|p| p.no == of) {
+                continue;
+            }
+            let path = self.slot_path(env, &at)?;
+            if let (At::Old(..), Some(path)) = (&at, &path) {
+                let open = !planted("claim") && env.in_use(&at)?;
+                if open || !planted("slot") && self.unknown(env, None, &at, path)?.is_some() {
+                    stay.push(of);
+                    continue;
+                }
+            }
+            leave.push((at, path))
+        }
+        let mut draft = Draft::new(env);
+        draft.head().released = no;
+        let was = (self.unsure, self.unflushed);
+        self.commit(env, draft)?;
+        (self.unsure, self.unflushed) = was; // losing this only repeats work, so it waits for the next flush
+        self.lazy = true;
+        if planted("early") {
+            env.flush_records()?;
+            env.flush()?
+        }
+        for (at, path) in leave {
+            match at {
+                At::Old(..) => {
+                    env.keep(&at, path.as_ref())?;
+                    self.moved = true
+                }
+                At::Ready(no) if stay.contains(&no) => {}
+                _ => env.remove(&at)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn slot_path<E: Env>(&self, env: &mut E, at: &At) -> Res<Option<Path>> {
+        let At::Old(no, i) = at else { return Ok(None) };
+        let i = *i as usize;
+        if let Some(pack) = env.packs().iter().find(|p| p.no == *no) {
+            return Ok(pack.items.get(i).map(|x| x.path.clone()));
+        }
+        Ok(env.ready_paths(*no)?.get(i).cloned())
+    }
+    /// The content of an old file, if Syncia never saw it: a program that had the file open while it was taken out
+    /// saved into it afterwards. Every version that Syncia took out is in its list.
+    pub(crate) fn unknown<E: Env>(&mut self, env: &mut E, draft: Option<&Draft>, old: &At, path: &Path) -> Res<Version> {
+        let Some(hash) = env.look(old)?.map(|s| s.hash) else { return Ok(None) };
+        let known = env.row(path).agreed == Some(Some(hash))
+            || env.had(path, &hash)
+            || draft.is_some_and(|d| d.had(env, path, &hash))
+            || env.look(&At::Live(path.clone()))?.map(|s| s.hash) == Some(hash);
+        Ok((!known).then_some(hash))
+    }
+    /// Such a save is named in a question.
+    pub(crate) fn late_saves<E: Env>(&mut self, env: &mut E, draft: &mut Draft) -> Res<bool> {
+        if planted("slot") {
+            return Ok(false);
+        }
+        let mut any = false;
+        for at in env.leftovers()? {
+            let Some(path) = self.slot_path(env, &at)? else { continue };
+            if let Some(hash) = self.unknown(env, Some(draft), &at, &path)? {
+                let mut row = draft.row(env, &path);
+                row.lose(hash);
+                draft.put(&path, row);
+                draft.lost_version(env, &path, hash, None);
+                any = true
+            }
+        }
+        Ok(any)
+    }
+
+    /// Drops the oldest part of the list of past versions. Not while a power cut could bring back an old file that
+    /// the list must explain.
+    pub fn forget_oldest<E: Env>(&mut self, env: &mut E) -> Res<bool> {
+        if self.unfinished(env).is_some() || env.past().is_empty() {
+            return Ok(false);
+        }
+        if self.moved {
+            self.flush_all(env, None)?
+        }
+        if !env.leftovers()?.is_empty() {
+            return Ok(false);
+        }
+        self.moved = false;
+        let mut draft = Draft::new(env);
+        draft.log(LogOp::DropOldest);
+        self.commit(env, draft)?;
+        self.flush_records(env)?;
+        Ok(true)
+    }
+}
+
+pub(crate) fn number(at: &At) -> u64 {
+    match at {
+        At::New(no, _) | At::Old(no, _) | At::Ready(no) => *no,
+        At::Live(_) | At::Kept(_) => 0,
+    }
+}

@@ -1,7 +1,7 @@
 //! Mistakes that are built in on purpose. Each one must be found, or a clean result means nothing.
 pub const ALL: &[(&str, &str)] = &[
-    ("count", "compares the number of synchronizations instead of a unique checkpoint (found by review, 28 December, and again by this search and by TLC)"), ("blind", "does not notice that records do not fit together"),
-    ("reuse", "offers a batch again under the same number"), ("nodup", "a batch whose answer was lost is not recognised"), ("choice", "a decision on a card gets no checkpoint of its own"),
+    ("blind", "does not notice that records do not fit together"),
+    ("reuse", "offers a batch again under the same number"), ("nodup", "a batch whose answer was lost is not recognised"),
     ("pending", "ignores a deletion that was not sent yet"), ("content", "looks for deleted contents instead of deleted paths"), ("copy", "always copies a file only one laptop has"), ("pruned", "trusts a shortened list"), ("autodelete", "deletes without asking"),
     ("nocheck", "replaces without looking at the file"), ("gap", "an ordinary rename, which replaces a file created in the gap"),
     ("noflush", "confirms before the pack is on disk"), ("early", "gives packs up before the second flush"), ("forget", "recovery gives packs up before flushing"),
@@ -15,7 +15,10 @@ pub const ALL: &[(&str, &str)] = &[
     ("order", "a batch from the other side becomes durable before the record of what this side sent (found by this search)"),
     ("cardlost", "an open question is forgotten when records do not fit together (found by this search)"),
     ("unsaid", "a confirmed version that both laptops lost in power cuts is dropped without a word (found by this search)"),
-    ("trust", "the receiver replaces its own agreed version, whatever version the batch names"), ("count+trust", ""), ("reuse+trust", ""), ("choice+trust", ""),
+    ("trust", "the receiver replaces its own agreed version, whatever version the batch names"), ("reuse+trust", ""),
+    ("twice", "different answers on the two laptops: one wins without a word"),
+    ("behind", "a batch is recorded on top of records that lost the one before it (found by this search)"), ("chosen", "a power cut takes the version that a person decided for, and that counts as a deletion (found by this search)"), ("waits", "a file that was in use and had to go back stays in its slot after a power cut (found by this search)"), ("wary", "after a power cut a file that looks the same from outside is not read again"), ("sig", "an edit right after a landing is taken for what landed"),
+    ("odd", "the leader guesses the other laptop's row for a path with a question or a doubt"), ("told", "past versions sent in a batch that never arrived count as told"), ("again", "a late answer leaves out what its first copy had told"),
     ("local", "a new file that was deleted before it was sent leaves no trace, so a restored disk brings it back (found by TLC)"),
     ("doubt", "a file that a power cut set back or damaged is copied as new when records do not fit together (found by this search)"),
     ("merge", "each laptop keeps only its own memory of deleted files when records do not fit, so a second restore brings one back (found by this search)"),
@@ -40,16 +43,12 @@ pub const ALL: &[(&str, &str)] = &[
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
 ];
 
-/// Changes by cargo-mutants in recovery that the tests did not notice at first. `stages gaps` shows how far each gets.
-pub const GAPS: &[&str] = &["stopped"];
-
 /// Not found by the guided searches in 12 s each, and why. `mutants` fails if any other mistake is missed.
 pub const SURVIVE: &[(&str, &str)] = &[
     ("stale", "rare: found in 16 s; nothing else depends on it"),
     ("reuse", "the check of the base version makes it harmless; reuse+trust is found"),
-    ("choice", "the next synchronization makes a checkpoint anyway; choice+trust is found"),
     ("order", "rare: found in 362 s once; cases/order-1.txt keeps it"),
     ("setback", "rare: found in 47 s once"), ("unflushed", "rare: found in 16 s once, before every batch was flushed twice"),
     ("spare", "rare: cases/spare-*.txt keep it"), ("tell", "rare: cases/tell-*.txt keep it"),
-    ("count", "rare: cases/count-*.txt keep it"), ("vanished", "rare: cases/vanished-*.txt keep it"), ("quietly", "rare: cases/quietly-*.txt keep it"), ("absent", "rare: cases/absent-1.txt keeps it"),
+    ("vanished", "rare: cases/vanished-*.txt keep it"), ("quietly", "rare: cases/quietly-*.txt keep it"), ("absent", "rare: cases/absent-1.txt keeps it"),
 ];

@@ -12,7 +12,7 @@ pub fn aimed(r: &mut Rng, w: &World, allowed: &[usize], paths: usize, calm: bool
     let fault = |r: &mut Rng, n: usize, kind: usize| (r.below(n) as u32, match kind { 2 => match r.below(5) { 4 => Fault::Late, 0 => Fault::Busy { l: r.below(2), p: r.below(paths) }, 1 => Fault::Open { l: r.below(2), p: r.below(paths) }, _ => Fault::Cut }, 3 | 4 => Fault::Power { l: r.below(2), files: r.below(7) as u8, db: r.below(5) as u8, torn: r.below(3) == 0 }, _ => Fault::Save { l: r.below(2), p: r.below(paths), act: act(r) } });
     match kind {
         0 => Save(r.below(2), r.below(paths), if calm { Act::New } else { act(r) }), 1 => Sync([None; 2]),
-        2..=5 => { let mut q = w.clone(); q.watch = false; q.apply(Sync([None; 2])); let n = (q.ops as usize).max(1); let a = fault(r, n, kind); let b = (r.below(3) == 0).then(|| { let k = allowed[r.below(allowed.len())].min(5); fault(r, n, k) }); Sync([Some(a), b]) }
+        2..=5 => { let mut q = w.clone(); q.watch = false; q.apply(Sync([None; 2])); let n = (q.steps as usize).max(1); let a = fault(r, n, kind); let b = (r.below(3) == 0).then(|| { let k = allowed[r.below(allowed.len())].min(5); fault(r, n, k) }); Sync([Some(a), b]) }
         6 => { let l = r.below(2); match w.images(l) { 0 => Sync([None; 2]), n => Restore(l, r.below(n)) } } 7 => if r.below(2) == 0 { LoseDb(r.below(2)) } else { Prune(r.below(2)) },
         8 => { let c = w.cards(); let open: Vec<usize> = (0..PATHS).filter(|&p| c[p]).collect(); if open.is_empty() { Save(r.below(2), r.below(paths), act(r)) } else { Choose(open[r.below(open.len())], r.below(2)) } }
         _ => Power(r.below(2), r.below(7) as u8, r.below(5) as u8, r.below(3) == 0),
@@ -69,15 +69,4 @@ pub fn effective(aim: bool, seed: u64, runs: u64, longest: usize) -> Vec<(&'stat
             let at = match e { Save(..) => 0, Sync([None, None]) => continue, Sync(f) => { n[1][0] += f.iter().flatten().count() as u64; n[1][1] += w.hit[0] as u64; n[1][2] += w.hit[1] as u64; continue } Restore(..) => 2, LoseDb(_) => 3, Prune(_) => 4, Choose(..) => 5, Power(..) => 6 };
             n[at][0] += 1; n[at][1] += had as u64; n[at][2] += (had && changed) as u64 } }
     names.into_iter().zip(n).collect()
-}
-
-/// One mutation, step by step: how many runs reach the place, make a difference there, change the state afterwards, and are noticed.
-pub fn stages(bug: &'static str, how: How, seed: u64, end: Duration, longest: usize) -> (u64, [u64; 4]) {
-    let t = Instant::now(); let mut n = [0; 4]; let mut runs = 0; PROBE.set(bug);
-    let active0 = || ACTIVE.get() > 0; let mut check = |e: &[Event]| { REACHED.set(0); ACTIVE.set(0); let (mut a, mut b) = (World::new(""), World::new(bug)); let mut apart = false; for &x in e { a.apply(x); b.apply(x); if !apart && a.d != b.d { apart = true } } if active0() && !apart { for x in [Sync([None; 2]), Choose(0, 0), Choose(1, 0), Sync([None; 2])] { a.apply(x); b.apply(x); apart |= a.d != b.d } } let reached = REACHED.get() > 0; let active = ACTIVE.get() > 0; if reached { n[0] += 1 } if active { n[1] += 1 } if apart { n[2] += 1 } if active && b.finish().is_some() { n[3] += 1 } active };
-    if how == How::Swarm { while t.elapsed() < end { runs += 1; check(&crate::hunt::random(&mut Rng::new((seed << 32) + runs), longest)); } }
-    else { let r = &mut Rng::new(seed.wrapping_mul(1_000_003) + 5); let mut pool: Vec<Vec<Event>> = vec![];      // aims at the place: keeps what reaches it and what makes a difference, and goes on from there
-        while t.elapsed() < end { runs += 1; let (allowed, paths, calm) = kinds(r); let mut w = World::new(""); let mut e = vec![]; if !pool.is_empty() && r.below(3) > 0 { e = pool[r.below(pool.len())].clone(); if r.below(3) == 0 { e.remove(r.below(e.len())); } let cut = e.len() - r.below(e.len().min(2) + 1); e.truncate(cut); for &x in &e { w.apply(x) } }
-            for _ in 0..1 + r.below(if e.is_empty() { longest } else { 3 }) { let x = aimed(r, &w, &allowed, paths, calm); w.apply(x); e.push(x) } if e.len() <= longest + 4 && check(&e) { if pool.len() < 500 { pool.push(e) } else { let i = r.below(500); pool[i] = e } } } }
-    PROBE.set(""); (runs, n)
 }
