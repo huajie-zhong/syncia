@@ -2,12 +2,13 @@
 use crate::{
     ignore::{Rules, LIST},
     files::{absolute, boot, flush_dir, prepare_program, Body, Clock, Kind, Lease, Renamed, Tree},
+    os::{self, fs, thread, time::{Instant, SystemTime, UNIX_EPOCH}},
     packs::{self, Packs},
     records::Records,
     watch::{Marks, Watch},
-    Error, Result,
+    Error, Result, WINDOWS,
 };
-use std::{cell::RefCell, collections::{BTreeSet, HashMap}, fs, path::Path as File, time::Duration};
+use std::{cell::RefCell, collections::{BTreeSet, HashMap}, path::Path as File, time::Duration};
 use syncia_core::{At, Body as _, Change, Changes, Disk, Engine, Env, Hash, Head, Id, LogOp, Moved, Pack, Past, Path, Put, Res, Row, Seen, Side, Sig, Stop, Store};
 
 #[derive(Clone, Copy, Debug)]
@@ -41,7 +42,7 @@ pub struct Place {
     /// The list is another one now, so nothing is looked at until `take_rules`.
     stale: bool,
     /// Files that changed in the last minutes. Only used on Windows.
-    recent: HashMap<Path, std::time::Instant>,
+    recent: HashMap<Path, Instant>,
     /// The path of `root`, and what was there at the start.
     at: std::path::PathBuf,
     id: Vec<u8>,
@@ -57,6 +58,8 @@ pub struct Place {
     kept: HashMap<u64, Vec<u8>>,
     /// Files that could not be read or moved when Syncia last tried.
     pub(crate) denied: BTreeSet<Path>,
+    /// Files of the other laptop that this system cannot have.
+    pub(crate) impossible: BTreeSet<Path>,
     /// The next batch has large files.
     pub(crate) placed: bool,
     /// Set once, and from then on nothing is done any more.
@@ -66,7 +69,7 @@ pub struct Place {
 
 fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
-    getrandom::fill(&mut bytes).map_err(Error::new)?;
+    os::random(&mut bytes).map_err(Error::new)?;
     Ok(bytes)
 }
 
@@ -139,7 +142,7 @@ impl Place {
         }
         let rules: Vec<Vec<u8>> = records.meta("rules")?.map_or(Ok(vec![]), |b| postcard::from_bytes(&b))?;
         let rules = rules.into_iter().map(Rules::new).collect();
-        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), placed: false, error: RefCell::new(None), _alone: alone })
+        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), impossible: BTreeSet::new(), placed: false, error: RefCell::new(None), _alone: alone })
     }
     /// From now on only what changes is looked at. `told` is called after every change, from another thread.
     pub fn watch(&mut self, told: impl Fn() + Send + 'static) -> Result<()> {
@@ -195,7 +198,7 @@ impl Place {
     }
     /// Some files may have changed without a word so far. Worth another look in a while.
     pub fn unsure(&self) -> bool {
-        !self.recent.is_empty() || !self.root.unread.is_empty()
+        !self.recent.is_empty() || !self.root.unread.is_empty() || !self.denied.is_empty()
     }
     /// The next round looks at every file: once a day, and after sleep.
     pub fn look_at_all(&mut self) {
@@ -228,6 +231,11 @@ impl Place {
         if let Some(error) = self.error() {
             return Err(error);
         }
+        self.still_there()?;
+        // A power cut right after this could still damage what the person has just saved, and the next start would not look.
+        for path in self.records.after(self.clock.now()? - Clock::LONG)? {
+            self.root.also(path.bytes())
+        }
         self.flush_files()?;
         self.packs.flush()?;
         self.records.flush()?;
@@ -240,7 +248,7 @@ impl Place {
     }
     /// Files and folders that Syncia leaves alone for now, because a program locks them or they belong to somebody else.
     pub fn denied(&self) -> Vec<Path> {
-        self.denied.iter().cloned().chain(self.root.unread.iter().map(|p| Path::new(p))).collect()
+        self.denied.iter().chain(&self.impossible).cloned().chain(self.root.unread.iter().map(|p| Path::new(p))).collect()
     }
     /// An answer about one file. If it is the person's, and it cannot be read now, it looks as it did last time: an
     /// error must never look like a deletion. Any other such file is as good as none.
@@ -303,7 +311,7 @@ impl Place {
     /// On Windows nobody can open the file for writing while Syncia reads it alone, so that is only done with files
     /// that were taken out already.
     fn alone(at: &At) -> bool {
-        cfg!(unix) || matches!(at, At::Old(..) | At::Kept(_))
+        !WINDOWS || matches!(at, At::Old(..) | At::Kept(_))
     }
     /// A large file that is still as it was when it was read.
     fn unchanged(&mut self, at: &At) -> Result<Option<Body>> {
@@ -319,7 +327,7 @@ impl Place {
     }
     /// One state of the file that really existed. The flag is false if it changed all the time.
     fn steady(&mut self, at: &At) -> Result<Option<(Option<Sig>, Body, bool)>> {
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         loop {
             let (tree, path) = self.find(at)?;
             let Some(file) = tree.read(&path)? else { return Ok(None) };
@@ -329,7 +337,7 @@ impl Place {
                 if self.settled(sig)?.is_some() {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                thread::sleep(Duration::from_millis(1));
                 sig = file.sig()?
             }
             if let (true, Lease::Held(lease)) = (Self::alone(at), file.lease()?) {
@@ -349,7 +357,7 @@ impl Place {
             if start.elapsed() > self.options.patience {
                 return Ok(Some((None, body, false)));
             }
-            std::thread::sleep(Duration::from_millis(3))
+            thread::sleep(Duration::from_millis(3))
         }
     }
 
@@ -362,7 +370,26 @@ impl Place {
         };
         // No event says that a folder can be read again.
         marks.names.extend(std::mem::take(&mut self.root.unread).into_iter().map(|name| (name, true)));
+        if marks.over {
+            return Err(Error::new("the system stopped telling about changes"));
+        }
         self.all |= marks.lost;
+        // Nor that one is free again.
+        for path in std::mem::take(&mut self.denied) {
+            let row = self.records.row(&path)?;
+            match self.root.stat(path.bytes()) {
+                Ok(None) => {}
+                Ok(sig) if row.seen.is_some_and(|s| s.sig == sig) => {
+                    if row.open() && self.root.read(path.bytes()).is_err() {
+                        self.denied.insert(path);
+                    }
+                }
+                _ => {
+                    self.denied.insert(path.clone());
+                    self.pending.insert(path);
+                }
+            }
+        }
         if self.all || marks.names.contains_key(LIST) {
             let last = self.rules.last().map_or(&b""[..], |r| &r.text).to_vec();
             self.stale |= self.list_now()?.is_some_and(|now| now != last)
@@ -373,9 +400,13 @@ impl Place {
         let mut paths = BTreeSet::new();
         for (name, moved) in marks.names {
             let path = Path::new(&name);
-            if matches!(self.root.stat(&name), Ok(None)) {
+            let there = match self.root.stat(&name) {
+                Err(e) if !e.one_file => return Err(e),
+                there => matches!(there, Ok(Some(_))),
+            };
+            if !there {
                 // Events may use the short form of a name, which says nothing about a file that is gone.
-                let short = cfg!(windows) && name.windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit());
+                let short = WINDOWS && name.windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit());
                 self.all |= short && self.records.row(&path)?.seen.is_none();
                 if moved {
                     paths.extend(self.list(&name)?);
@@ -386,7 +417,7 @@ impl Place {
         }
         paths.retain(|p| !self.hidden(p.bytes()));
         // NTFS reports what is written through an open file only some time later, but it tells whoever asks.
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         self.recent.retain(|_, at| now - *at < Duration::from_secs(600));
         paths.extend(self.recent.keys().cloned());
         for path in paths {
@@ -394,10 +425,11 @@ impl Place {
             let same = match self.root.stat(path.bytes()) {
                 Ok(Some(sig)) => seen.is_some_and(|s| s.sig == Some(sig)),
                 Ok(None) => seen.is_none(),
+                Err(e) if !e.one_file => return Err(e),
                 Err(_) => false,
             };
             if !same {
-                if cfg!(windows) {
+                if WINDOWS {
                     self.recent.insert(path.clone(), now);
                 }
                 self.pending.insert(path);
@@ -421,13 +453,13 @@ impl Place {
         }
         let ages: HashMap<&str, usize> = known.filter_map(|l| l.split_once(' ')).filter_map(|(name, age)| Some((name, age.parse().ok()?))).collect();
         let mut now = today.clone();
-        for entry in std::fs::read_dir(self.beside.join("history")).into_iter().flatten() {
+        for entry in fs::read_dir(self.beside.join("history")).into_iter().flatten() {
             let entry = entry?;
             let name = entry.file_name();
             let Some(name) = name.to_str().filter(|n| **n != today) else { continue };
             let age = ages.get(name).map_or(1, |age| age + 1);
             // What a program holds goes another day.
-            if age <= KEPT || !entry.file_type()?.is_dir() || std::fs::remove_dir_all(entry.path()).is_err() {
+            if age <= KEPT || !entry.file_type()?.is_dir() || fs::remove_dir_all(entry.path()).is_err() {
                 now += &format!("\n{name} {age}")
             }
         }
@@ -601,7 +633,7 @@ impl Place {
 const KEPT: usize = 30;
 
 fn date() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     // Days since 1 March of year 0; a year then ends with its leap day.
     let days = secs / 86_400 + 719_468;
     let (era, day) = (days / 146_097, days % 146_097);
@@ -632,6 +664,13 @@ impl Disk for Place {
             r = self.still_there().map(|_| None)
         }
         self.readable(at, &r);
+        if let (true, At::Live(path), Err(e)) = (self.crashed, at, &r) {
+            // Nobody can say whether the power cut damaged it, so it counts as something else until it can be read.
+            if e.one_file && self.row(path).here().is_some() {
+                self.denied.insert(path.clone());
+                return Ok(Some(Seen { sig: None, hash: Hash([0; 32]) }));
+            }
+        }
         if let (At::Live(path), Ok(Some(Seen { sig: None, .. }))) = (at, &r) {
             self.pending.insert(path.clone()); // a further look is needed, even if no event says so
         }
@@ -765,7 +804,8 @@ impl Store for Place {
         change.log.retain(|op| !matches!(op, LogOp::Had(past) if self.hidden(past.path.bytes())));
         // Nothing is written that was decided from an answer which failed.
         self.keep_error(Ok(()))?;
-        let r = self.records.commit(change);
+        // What was put in place went by the folder's name, on Windows. If that is another folder now, nothing arrived.
+        let r = self.still_there().and_then(|_| self.records.commit(change));
         self.keep_error(r)
     }
     fn flush_records(&mut self) -> Res<()> {

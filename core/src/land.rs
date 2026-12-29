@@ -193,6 +193,15 @@ impl Engine {
                     seen.push((slot.path.clone(), Some(Seen { sig, hash })))
                 }
                 Moved::Done(sig) => seen.push((slot.path.clone(), Some(Seen { sig, hash }))),
+                // Nothing can be put into this folder now. If all is as it was before, the other laptop tries again later.
+                Moved::Busy => {
+                    if now.is_some() {
+                        env.rename(&slot.old, &slot.live)?;
+                    }
+                    self.not_done(env, slot, seen, Swap::Busy)?;
+                    let here = seen.last().and_then(|s| s.1).map(|s| s.hash);
+                    return Ok(if here == slot.base { Swap::Busy } else { Swap::Edited });
+                }
                 // Somebody created the file in the gap. The new one stays where it is: that is how recovery sees it.
                 _ => return self.not_done(env, slot, seen, Swap::Edited),
             }
@@ -202,7 +211,8 @@ impl Engine {
     fn not_done<E: Env>(&mut self, env: &mut E, slot: &Slot, seen: &mut Vec<(Path, Option<Seen>)>, why: Swap) -> Res<Swap> {
         let now = env.look(&slot.live)?;
         seen.push((slot.path.clone(), now));
-        Ok(why)
+        // The person deleted it too, in that moment.
+        Ok(if now.is_none() && slot.new.is_none() { Swap::Done } else { why })
     }
 
     /// Files, then records, then once more, because NTFS can lose what was flushed only once.

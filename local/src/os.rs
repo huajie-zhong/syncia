@@ -1,0 +1,54 @@
+//! Everything that `local/` asks of the system. The simulator in `verify/os` has the same names, so that all other code
+//! here runs on it as it is.
+pub use std::{fs, thread, time};
+
+#[cfg(unix)]
+pub use rustix;
+#[cfg(windows)]
+pub use windows_sys;
+/// What only this system's `std` has.
+pub mod system {
+    #[cfg(unix)]
+    pub use std::os::unix::fs::FileExt;
+    #[cfg(windows)]
+    pub use std::os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::{FileExt as WindowsFileExt, OpenOptionsExt},
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    };
+}
+
+/// Another number after every start of the system.
+#[cfg(unix)]
+pub fn boot() -> std::io::Result<Vec<u8>> {
+    fs::read("/proc/sys/kernel/random/boot_id")
+}
+/// Another number after every start of the system: the counter that Windows shows to every program (KUSER_SHARED_DATA).
+#[cfg(windows)]
+pub fn boot() -> std::io::Result<Vec<u8>> {
+    // SAFETY: this page is mapped at the same address in every process, readable, and the field is there since Windows 10.
+    let boot = unsafe { std::ptr::read_volatile(0x7FFE_02C4 as *const u32) };
+    Ok(boot.to_le_bytes().to_vec())
+}
+/// F_SETLEASE and F_GETLEASE.
+#[cfg(unix)]
+pub fn set_lease(file: i32, what: i32, lease: i32) -> i32 {
+    // SAFETY: only changes or tells the lease of a file that is open.
+    unsafe { libc::fcntl(file, what, lease) }
+}
+pub fn random(bytes: &mut [u8]) -> Result<(), getrandom::Error> {
+    getrandom::fill(bytes)
+}
+pub fn database(at: &std::path::Path) -> rusqlite::Result<rusqlite::Connection> {
+    rusqlite::Connection::open(at)
+}
+/// A thread that calls `turn` after every `wait`, until it says no.
+pub fn background(wait: impl Fn() + Send + 'static, mut turn: impl FnMut() -> bool + Send + 'static) -> std::io::Result<()> {
+    let go_on = move || {
+        wait();
+        turn()
+    };
+    let mut go_on = go_on;
+    thread::Builder::new().name("watch".into()).spawn(move || while go_on() {})?;
+    Ok(())
+}

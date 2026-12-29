@@ -1,0 +1,17 @@
+[package]
+name = "whole"
+version = "0.1.0"
+edition = "2021"
+description = "The whole program on two simulated laptops, and everything that can happen to them."
+
+[dependencies]
+sim-os = { path = "../os" }
+syncia-core = { path = "../../core", features = ["serde"] }
+sim-local-linux = { path = "../linux" }
+sim-local-windows = { path = "../windows" }
+sim-folder-linux = { path = "../linux/folder" }
+sim-folder-windows = { path = "../windows/folder" }
+postcard = { version = "1", features = ["use-std"] }
+ron = "0.12"
+serde = { version = "1", features = ["derive"] }
+mimalloc = { version = "0.1", default-features = false }

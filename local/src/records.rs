@@ -1,6 +1,6 @@
 //! The database: SQLite with a write-ahead log. Commits are not flushed; a power cut takes the newest ones, never one
 //! in the middle. The queries name their indexes, or SQLite reads the whole log once it is long.
-use crate::{Error, Result};
+use crate::{os, Error, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row as Found};
 use std::path::Path as File;
 use syncia_core::{Change, Hash, Head, Id, Keep, LogOp, Past, Path, Row, Seen, Sig, Version};
@@ -28,10 +28,10 @@ pub struct Records(Connection);
 impl Records {
     /// `None`: there is no database yet, or it was never finished.
     pub fn open(at: &File) -> Result<Option<Self>> {
-        if !at.exists() {
+        if !os::fs::exists(at)? {
             return Ok(None);
         }
-        let db = Connection::open(at)?;
+        let db = os::database(at)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         match db.pragma_query_value(None, "user_version", |r| r.get(0))? {
@@ -41,7 +41,7 @@ impl Records {
         }
     }
     pub fn create(at: &File) -> Result<Self> {
-        let mut db = Connection::open(at)?;
+        let mut db = os::database(at)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         let t = db.transaction()?;
@@ -62,12 +62,13 @@ impl Records {
         self.0.execute("DELETE FROM meta WHERE name = ?", [name])?;
         Ok(())
     }
-    /// A commit in this mode writes the whole log to the disk, and with it everything before.
+    /// A commit in this mode writes the whole log to the disk, and with it everything before. The value must be a new one:
+    /// if nothing differs, SQLite writes nothing and flushes nothing.
     pub fn flush(&self) -> Result<()> {
         self.0.pragma_update(None, "synchronous", "FULL")?;
-        let done = self.set_meta("flush", &[]);
+        let done = self.0.prepare_cached("REPLACE INTO meta VALUES ('flush', randomblob(16))").and_then(|mut s| s.execute([])).map(drop);
         self.0.pragma_update(None, "synchronous", "NORMAL")?;
-        done
+        Ok(done?)
     }
 
     pub fn head(&self) -> Result<Head> {
@@ -90,6 +91,12 @@ impl Records {
     /// Files that are larger than this.
     pub fn larger(&self, size: u64) -> Result<Vec<(Path, Row)>> {
         self.files("WHERE size > ?", [size as i64])
+    }
+    /// Of files that changed after this time.
+    pub fn after(&self, time: i64) -> Result<Vec<Path>> {
+        let mut s = self.0.prepare("SELECT path FROM files WHERE changed > ?")?;
+        let rows = s.query_map([time], |r| path(r, 0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     /// Of all files in this folder.
     pub fn below(&self, dir: &[u8]) -> Result<Vec<Path>> {

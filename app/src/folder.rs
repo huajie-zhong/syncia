@@ -126,6 +126,8 @@ pub struct Folder {
     again: bool,
     /// The open rows after the last round.
     left: Vec<(Path, Row)>,
+    /// What this laptop had of each open file when the round began.
+    shown: Vec<(Path, Version)>,
     answers: Vec<(Vec<Question>, Keep)>,
     fetch: BTreeMap<Path, Fetch>,
     timers: Timers,
@@ -140,11 +142,14 @@ impl Folder {
     /// `Event::Changed`.
     pub fn new(root: PathBuf, side: PathBuf, me: Side, options: Options, told: impl Fn() -> Box<dyn Fn() + Send> + Send + 'static) -> Self {
         let timers = Timers { reopen: Some(Time::ZERO), ..Timers::default() };
-        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), timers, said: None, theirs: None, out: vec![] }
+        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], shown: vec![], answers: vec![], fetch: BTreeMap::new(), timers, said: None, theirs: None, out: vec![] }
     }
     /// When `Tick` is due.
     pub fn next(&self) -> Option<Time> {
         let t = &self.timers;
+        if self.running {
+            return [t.reopen, t.walk].into_iter().flatten().min(); // `tick` leaves the others until the round has ended
+        }
         // While the other laptop is away no file is read. All of it waits until it is back.
         [t.look.filter(|_| self.link.is_some()), t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day].into_iter().flatten().min()
     }
@@ -245,8 +250,8 @@ impl Folder {
         if self.link.is_some() && due(&mut self.timers.look) {
             self.timers.since = None;
             engine.notice(place)?;
-            // Also what a question is about can change.
-            self.again |= news(place) || place.open_rows() != self.left;
+            // What the last round left open waits for `retry`, or this would go on for as long as a file is in use.
+            self.again |= !place.untold(None).is_empty() || place.open_rows() != self.left;
             if place.unsure() {
                 self.timers.look = Some(now + AGAIN)
             }
@@ -259,12 +264,19 @@ impl Folder {
         }
         if self.again && self.link.is_some() {
             self.again = false;
-            self.start(self.round + 1)?
-        } else if due(&mut self.timers.settle) {
+            return self.start(self.round + 1);
+        }
+        if due(&mut self.timers.settle) {
             engine.checkpoint(place)?
         } else if due(&mut self.timers.tidy) {
             engine.tidy(place)?;
             syncia_local::return_memory()
+        } else {
+            return Ok(());
+        }
+        // Both also look at what changed meanwhile, and then no event tells of that any more.
+        if place.open_rows() != self.left {
+            self.timers.look = Some(now)
         }
         Ok(())
     }
@@ -309,6 +321,7 @@ impl Folder {
         let (Some((place, engine)), Some(link)) = (&mut self.on, self.link) else { return Ok(()) };
         (self.round, self.running) = (round, true);
         let hello = engine.begin(place, session(link, round))?;
+        self.shown = place.open_rows().into_iter().map(|(path, row)| (path, row.here())).collect();
         self.out.extend(hello.into_iter().map(|m| Talk::Round(round, m)));
         Ok(())
     }
@@ -323,6 +336,17 @@ impl Folder {
                 return Ok(());
             }
             Talk::Look => return Ok(self.look(now)),
+            // These always get an answer, or the other laptop would wait for ever.
+            Talk::AskSums(want, first) => {
+                let sums = self.on.as_mut().map(|(place, _)| check(place.sums(&want, first, SUMS), &mut self.error)).transpose();
+                self.out.push(Talk::Sums(want, first, sums.as_ref().map_or(None, |s| s.clone().flatten())));
+                return sums.map(drop);
+            }
+            Talk::AskBlock(want, i) => {
+                let block = self.on.as_mut().map(|(place, _)| check(place.block(&want, i), &mut self.error)).transpose();
+                self.out.push(Talk::Block(want, i, block.as_ref().map_or(None, |b| b.clone().flatten())));
+                return block.map(drop);
+            }
             _ => {}
         }
         if let Talk::Round(round, _) = &talk {
@@ -334,7 +358,7 @@ impl Folder {
         }
         let (Some((place, engine)), Some(link)) = (&mut self.on, self.link) else { return Ok(()) };
         match talk {
-            Talk::State(_) | Talk::Look => {}
+            Talk::State(_) | Talk::Look | Talk::AskSums(..) | Talk::AskBlock(..) => {}
             Talk::Round(round, mut msg) if round == self.round => {
                 for want in check(place.lacking(&mut msg), &mut self.error)? {
                     self.fetch.entry(want.path.clone()).and_modify(|f| if f.want != want { *f = Fetch::new(&want) }).or_insert_with(|| Fetch::new(&want));
@@ -349,19 +373,13 @@ impl Folder {
                     let left = place.open_rows();
                     let news = news(place);
                     self.again |= news && left != self.left;
+                    // One of these changed while the round ran, so the other laptop shows an old version.
+                    self.again |= left.iter().any(|(path, row)| row.card.is_some() && self.shown.iter().any(|was| was.0 == *path && was.1 != row.here()));
                     self.left = left;
                     self.timers.retry = news.then_some(now + RETRY)
                 }
             }
             Talk::Round(..) => {}
-            Talk::AskSums(want, first) => {
-                let sums = check(place.sums(&want, first, SUMS), &mut self.error)?;
-                self.out.push(Talk::Sums(want, first, sums))
-            }
-            Talk::AskBlock(want, i) => {
-                let block = check(place.block(&want, i), &mut self.error)?;
-                self.out.push(Talk::Block(want, i, block))
-            }
             Talk::Sums(want, first, sums) => {
                 let Some(fetch) = self.fetch.get_mut(&want.path).filter(|f| f.want == want && f.waits_for_sums && f.next == first) else { return Ok(()) };
                 let Some(sums) = sums else { return Ok(drop(self.fetch.remove(&want.path))) };
@@ -376,10 +394,10 @@ impl Folder {
                 check(place.add_block(&want, i, &bytes), &mut self.error)?
             }
         }
-        self.fetch()
+        self.fetch(now)
     }
     /// Asks for the next pieces of one large file at a time.
-    fn fetch(&mut self) -> Res<()> {
+    fn fetch(&mut self, now: Time) -> Res<()> {
         let Some((place, _)) = &mut self.on else { return Ok(()) };
         while let Some((path, fetch)) = self.fetch.iter_mut().next() {
             while fetch.asked < AHEAD {
@@ -396,9 +414,12 @@ impl Folder {
                 break;
             }
             let path = path.clone();
-            check(place.complete(&fetch.want), &mut self.error)?;
+            if check(place.complete(&fetch.want), &mut self.error)? {
+                self.again = true // it is offered again, and now it is here
+            } else {
+                self.timers.retry = Some(now + RETRY)
+            }
             self.fetch.remove(&path);
-            self.again = true // it is offered again, and now it is here
         }
         Ok(())
     }

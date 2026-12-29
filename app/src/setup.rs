@@ -9,6 +9,7 @@ pub fn program(name: &str) -> io::Result<PathBuf> {
 /// Starts Syncia, so that it goes on without this console.
 pub fn start() -> io::Result<()> {
     use std::process::{Command, Stdio};
+    keep_output();
     let mut c = Command::new(program("synciad")?);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
@@ -19,6 +20,7 @@ pub fn start() -> io::Result<()> {
 #[cfg(unix)]
 mod system {
     use super::*;
+    pub fn keep_output() {}
     pub fn allowed() -> io::Result<bool> {
         Ok(true)
     }
@@ -44,9 +46,18 @@ mod system {
     use std::process::Command;
     use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
     use windows_sys::Win32::{
-        Foundation::LocalFree,
+        Foundation::{LocalFree, SetHandleInformation, HANDLE_FLAG_INHERIT},
         Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
+        System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
     };
+
+    /// A new program would get these too, and whoever reads the output of this one would wait until that one ends.
+    pub fn keep_output() {
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: it fails if there is no such handle.
+            unsafe { SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
 
     const RULES: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

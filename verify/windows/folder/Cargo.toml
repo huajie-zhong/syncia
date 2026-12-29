@@ -1,0 +1,13 @@
+[package]
+name = "sim-folder-windows"
+version = "0.1.0"
+edition = "2021"
+description = "`app/src/folder.rs` as it is, on a simulated windows."
+[lib]
+path = "../../../app/src/folder.rs"
+test = false
+doctest = false
+[dependencies]
+syncia-core = { path = "../../../core", features = ["serde"] }
+syncia-local = { package = "sim-local-windows", path = ".." }
+serde = { version = "1", features = ["derive"] }

@@ -4,6 +4,8 @@ A judge that knows the whole history watches Syncia's core (`core/`, the code th
 
 **State on 29 December, evening.** The core replaced the prototype `protocol.rs`. It passes everything here for ordinary files. The last 2.8 million guided and 1 million random runs found nothing, nor did 1.1 million runs with one fault at every step. Not in the core yet: big files in chunks, git repositories, I/O errors such as a full disk. The tables under *Tools compared*, *Benchmark* and *cargo-mutants* are from the prototype.
 
+The whole program, with its files, watcher and records, is checked in [`whole/`](whole/README.md).
+
 ## Use
 
 | Command (in `verify/`) | Time | What it does |

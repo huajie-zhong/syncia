@@ -3,34 +3,34 @@
 //! One file, made before it is needed, because a new file can be lost although it was flushed. Batches follow each
 //! other in it and start again at the front when the end is reached. Each starts on a block of its own:
 //! number, oldest batch still needed, length, checksum, content.
-use crate::{Error, Result};
-use std::{collections::BTreeMap, fs::File, io, ops::Range, path::Path};
+use crate::{os::{fs::File, system::*}, Error, Result};
+use std::{collections::BTreeMap, io, ops::Range, path::Path};
 
 const BLOCK: u64 = 4096;
 const HEAD: usize = 8 + 8 + 8 + 32;
 /// 64 MB.
 pub const SIZE: u64 = 64 << 20;
 
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "ntfs")))]
 fn write_at(file: &File, bytes: &[u8], pos: u64) -> io::Result<()> {
-    std::os::unix::fs::FileExt::write_all_at(file, bytes, pos)
+    file.write_all_at(bytes, pos)
 }
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "ntfs")))]
 fn read_at(file: &File, bytes: &mut [u8], pos: u64) -> io::Result<()> {
-    std::os::unix::fs::FileExt::read_exact_at(file, bytes, pos)
+    file.read_exact_at(bytes, pos)
 }
-#[cfg(windows)]
+#[cfg(any(windows, feature = "ntfs"))]
 fn write_at(file: &File, mut bytes: &[u8], mut pos: u64) -> io::Result<()> {
     while !bytes.is_empty() {
-        let n = std::os::windows::fs::FileExt::seek_write(file, bytes, pos)?;
+        let n = file.seek_write(bytes, pos)?;
         (bytes, pos) = (&bytes[n..], pos + n as u64)
     }
     Ok(())
 }
-#[cfg(windows)]
+#[cfg(any(windows, feature = "ntfs"))]
 fn read_at(file: &File, mut bytes: &mut [u8], mut pos: u64) -> io::Result<()> {
     while !bytes.is_empty() {
-        match std::os::windows::fs::FileExt::seek_read(file, bytes, pos)? {
+        match file.seek_read(bytes, pos)? {
             0 => return Err(io::ErrorKind::UnexpectedEof.into()),
             n => (bytes, pos) = (&mut bytes[n..], pos + n as u64),
         }

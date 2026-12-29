@@ -4,13 +4,13 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{fmt, io, sync::Arc};
 use syncia_core::{Hash, Sig};
 
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "ntfs")))]
 mod linux;
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "ntfs")))]
 pub use linux::*;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "ntfs"))]
 mod windows;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "ntfs"))]
 pub use windows::*;
 
 /// How a rename ended. It never replaces a file.
@@ -21,7 +21,7 @@ pub enum Renamed {
     /// The target exists, the source does not, or this system cannot have such a name.
     No,
     /// Another program does not let go of it. Never on Linux.
-    #[cfg_attr(unix, allow(dead_code))]
+    #[cfg_attr(all(unix, not(feature = "ntfs")), allow(dead_code))]
     Busy,
 }
 

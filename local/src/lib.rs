@@ -17,6 +17,8 @@
 mod files;
 mod ignore;
 mod large;
+#[cfg(not(feature = "sim"))]
+mod os;
 mod packs;
 mod place;
 mod records;
@@ -28,6 +30,11 @@ pub use place::{Options, Place};
 pub use records::Records;
 
 use std::fmt;
+#[cfg(feature = "sim")]
+use sim_os as os;
+
+/// Windows, or a simulated one.
+const WINDOWS: bool = cfg!(any(windows, feature = "ntfs"));
 
 /// What went wrong with the disk or the database. The core only learns that it must stop.
 #[derive(Debug)]
@@ -52,7 +59,7 @@ pub const REPAIR: &str = "Windows has to repair this disk first, with `chkdsk /f
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         // ERROR_FILE_CORRUPT and ERROR_DISK_CORRUPT.
-        if cfg!(windows) && matches!(e.raw_os_error(), Some(1392 | 1393)) {
+        if WINDOWS && matches!(e.raw_os_error(), Some(1392 | 1393)) {
             return Error::new(format!("{e}. {REPAIR}"));
         }
         Error { what: e.to_string(), one_file: files::only_this(&e) }

@@ -1,0 +1,22 @@
+[package]
+name = "sim-local-windows"
+version = "0.1.0"
+edition = "2021"
+description = "`local/` as it is, on a simulated windows."
+[lib]
+path = "../../local/src/lib.rs"
+test = false
+doctest = false
+[features]
+default = ["sim", "ntfs"]
+sim = []
+ntfs = []
+[dependencies]
+sim-os = { path = "../os" }
+syncia-core = { path = "../../core", features = ["serde"] }
+blake3 = "1"
+libc = "0.2"
+postcard = { version = "1", features = ["use-std"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+rustix = { version = "1", features = ["event", "fs"] }
+serde = { version = "1", features = ["derive", "rc"] }

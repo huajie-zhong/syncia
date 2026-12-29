@@ -1,15 +1,13 @@
 use super::Marks;
-use crate::{ignore::ignored, Result};
-use rustix::{
+use crate::{ignore::ignored, os::{fs, rustix::{self, 
     event::{eventfd, poll, EventfdFlags, PollFd, PollFlags},
     fd::OwnedFd,
     fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags},
     io::Errno,
-};
+}}, Result};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
-    fs,
     mem::MaybeUninit,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
@@ -75,7 +73,12 @@ impl Source {
                 }
                 Err(e) => return Err(e.into()),
             }
-            for entry in fs::read_dir(at).into_iter().flatten().flatten() {
+            let entries = match fs::read_dir(at) {
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::EACCES)) => continue,
+                entries => entries?,
+            };
+            for entry in entries {
+                let entry = entry?;
                 let name = entry.file_name().into_vec();
                 if entry.file_type().is_ok_and(|t| t.is_dir()) && !ignored(&name) {
                     left.push(join(&dir, &name))
@@ -106,7 +109,7 @@ impl Source {
         let mut buffer = [MaybeUninit::uninit(); 1 << 16];
         let events = match self.events.try_clone() {
             Ok(events) => events,
-            Err(_) => return marks.lost = true,
+            Err(_) => return marks.over = true,
         };
         let mut reader = inotify::Reader::new(events, &mut buffer);
         loop {
@@ -114,7 +117,7 @@ impl Source {
                 Ok(event) => event,
                 Err(Errno::INTR) => continue,
                 Err(Errno::AGAIN) => return,
-                Err(_) => return marks.lost = true,
+                Err(_) => return marks.over = true,
             };
             let kind = event.events();
             if kind.contains(ReadFlags::QUEUE_OVERFLOW) {
@@ -122,7 +125,7 @@ impl Source {
                 marks.lost = true;
                 self.dirs.clear();
                 self.names.clear();
-                self.too_many |= self.add(vec![]).is_err();
+                marks.over |= self.add(vec![]).is_err();
                 continue;
             }
             let (Some(dir), Some(name)) = (self.names.get(&event.wd()), event.file_name()) else { continue };
@@ -141,8 +144,7 @@ impl Source {
                     continue;
                 }
                 if !kind.intersects(ReadFlags::MOVED_FROM | ReadFlags::DELETE) && self.add(path.clone()).is_err() {
-                    self.too_many = true;
-                    marks.lost = true
+                    marks.over = true
                 }
             }
             marks.add(path, moved)

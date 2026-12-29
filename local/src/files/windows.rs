@@ -1,20 +1,27 @@
 //! Windows: every file is opened, and its full name then says whether that is the file that was meant. This finds
 //! links, short names (`PROGRA~1`) and names that differ only in case.
 use super::{split, usable, Kind, Renamed};
-use crate::{ignore::ignored, Error, Result};
+use crate::{
+    ignore::ignored,
+    os::{
+        self,
+        fs::{self, File, OpenOptions},
+        system::*,
+        thread,
+        time::{Duration, Instant},
+        windows_sys::{
+            Wdk::Storage::FileSystem::NtFlushBuffersFileEx,
+            Win32::{Foundation::*, Storage::FileSystem::*, System::IO::IO_STATUS_BLOCK},
+        },
+    },
+    Error, Result,
+};
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions},
     io,
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
 };
 use syncia_core::Sig;
-use windows_sys::{
-    Wdk::Storage::FileSystem::NtFlushBuffersFileEx,
-    Win32::{Foundation::*, Storage::FileSystem::*, System::IO::IO_STATUS_BLOCK},
-};
 
 /// Write the file's data and its part of the journal, but do not empty the disk's own cache (ntifs.h).
 const FLUSH_FLAGS_NO_SYNC: u32 = 2;
@@ -30,11 +37,9 @@ pub fn possible(name: &[u8]) -> bool {
         || (stem.starts_with("COM") || stem.starts_with("LPT")) && matches!(stem.chars().skip(3).collect::<Vec<_>>()[..], ['0'..='9' | '¹' | '²' | '³']);
     !device && !name.ends_with(['.', ' ']) && !name.chars().any(|c| c < ' ' || "<>:\"/\\|?*".contains(c))
 }
-/// Another one after every start of the system: the counter that Windows shows to every program (KUSER_SHARED_DATA).
+/// Another one after every start of the system.
 pub fn boot() -> Result<Vec<u8>> {
-    // SAFETY: this page is mapped at the same address in every process, readable, and the field is there since Windows 10.
-    let boot = unsafe { std::ptr::read_volatile(0x7FFE_02C4 as *const u32) };
-    Ok(boot.to_le_bytes().to_vec())
+    Ok(os::boot()?)
 }
 /// NTFS keeps the names in its journal, which is flushed with any file.
 pub fn flush_dir(_: &Path) -> Result<()> {
@@ -61,7 +66,7 @@ fn patiently<T>(patience: Duration, mut f: impl FnMut() -> io::Result<T>) -> io:
     let start = Instant::now();
     loop {
         match f() {
-            Err(e) if only_this(&e) && start.elapsed() < patience => std::thread::sleep(Duration::from_millis(3)),
+            Err(e) if only_this(&e) && start.elapsed() < patience => thread::sleep(Duration::from_millis(3)),
             other => return other,
         }
     }
@@ -122,8 +127,12 @@ pub struct Tree {
 impl Tree {
     pub fn open(at: &Path) -> Result<Self> {
         let handle = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(SHARE_ALL).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(at)?;
-        let top = PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&name_of(&handle)?));
+        let top = PathBuf::from(<std::ffi::OsString as OsStringExt>::from_wide(&name_of(&handle)?));
         Ok(Tree { top, handle, files: BTreeSet::new(), unread: BTreeSet::new() })
+    }
+    /// The next `flush` includes this file.
+    pub fn also(&mut self, path: &[u8]) {
+        self.files.insert(path.to_vec());
     }
     /// Of this folder and no later one: NTFS counts how often a number was used.
     pub fn id(&self) -> Result<Vec<u8>> {
@@ -148,8 +157,10 @@ impl Tree {
             return Ok(None);
         }
         let at = self.full(path);
-        match OpenOptions::new().access_mode(access).share_mode(share).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(&at) {
-            Ok(file) => Ok((regular(&file)? && name_of(&file)? == wide(&at)).then_some(file)),
+        let file = OpenOptions::new().access_mode(access).share_mode(share).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(&at);
+        // It can also be deleted right after it was opened.
+        match file.and_then(|file| Ok((regular(&file)? && name_of(&file)? == wide(&at)).then_some(file))) {
+            Ok(file) => Ok(file),
             Err(e) if missing(&e) => Ok(None),
             Err(e) => Err(e),
         }
@@ -169,15 +180,18 @@ impl Tree {
                 return Ok(false);
             }
             match patiently(PATIENCE, || fs::create_dir(&at)) {
-                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
+                Err(e) if code(&e) != ERROR_ALREADY_EXISTS => return Err(e.into()),
                 _ => {}
             }
         }
-        if !folder(&at)? {
-            return Ok(false);
+        let real = || -> io::Result<bool> {
+            let open = || OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(SHARE_ALL).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(&at);
+            Ok(folder(&at)? && name_of(&open()?)? == wide(&at))
+        };
+        match real() {
+            Err(e) if missing(&e) => Ok(false), // just deleted
+            other => Ok(other?),
         }
-        let dir = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(SHARE_ALL).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(&at)?;
-        Ok(name_of(&dir)? == wide(&at))
     }
 
     pub fn stat(&mut self, path: &[u8]) -> Result<Option<Sig>> {
@@ -241,37 +255,35 @@ impl Tree {
             _ => Ok(()),
         }
     }
-    /// Into another tree, or within this one.
+    /// Into another tree, or within this one. It goes by the name, so a file that somebody moves away in this moment is
+    /// not fetched back.
     pub fn rename(&mut self, from: &[u8], other: Option<&mut Tree>, to: &[u8]) -> Result<Renamed> {
         let busy = |e: io::Error| if only_this(&e) { Ok(Renamed::Busy) } else { Err(e.into()) };
-        // From here on it is this file, whatever happens to the name.
-        let file = match patiently(PATIENCE, || self.file(from, DELETE | FILE_READ_ATTRIBUTES, SHARE_ALL)) {
-            Ok(Some(file)) => file,
+        let before = match patiently(PATIENCE, || self.file(from, FILE_READ_ATTRIBUTES, SHARE_ALL)) {
+            Ok(Some(file)) => sig(&file)?,
             Ok(None) => return Ok(Renamed::No),
             Err(e) => return busy(e),
         };
-        let before = sig(&file)?;
+        let source = wide(&self.full(from));
         let within = other.is_none();
         let mut other = other;
-        {
-            let tree = match &other {
-                Some(tree) => &**tree,
-                None => &*self,
-            };
-            if !usable(to) || !tree.make(split(to).0)? {
-                return Ok(Renamed::No);
-            }
-            let target = wide(&tree.full(to));
-            match patiently(PATIENCE, || move_to(&file, &target)) {
-                Ok(()) => {}
-                Err(e) if matches!(code(&e), ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) || missing(&e) => return Ok(Renamed::No),
-                Err(e) => return busy(e),
-            }
+        let tree = match &mut other {
+            Some(tree) => tree,
+            None => &mut *self,
+        };
+        if !usable(to) || !tree.make(split(to).0)? {
+            return Ok(Renamed::No);
+        }
+        let target = wide(&tree.full(to));
+        match patiently(PATIENCE, || move_to(&source, &target)) {
+            Ok(()) => {}
+            Err(e) if matches!(code(&e), ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) || missing(&e) => return Ok(Renamed::No),
+            Err(e) => return busy(e),
         }
         self.files.remove(from);
-        let tree = if within { self } else { other.as_mut().unwrap() };
+        let tree = if within { self } else { other.unwrap() };
         tree.files.insert(to.to_vec());
-        Ok(Renamed::Yes(before, Some(sig(&file)?)))
+        Ok(Renamed::Yes(before, tree.stat(to)?))
     }
 
     /// Everything written or moved since the last time. It leaves the disk's own cache with `flush_disk`.
@@ -346,18 +358,10 @@ impl Tree {
 }
 
 /// Refuses if the target exists.
-fn move_to(file: &File, target: &[u16]) -> io::Result<()> {
-    let bytes = target.len() * 2;
-    let size = std::mem::offset_of!(FILE_RENAME_INFO, FileName) + bytes + 2;
-    let mut buffer = vec![0u64; size.div_ceil(8)];
-    let info = buffer.as_mut_ptr() as *mut FILE_RENAME_INFO;
-    // SAFETY: the buffer is large enough for the structure and the name, and aligned for both.
-    unsafe {
-        (*info).FileNameLength = bytes as u32;
-        let name = &raw mut (*info).FileName as *mut u16;
-        std::ptr::copy_nonoverlapping(target.as_ptr(), name, target.len());
-        done(SetFileInformationByHandle(file.as_raw_handle(), FileRenameInfo, info as _, size as u32))
-    }
+fn move_to(from: &[u16], to: &[u16]) -> io::Result<()> {
+    let end = |name: &[u16]| [name, &[0]].concat();
+    // SAFETY: both names end with a zero.
+    done(unsafe { MoveFileExW(end(from).as_ptr(), end(to).as_ptr(), 0) })
 }
 
 /// A file as it was when it was opened, whatever its name is now.
@@ -380,7 +384,6 @@ impl Open {
         Ok(Kind::File)
     }
     pub fn some(&self, bytes: &mut [u8], at: u64) -> std::io::Result<usize> {
-        use std::os::windows::fs::FileExt;
         self.file.seek_read(bytes, at)
     }
     pub fn lease(&self) -> Result<Lease> {
@@ -404,6 +407,8 @@ pub struct Clock {
     last: std::cell::Cell<i64>,
 }
 impl Clock {
+    /// Two minutes. By then the system has written a file to the disk by itself.
+    pub const LONG: i64 = 1_200_000_000;
     pub fn new(at: &Path) -> Result<Self> {
         Ok(Clock { at: at.into(), last: 0.into() })
     }

@@ -15,10 +15,11 @@ jobs:
       - uses: actions/cache@v4
         with: { path: "~/.cargo/registry\ntarget", key: "verify-${{ hashFiles('Cargo.lock') }}" }
       - run: cargo test --release --workspace && cargo run --release -- quick
+      - run: cargo run --release -p whole -- cases && cargo run --release -p whole -- random 120 $GITHUB_RUN_NUMBER
       - run: sh tla/check.sh
       - uses: actions/upload-artifact@v4
         if: failure()
-        with: { name: counterexamples, path: verify/cases }
+        with: { name: counterexamples, path: "verify/cases\n/tmp/whole-*.ron" }
   windows:
     if: github.event_name == 'push'
     runs-on: windows-latest
@@ -43,9 +44,11 @@ jobs:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 180
-    strategy: { fail-fast: false, matrix: { part: [search, sweep, second, mistakes, tla, code] } }
+    strategy: { fail-fast: false, matrix: { part: [whole, search, sweep, second, mistakes, tla, code] } }
     steps:
       - uses: actions/checkout@v4
+      - if: matrix.part == 'whole'
+        run: cargo run --release -p whole -- random ${{ inputs.seconds || 1800 }} $GITHUB_RUN_ID
       - if: matrix.part == 'search'
         run: cargo run --release -- deep ${{ inputs.seconds || 1800 }}
       - if: matrix.part == 'sweep'
@@ -60,4 +63,4 @@ jobs:
         run: cargo install cargo-mutants@27.1.0 --locked && cargo mutants --package syncia-core --test-workspace true -j 4 --timeout 60 -- --release || [ $? = 2 ]      # 2: survivors, they are in the report
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "${{ matrix.part }}", path: "verify/cases\nmutants.out/*.txt\nverify/mutants.out/*.txt" }
+        with: { name: "${{ matrix.part }}", path: "verify/cases\n/tmp/whole-*.ron\nmutants.out/*.txt\nverify/mutants.out/*.txt" }

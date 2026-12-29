@@ -1,0 +1,1 @@
+(windows:(true,true),steps:[(4294967295,Save(l:1,p:"a",how:Over)),(4294967295,Save(l:0,p:"b",how:Large)),(4294967295,Open(l:0,p:"a",kind:true)),(4294967295,Close(l:0)),(0,Save(l:0,p:"e/f/g",how:New)),(350,Move(l:1,p:"a",to:"d/b"))],seed:5)

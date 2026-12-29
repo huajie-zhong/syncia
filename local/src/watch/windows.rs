@@ -1,22 +1,13 @@
 use super::Marks;
-use crate::Result;
-use std::{
-    fs::{File, OpenOptions},
-    io,
-    os::windows::{
-        fs::OpenOptionsExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    },
-    path::Path,
-};
-use windows_sys::Win32::{
+use crate::{os::{fs::{File, OpenOptions}, system::*, windows_sys::Win32::{
     Foundation::*,
     Storage::FileSystem::*,
     System::{
         Threading::{CreateEventW, SetEvent, WaitForSingleObject, INFINITE},
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
     },
-};
+}}, Result};
+use std::{io, path::Path};
 
 const WHAT: u32 = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES;
 
@@ -108,7 +99,7 @@ impl Source {
             }
             self.dead |= self.ask().is_err()
         }
-        marks.lost = true
+        marks.over = true
     }
     /// Each entry: where the next one starts, what happened, the length of the name in bytes, the name.
     fn names(&self, filled: usize, marks: &mut Marks) {

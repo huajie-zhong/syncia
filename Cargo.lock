@@ -106,6 +106,9 @@ name = "bitflags"
 version = "2.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b5a669bcc736fea33ebf6dd91582933f8a3a409fec6b08e0a36d401736a86a6"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "blake2"
@@ -1012,6 +1015,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ron"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97b3fe97c18ff24299ea56f802c5693eb34266fb0bc8317f4e101debc8a3ceaf"
+dependencies = [
+ "bitflags",
+ "serde",
+ "serde_derive",
+ "typeid",
+ "unicode-ident",
+]
+
+[[package]]
 name = "rusqlite"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1168,6 +1184,62 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 dependencies = [
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "sim-folder-linux"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sim-local-linux",
+ "syncia-core",
+]
+
+[[package]]
+name = "sim-folder-windows"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sim-local-windows",
+ "syncia-core",
+]
+
+[[package]]
+name = "sim-local-linux"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libc",
+ "postcard",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "sim-os",
+ "syncia-core",
+]
+
+[[package]]
+name = "sim-local-windows"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libc",
+ "postcard",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "sim-os",
+ "syncia-core",
+]
+
+[[package]]
+name = "sim-os"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rusqlite",
+ "rustix",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1357,6 +1429,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "typeid"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1433,6 +1511,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487"
 dependencies = [
  "wit-bindgen",
+]
+
+[[package]]
+name = "whole"
+version = "0.1.0"
+dependencies = [
+ "mimalloc",
+ "postcard",
+ "ron",
+ "serde",
+ "sim-folder-linux",
+ "sim-folder-windows",
+ "sim-local-linux",
+ "sim-local-windows",
+ "sim-os",
+ "syncia-core",
 ]
 
 [[package]]

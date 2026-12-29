@@ -1,5 +1,5 @@
 //! Names that may have changed. What the system says about a change is not used: only that there was one, and where.
-use crate::{ignore::ignored_path, Result};
+use crate::{ignore::ignored_path, os::{self, thread}, Result};
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -7,13 +7,13 @@ use std::{
     time::Duration,
 };
 
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "ntfs")))]
 mod linux;
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "ntfs")))]
 use linux::Source;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "ntfs"))]
 mod windows;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "ntfs"))]
 use windows::Source;
 
 #[derive(Default)]
@@ -23,6 +23,8 @@ pub struct Marks {
     pub names: BTreeMap<Vec<u8>, bool>,
     /// Some were lost, so only a look at everything helps.
     pub lost: bool,
+    /// There will be no more.
+    pub over: bool,
 }
 impl Marks {
     fn add(&mut self, name: Vec<u8>, moved: bool) {
@@ -49,21 +51,26 @@ impl Watch {
         let waiter = source.waiter()?;
         let state = Arc::new(Mutex::new(State { source, marks: Marks::default(), stop: false }));
         let shared = state.clone();
-        std::thread::Builder::new().name("watch".into()).spawn(move || loop {
-            waiter.wait();
+        os::background(move || waiter.wait(), move || {
             {
                 let mut state = lock(&shared);
                 let State { source, marks, stop } = &mut *state;
                 if *stop {
-                    return;
+                    return false;
                 }
                 source.drain(marks);
+                if marks.over {
+                    drop(state);
+                    told();
+                    return false;
+                }
                 if marks.names.is_empty() && !marks.lost {
-                    continue;
+                    return true;
                 }
             }
             told();
-            std::thread::sleep(Duration::from_millis(20)) // many events together cost much less
+            thread::sleep(Duration::from_millis(20)); // many events together cost much less
+            true
         })?;
         Ok(Watch(state))
     }
@@ -72,7 +79,8 @@ impl Watch {
         let mut state = lock(&self.0);
         let State { source, marks, .. } = &mut *state;
         source.drain_all(marks);
-        std::mem::take(marks)
+        let over = marks.over;
+        Marks { over, ..std::mem::replace(marks, Marks { over, ..Marks::default() }) }
     }
 }
 impl Drop for Watch {

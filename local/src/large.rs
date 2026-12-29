@@ -2,10 +2,9 @@
 //! and fetches it in blocks: only those that differ from its own version of the file, or that did not arrive before the
 //! connection was lost. The other laptop offers the file again in the next round, and then it is here.
 //! A file that is here under another name is copied instead.
-use crate::{files::{Body, Kind, Renamed, Tree}, place::Place, Error, Result};
+use crate::{files::{Body, Kind, Renamed, Tree}, os::fs::{self, File}, place::Place, Error, Result};
 use std::{
     collections::HashMap,
-    fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path as FsPath,
     time::Duration,
@@ -68,9 +67,10 @@ impl Place {
                 continue; // the other laptop keeps it for later, until it has the same list
             }
             if item.new.as_ref().is_some_and(|b| !Tree::holds(item.path.bytes(), b.kind())) {
-                self.denied.insert(item.path);
-                continue; // this laptop cannot have such a file
+                self.impossible.insert(item.path);
+                continue;
             }
+            self.impossible.remove(&item.path);
             let want = item.new.as_ref().filter(|b| b.bytes().is_none()).map(|b| Want { path: item.path.clone(), kind: b.kind(), hash: b.hash(), len: b.len() });
             match want {
                 Some(want) if self.needed(&want)? && self.side.stat(want.whole().as_bytes())?.is_none() => {
