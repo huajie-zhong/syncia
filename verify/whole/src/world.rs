@@ -349,9 +349,10 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
     while !now.borrow().endless {
         // All that was seen to finish within three seconds without news, and what waits for a quiet moment comes then.
         all.until(now, trace, Duration::from_secs(5), real() + Duration::from_secs(600));
+        let done = all.on.iter().all(|p| p.as_ref().is_some_and(|p| p.state().done));
         let mut n = now.borrow_mut();
         for l in 0..2 { let f = computer(l, |c, _| files(c, ROOT)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f); n.judge.unsure[l] = all.said[l].is_some() } }
-        if all.on.iter().all(|p| p.as_ref().is_some_and(|p| p.state().done)) { let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c))); n.judge.done([&left[0], &left[1]]) }
+        if done { let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c))); n.judge.done([&left[0], &left[1]]) }
         if n.steps.is_empty() && n.kill.iter().all(|k| k.is_none()) { break }
         n.left = 0;
         n.due();
