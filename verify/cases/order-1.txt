@@ -1,0 +1,10 @@
+# mistake: order
+# needless question about path 0: one version was made from the other
+sync @0 power 0 1 1 false
+save 0 0 Delete
+sync
+save 1 0 Delete
+sync
+save 1 0 New
+sync @7 power 0 1 2 false
+save 1 0 New

@@ -1,0 +1,6 @@
+# mistake: firstout
+# needless question about path 1: one version was made from the other
+save 1 1 New
+sync @5 cut
+save 1 1 New
+sync @9 power 0 0 1 false

@@ -1,0 +1,43 @@
+//! Mistakes that are built in on purpose. Each one must be found, or a clean result means nothing.
+pub const ALL: &[(&str, &str)] = &[
+    ("count", "compares the number of synchronizations instead of a unique checkpoint (found by review, 28 December, and again by this search and by TLC)"), ("blind", "does not notice that records do not fit together"),
+    ("reuse", "offers a batch again under the same number"), ("nodup", "a batch whose answer was lost is not recognised"), ("choice", "a decision on a card gets no checkpoint of its own"),
+    ("pending", "ignores a deletion that was not sent yet"), ("content", "looks for deleted contents instead of deleted paths"), ("copy", "always copies a file only one laptop has"), ("pruned", "trusts a shortened list"), ("autodelete", "deletes without asking"),
+    ("nocheck", "replaces without looking at the file"), ("gap", "an ordinary rename, which replaces a file created in the gap"),
+    ("noflush", "confirms before the pack is on disk"), ("early", "gives packs up before the second flush"), ("forget", "recovery gives packs up before flushing"),
+    ("overwrite", "recovery overwrites whatever it finds"), ("nobase", "an edit of the old version is taken for one of the new"), ("noprep", "recovery cannot tell a refused swap from a finished one"),
+    ("noask", "a file that came back older after a power cut is taken for an edit"), ("oldpack", "recovery follows a pack although the records are newer"),
+    ("missing", "recovery puts a file back that was deleted after the power cut (written in safety.md 20 until this search)"),
+    ("kept", "recovery takes a file out of the way under a name that the next recovery does not look for (found by this search)"),
+    ("mute", "an edit made between a power cut and the start is dropped from the records if the batch was already recorded (found by this search)"),
+    ("base", "a comparison that was offered but not recorded is not used to judge a file that a power cut set back (found by this search)"),
+    ("out", "recovery does not look at what a swap had taken out"),
+    ("cardask", "no doubt is recorded for a file that already has a question open (found by this search)"),
+    ("order", "a batch from the other side becomes durable before the record of what this side sent (found by this search)"),
+    ("cardlost", "an open question is forgotten when records do not fit together (found by this search)"),
+    ("nolook", "recovery replaces a file without the last look that a normal swap has (found by this search)"),
+    ("late", "recovery takes the file out before the new one lies ready, so its own gap looks like a deletion (found by this search)"),
+    ("unsaid", "a confirmed version that both laptops lost in power cuts is dropped without a word (found by this search)"),
+    ("firstout", "recovery looks only at the last batch when a file is missing; an earlier one may have been interrupted (found by this search)"),
+    ("putback", "a file put back to the agreed content after something else was offered counts as unchanged (found by this search)"),
+    ("trust", "the receiver replaces its own agreed version, whatever version the batch names"), ("count+trust", ""), ("reuse+trust", ""), ("choice+trust", ""),
+    ("slots", "after the records are lost, a file that an interrupted swap had taken out is not mentioned (found by this search)"),
+    ("local", "a new file that was deleted before it was sent leaves no trace, so a restored disk brings it back (found by TLC)"),
+    ("doubt", "a file that a power cut set back or damaged is copied as new when records do not fit together (found by this search)"),
+    ("merge", "each laptop keeps only its own memory of deleted files when records do not fit, so a second restore brings one back (found by this search)"),
+    ("open", "a laptop that never got the answer to its last batch trusts its own memory of deleted files (found by this search)"),
+    ("decided", "the laptop whose version lost a decision does not remember that, so it copies the version back after a restore (found by Proptest)"),
+    ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
+];
+
+/// Not found by a fresh search of 2 million runs, and why. `mutants` fails if any other mistake is missed.
+pub const SURVIVE: &[(&str, &str)] = &[
+    ("count", "a real hole that needs about 12 events; TLC finds it in seconds, and cases/count-1.txt keeps it"),
+    ("open", "a real hole, about one in 20 million random runs; cases/open-1.txt keeps it"),
+    ("decided", "a real hole that Proptest finds in seconds, hunt.rs rarely; cases/decided-1.txt keeps it"),
+    ("reuse", "the receiver still compares its file with the version the batch names; without that, reuse+trust is found"),
+    ("trust", "checkpoints already tell that the agreed versions are equal; without them, count+trust is found"),
+    ("choice", "the next synchronization makes a checkpoint anyway, and until then the outcome is the decision or a card"),
+    ("choice+trust", "the same"),
+    ("putback", "found once by an earlier version; since recovery finishes and records every durable batch, no way to it is known"),
+];

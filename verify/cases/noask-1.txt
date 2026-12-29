@@ -1,0 +1,4 @@
+# mistake: noask
+# laptop 1, path 0 was set back from 2 to the older 1
+save 0 0 New
+sync @5 power 0 0 1 false

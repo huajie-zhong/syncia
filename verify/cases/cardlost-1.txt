@@ -1,0 +1,6 @@
+# mistake: cardlost
+# damaged content spread to laptop 0, path 1
+save 1 1 New
+sync @0 power 1 1 1 true
+sync
+restore 0 0

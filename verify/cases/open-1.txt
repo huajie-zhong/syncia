@@ -1,0 +1,8 @@
+# mistake: open
+# laptop 0, path 1: deleted file came back after a lost answer and a restore
+sync @0 save 1 1 New
+restore 0 0
+save 1 1 Delete
+sync
+power 0 1 3 false
+restore 1 1

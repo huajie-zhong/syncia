@@ -1,0 +1,6 @@
+# mistake: content
+# laptop 0, path 0: 0 silently replaced by 2, which was not made from it
+save 0 0 Delete
+sync
+restore 1 0
+save 1 0 New

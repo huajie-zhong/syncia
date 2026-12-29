@@ -1,0 +1,7 @@
+# mistake: correct
+# damaged content spread to laptop 0, path 1
+save 1 1 New
+sync
+save 1 0 New
+restore 0 0
+power 1 2 3 true

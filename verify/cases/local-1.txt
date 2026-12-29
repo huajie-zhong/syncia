@@ -1,0 +1,7 @@
+# mistake: local
+# deleted file came back on laptop 0, path 1: content 3
+save 0 0 New
+save 0 1 New
+sync
+restore 0 2
+save 0 1 Delete

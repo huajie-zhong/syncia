@@ -1,0 +1,7 @@
+# mistake: decided
+# damaged content spread to laptop 0, path 1 (found by Proptest)
+save 1 1 New
+sync @14 cut @0 power 1 1 0 true
+sync
+choose 1 0
+restore 0 0

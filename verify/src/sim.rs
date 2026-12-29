@@ -1,0 +1,126 @@
+//! Simulated laptops: disk with a write cache, database, network, people who save files at any moment.
+//! Every operation of the protocol passes `op`, and there anything may happen.
+use crate::{oracle::{Oracle, Tag, GARBAGE}, protocol::{Db, Pack}};
+use std::{collections::BTreeMap, sync::Arc};
+pub const PATHS: usize = 2;
+/// Path 0 exists on both laptops when they start, path 1 never existed.
+pub const START: [u8; PATHS] = [1, 0];
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct Blob { pub c: u8, pub tag: Tag }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)] pub enum Name { Live(usize), New(u32, usize), Out(u32, usize), Kept(u32), Ready(u32) }
+#[derive(Clone, PartialEq, Eq, Hash, Debug)] enum Op { Write(Name, Blob), Move(Name, Name), Remove(Name) }
+type Files = BTreeMap<Name, Blob>;
+fn play(f: &mut Files, op: &Op) { match op { Op::Write(n, b) => { f.insert(*n, *b); } Op::Move(a, b) => if let Some(x) = f.remove(a) { f.insert(*b, x); }, Op::Remove(n) => { f.remove(n); } } }
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Disk { files: Files, safe: Files, log: Vec<Op>, db: Vec<Db>, packs: Vec<(Pack, bool)>, aside: u32, flushes: u32 }     // db: the first is durable, the last is current
+impl Disk {
+    pub fn get(&self, n: Name) -> Option<Blob> { self.files.get(&n).copied() }
+    pub fn live(&self, p: usize) -> u8 { self.get(Name::Live(p)).map_or(0, |b| b.c) }
+    fn log(&mut self, op: Op) { play(&mut self.files, &op); self.log.push(op) }
+    pub fn write(&mut self, n: Name, b: Blob) { self.log(Op::Write(n, b)) }
+    /// Rename; `replace` false: only if the target is free.
+    pub fn rename(&mut self, a: Name, b: Name, replace: bool) -> bool { if !self.files.contains_key(&a) || !replace && self.files.contains_key(&b) { return false } self.log(Op::Move(a, b)); true }
+    pub fn put_aside(&mut self, n: Name) -> Name { while self.files.contains_key(&Name::Kept(self.aside)) || self.safe.contains_key(&Name::Kept(self.aside)) { self.aside += 1 } let to = Name::Kept(self.aside); self.log(Op::Move(n, to)); to }
+    pub fn outs(&self) -> Vec<(u32, usize)> { self.files.keys().filter_map(|n| if let Name::Out(id, p) = n { Some((*id, *p)) } else { None }).collect() }
+    /// Old versions of finished batches go to history, and the leftovers go.
+    pub fn release(&mut self, upto: u32) { for (id, p) in self.outs() { if id <= upto { self.put_aside(Name::Out(id, p)); } } for n in self.files.keys().copied().collect::<Vec<_>>() { if matches!(n, Name::New(id, _) | Name::Ready(id) if id <= upto) { self.log(Op::Remove(n)) } } }
+    pub fn flush_files(&mut self) { self.safe = self.files.clone(); self.log.clear(); self.flushes += 1 }
+    pub fn db_dirty(&self) -> bool { self.db.len() > 1 }
+    pub fn db(&self) -> &Db { self.db.last().unwrap() }
+    pub fn commit(&mut self, d: Db) { self.db.push(d) }
+    pub fn flush_db(&mut self) { let d = self.db.pop().unwrap(); self.db = vec![d] }
+    pub fn packs(&self) -> Vec<Pack> { self.packs.iter().map(|p| p.0.clone()).collect() }
+    pub fn add_pack(&mut self, p: Pack) { self.packs.push((p, false)) }
+    pub fn flush_packs(&mut self) { self.packs.iter_mut().for_each(|p| p.1 = true) }
+    pub fn forget_packs(&mut self, upto: u32) { self.packs.retain(|p| p.0.id > upto) }
+    fn has(&self, c: u8) -> bool { self.files.values().any(|b| b.c == c) || self.packs.iter().any(|p| p.0.items.iter().any(|i| i.blob.c == c)) }
+}
+
+/// What can happen inside a synchronization, just before its k-th operation.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub enum Fault { Cut, Power { l: usize, files: u8, db: u8, torn: bool }, Save { l: usize, p: usize, act: Act } }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub enum Act { New, First, Delete }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct Stop;
+pub type R<T> = Result<T, Stop>;
+
+#[derive(Clone, Debug)]
+pub struct World {
+    pub d: [Disk; 2], pub oracle: Oracle, pub up: [bool; 2], pub crashed: [bool; 2], pub next: u32, pub wrong: Option<String>, pub bug: &'static str,
+    torn: bool, fresh: u8, past: [Vec<Arc<(Disk, crate::oracle::Side, bool)>>; 2], pub ops: u32, plan: Vec<(u32, Fault)>, cut: bool, pub interrupted: bool, any: Blob, dead: [bool; 2], compared: (usize, Vec<(u16, u16)>), at_flush: [(u32, Vec<u16>); 2],
+}
+impl World {
+    pub fn new(bug: &'static str) -> Self {
+        let (oracle, tags) = Oracle::new(&START); let files: Files = tags.iter().enumerate().filter(|x| START[x.0] != 0).map(|(p, &tag)| (Name::Live(p), Blob { c: 1, tag })).collect();
+        let first = oracle.side[0].now.clone(); let any = files[&Name::Live(0)]; let d = Disk { safe: files.clone(), files, log: vec![], db: vec![Db::start(PATHS)], packs: vec![], aside: 0, flushes: 0 };
+        World { d: [d.clone(), d], oracle, up: [true; 2], crashed: [false; 2], next: 1, wrong: None, bug, torn: false, fresh: 2, past: [vec![], vec![]], ops: 0, plan: vec![], cut: false, interrupted: false, any, dead: [false; 2], compared: (0, vec![]), at_flush: [(0, first.clone()), (0, first)] }
+    }
+    pub fn has(&self, bug: &str) -> bool { !self.bug.is_empty() && self.bug.split('+').any(|b| b == bug) }
+    /// For the message "no file": no tag is meant.
+    pub fn blank(&self) -> Blob { self.d.iter().flat_map(|d| d.files.values().chain(d.safe.values())).next().copied().unwrap_or(self.any) }
+    pub fn id(&mut self) -> u32 { self.next += 1; self.next - 1 }
+    pub fn fail(&mut self, r: Result<(), String>) { if let Err(e) = r { self.wrong.get_or_insert(e); } }
+    /// A swap was interrupted between "old one out" and "new one in": the old file.
+    fn half(&self, l: usize, p: usize) -> Option<Blob> { let d = &self.d[l]; d.packs.iter().rev().find_map(|k| k.0.items.iter().find(|i| i.p == p && !i.refused && i.blob.c != 0).map(|_| k.0.id)).filter(|&id| d.get(Name::New(id, p)).is_some()).and_then(|id| d.get(Name::Out(id, p))) }
+    pub fn save(&mut self, l: usize, p: usize, act: Act) {
+        self.note_flushes();
+        let live = Name::Live(p); let was = self.d[l].live(p);
+        let c = match act { Act::New => { self.fresh += 1; self.fresh - 1 } Act::First => 1, Act::Delete => 0 };
+        if c == was || !self.up[l] && act == Act::First { return }                                         // the program would see by the file's times that this is a new save of an old text; contents alone cannot tell
+        let half = self.half(l, p);
+        if was == 0 && half.is_none() { let d = &self.d; let torn = self.torn; let _ = self.oracle.missing(l, p, |c| d[0].has(c) || d[1].has(c) || torn); }                   // the person sees that the file is gone
+        let gap = c == 0;
+        let tag = self.oracle.write(l, p, c, !self.up[l]); if let (true, Some(b)) = (gap, half) { self.oracle.never_was(l, p, b.tag) }
+        if gap && self.crashed[l] && !self.up[l] && self.d[l].packs.iter().rev().find_map(|k| k.0.items.iter().find(|i| i.p == p).map(|i| (k.0.id, i))).is_some_and(|(id, i)| i.base == 0 && !i.refused && (self.d[l].get(Name::Ready(id)).is_none() || self.d[l].get(Name::New(id, p)).is_some())) { self.oracle.never_there(l, p) }
+        if gap && !self.up[l] && !self.crashed[l] && { let r = &self.d[l].db().rows[p]; r.agreed == Some(0) && r.seen == 0 } { self.oracle.never_there(l, p) }      // came with a restored disk and was deleted before Syncia first looked
+        if c == 0 { self.d[l].log(Op::Remove(live)) } else { self.d[l].write(live, Blob { c, tag }) }
+        if self.up[l] { let blind = self.has("local"); crate::protocol::noticed(&mut self.d[l], p, blind) }
+    }
+    /// Keeps a first part of the renames and of the commits. 0: none, 1: all, 2: all but the last, 3: half.
+    pub fn power(&mut self, l: usize, files: u8, db: u8, torn: bool) {
+        self.torn |= torn; self.note_flushes(); let part = |n: usize, k: u8| match k { 0 => 0, 1 => n, 2 => n.saturating_sub(1), _ => n / 2 };
+        let bad: Option<Vec<Blob>> = torn.then(|| (0..PATHS).map(|p| Blob { c: GARBAGE + l as u8, tag: self.oracle.garbage(l, p) }).collect()); let d = &mut self.d[l]; let all_kept = !torn && part(d.log.len(), files) == d.log.len(); let own: Vec<bool> = (0..PATHS).map(|p| !all_kept && d.log.iter().any(|o| matches!(o, Op::Remove(Name::Live(q)) | Op::Write(Name::Live(q), _) if *q == p))).collect(); let touched: Vec<bool> = (0..PATHS).map(|p| d.log.iter().any(|o| match o { Op::Remove(n) | Op::Write(n, _) => *n == Name::Live(p), Op::Move(a, b) => *a == Name::Live(p) || *b == Name::Live(p) })).collect(); let before: Vec<_> = (0..PATHS).map(|p| d.get(Name::Live(p))).collect(); let names = d.files.clone(); let mut f = d.safe.clone(); let log = d.log[..part(d.log.len(), files)].to_vec();
+        for op in &d.log[..part(d.log.len(), files)] { match (op, &bad) { (Op::Write(n, _), Some(b)) => { let (Name::Live(p) | Name::New(_, p) | Name::Out(_, p)) = n else { play(&mut f, op); continue }; f.insert(*n, b[*p]); } _ => play(&mut f, op) } }
+        d.files = f.clone(); d.safe = f; d.log.clear(); let n = part(d.db.len() - 1, db); d.db = vec![d.db[n].clone()]; d.packs.retain(|p| p.1);
+        self.up[l] = false; self.crashed[l] = true; self.dead[l] = true; self.d[l].flushes += 1;
+        for p in 0..PATHS { if own[p] || self.d[l].db().rows[p].ask { self.oracle.excuse_path(p) } let d = &self.d[l]; if d.get(Name::Live(p)) == before[p] && (before[p].is_some() || all_kept) { self.oracle.unrecorded(l, p); continue } let last = log.iter().rev().find_map(|o| match o { Op::Remove(Name::Live(q)) if *q == p => Some(true), Op::Move(Name::Live(q), _) | Op::Move(_, Name::Live(q)) | Op::Write(Name::Live(q), _) if *q == p => Some(false), _ => None }) ; if last.is_none() && before[p].is_none() && !touched[p] && d.get(Name::Live(p)).is_none() { self.oracle.unrecorded(l, p); continue } let removed = last != Some(false) && self.half(l, p).is_none(); let aside = d.files.iter().filter(|(n, _)| matches!(n, Name::Out(_, q) if *q == p)).map(|x| names.get(x.0).unwrap_or(x.1).tag).last(); if last.is_none() && touched[p] && (d.get(Name::Live(p)).is_none() || before[p].map(|b| b.c) != d.get(Name::Live(p)).map(|b| b.c)) { if let Some(t) = self.oracle.back(l, p, self.at_flush[l].1[p]) { self.retag(l, p, t) } continue }
+            if let Some(t) = self.oracle.power_cut(l, p, d.get(Name::Live(p)).map(|b| b.tag), aside, removed) { self.retag(l, p, t) } }
+        self.at_flush[l] = (self.d[l].flushes, self.oracle.side[l].now.clone());
+    }
+    fn note_flushes(&mut self) { for l in 0..2 { if self.d[l].flushes != self.at_flush[l].0 { let d = &self.d; let torn = self.torn; for p in 0..PATHS { if d[l].live(p) == 0 { let _ = self.oracle.missing(l, p, |c| d[0].has(c) || d[1].has(c) || torn); } } self.at_flush[l] = (self.d[l].flushes, self.oracle.side[l].now.clone()) } } }
+    fn look(&mut self) {
+        self.note_flushes();
+        for l in 0..2 { for p in 0..PATHS { if let Some(b) = self.d[l].get(Name::Live(p)) { let d = &self.d; let torn = self.torn; let r = self.oracle.sees(l, p, b.tag, |c| d[0].has(c) || d[1].has(c) || torn); self.fail(r) } } }
+        for p in 0..PATHS { let card = self.d.iter().any(|d| d.db().rows[p].card()); self.oracle.notice(p, card) }
+    }
+    /// The laptops compare, and later record, that they show the same.
+    pub fn looked(&mut self) { self.look(); self.compared = (self.oracle.count(), (0..PATHS).map(|p| self.oracle.now(p)).collect()) }
+    pub fn recorded(&mut self, p: usize) { let (a, b) = self.compared.1[p]; self.oracle.join(p, a, b, self.compared.0) }
+    /// The receiver found the content already there.
+    pub fn matched(&mut self, r: usize, p: usize, sent: Tag) { self.look(); self.oracle.matched(r, p, sent, self.compared.0) }
+    /// Nothing is being swapped on l. A missing file now means a deletion, unless Syncia itself shows the path as undecided.
+    pub fn settled(&mut self, l: usize) { self.look(); for p in 0..PATHS { let row = &self.d[l].db().rows[p]; let unsure = row.agreed.is_none() || row.ask || row.card(); if self.d[l].live(p) == 0 && !unsure { let d = &self.d; let torn = self.torn; let r = self.oracle.missing(l, p, |c| d[0].has(c) || d[1].has(c) || torn); self.fail(r) } } }
+    /// Before every operation of laptop `me`.
+    pub fn op(&mut self, me: usize) -> R<()> {
+        if self.dead[me] { return Err(Stop) }
+        self.look(); let k = self.ops; self.ops += 1; let now: Vec<Fault> = self.plan.iter().filter(|f| f.0 == k).map(|f| f.1).collect();
+        for f in now { match f {
+            Fault::Cut => { self.cut = true; self.interrupted = true }
+            Fault::Save { l, p, act } => { self.interrupted = true; self.save(l, p, act) }
+            Fault::Power { l, files, db, torn } => { self.power(l, files, db, torn); self.cut = true; self.interrupted = true; if l == me { return Err(Stop) } }
+        } }
+        Ok(())
+    }
+    /// A message from `me`: fails once the link is gone. The laptop finishes what it is doing until then.
+    pub fn send(&mut self, me: usize) -> R<()> { self.op(me)?; if self.cut { Err(Stop) } else { Ok(()) } }
+
+    // ---- events between synchronizations
+    pub fn remember(&mut self) { for l in 0..2 { let s = Arc::new((self.image(l), self.oracle.side[l].clone(), self.crashed[l])); if !self.past[l].contains(&s) { self.past[l].push(s) } } }
+    fn image(&self, l: usize) -> Disk { let mut d = self.d[l].clone(); d.flush_files(); d.flush_db(); d.flush_packs(); d }
+    pub fn images(&self, l: usize) -> usize { self.past[l].len() }
+    pub fn restore(&mut self, l: usize, n: usize) { if let Some(s) = self.past[l].get(n).cloned() { self.d[l] = s.0.clone(); self.oracle.side[l] = s.1.clone(); self.up[l] = false; self.crashed[l] = s.2; self.at_flush[l] = (self.d[l].flushes, s.1.now.clone()); self.oracle.excuse() } }
+    pub fn lose_db(&mut self, l: usize) { self.d[l].db = vec![Db::empty(PATHS)]; self.d[l].packs.clear(); self.up[l] = false; self.crashed[l] = false; self.oracle.no_promise(l); self.oracle.excuse() }
+    pub fn start(&mut self, plan: Vec<(u32, Fault)>) { self.plan = plan; self.ops = 0; self.cut = false; self.interrupted = false; self.dead = [false; 2] }
+    pub fn retag(&mut self, l: usize, p: usize, tag: Tag) { let d = &mut self.d[l]; let c = d.live(p); for f in [&mut d.files, &mut d.safe] { if let Some(b) = f.get_mut(&Name::Live(p)) { if b.c == c { b.tag = tag } } } for o in &mut d.log { if let Op::Write(n, b) = o { if *n == Name::Live(p) && b.c == c { b.tag = tag } } } }
+    pub fn key_same(&self, o: &World) -> bool { self.wrong.is_none() && self.d == o.d && self.oracle == o.oracle && self.up == o.up }
+    /// Everything that decides what can happen from here on, for finding states visited before.
+    pub fn key(&self) -> impl std::hash::Hash + Eq + '_ { (&self.d, &self.oracle, &self.up, &self.crashed, &self.past, &self.wrong, self.torn) }
+}

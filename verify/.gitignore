@@ -1,0 +1,5 @@
+target/
+mutants.out*/
+tla/states/
+tla/*TTrace*
+tla/_apalache-out/

@@ -1,0 +1,6 @@
+# mistake: overwrite
+# laptop 0, path 1 was set back from 3 to the older 2
+save 1 1 New
+sync @5 cut
+sync @0 power 0 1 1 false
+save 0 1 New

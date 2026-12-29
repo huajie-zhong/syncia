@@ -1,0 +1,8 @@
+# mistake: unask
+# damaged content spread to laptop 1, path 0
+save 0 0 New
+sync
+save 0 0 First
+save 1 0 First
+sync
+power 0 1 2 true

@@ -1,0 +1,15 @@
+# mistake: count
+# a decision came undone; first found by TLC, then carried over
+save 0 0 New
+sync
+save 0 0 New
+sync
+save 0 0 New
+sync
+save 0 0 New
+losedb 1
+sync
+choose 0 1
+sync
+restore 0 7
+sync
