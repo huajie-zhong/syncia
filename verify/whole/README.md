@@ -7,6 +7,7 @@
 | `cargo run --release -p whole -- cases` | all kept cases, 1 s |
 | `cargo run --release -p whole -- random 60 [seed]` | random cases on all processors, about 200 a second. What goes wrong is made small and saved in the folder for temporary files |
 | `TALK=1 cargo run --release -p whole -- case <file>` | one case, step by step. `CALLS=1`: also every call to the system |
+| `python3 verify/whole/mistakes.py [seconds]` | puts real mistakes back in, one at a time, and says how long the search needs to find each |
 
 ## How it works
 

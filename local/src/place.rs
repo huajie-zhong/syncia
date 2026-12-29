@@ -198,7 +198,7 @@ impl Place {
     }
     /// Some files may have changed without a word so far. Worth another look in a while.
     pub fn unsure(&self) -> bool {
-        !self.recent.is_empty() || !self.root.unread.is_empty() || !self.denied.is_empty()
+        !self.recent.is_empty() || !self.root.unread.is_empty() || self.denied.iter().any(|p| self.row(p).open())
     }
     /// The next round looks at every file: once a day, and after sleep.
     pub fn look_at_all(&mut self) {
@@ -371,6 +371,7 @@ impl Place {
         // No event says that a folder can be read again.
         marks.names.extend(std::mem::take(&mut self.root.unread).into_iter().map(|name| (name, true)));
         if marks.over {
+            self.still_there()?;
             return Err(Error::new("the system stopped telling about changes"));
         }
         self.all |= marks.lost;
@@ -383,7 +384,7 @@ impl Place {
                     self.pending.insert(path);
                 }
                 Ok(sig) if row.seen.is_some_and(|s| s.sig == sig) => {
-                    if row.open() && self.root.read(path.bytes()).is_err() {
+                    if self.root.read(path.bytes()).is_err() {
                         self.denied.insert(path);
                     }
                 }

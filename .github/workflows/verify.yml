@@ -49,6 +49,8 @@ jobs:
       - uses: actions/checkout@v4
       - if: matrix.part == 'whole'
         run: cargo run --release -p whole -- random ${{ inputs.seconds || 1800 }} $GITHUB_RUN_ID
+      - if: matrix.part == 'whole'
+        run: python3 whole/mistakes.py 120
       - if: matrix.part == 'search'
         run: cargo run --release -- deep ${{ inputs.seconds || 1800 }}
       - if: matrix.part == 'sweep'

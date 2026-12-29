@@ -328,7 +328,7 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
         n.link = true;
     }
     let end = clock() + Duration::from_secs(1800);
-    let ready = |all: &Laptops| all.on.iter().flatten().all(|p| { let s = p.state(); s.done || !s.questions.is_empty() });
+    let ready = |all: &Laptops| all.on.iter().flatten().all(|p| { let s = p.state(); s.denied.is_empty() && (s.done || !s.questions.is_empty()) });
     while !all.until(now, trace, Duration::from_secs(100), end) || !ready(&all) { if now.borrow().endless { return Ok(()) } if clock() > end { let why: Vec<_> = all.on.iter().flatten().map(|p| p.state()).map(|s| (s.done, s.questions.len(), s.denied.len(), s.error)).collect(); return Err(format!("NEVER DONE: (done, questions, denied, error) {why:?}")) } }
     all.until(now, trace, Duration::from_secs(100), clock() + Duration::from_secs(300));
     let f = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));

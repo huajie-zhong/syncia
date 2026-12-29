@@ -258,6 +258,8 @@ impl Folder {
             self.again |= !place.untold(None).is_empty() || place.open_rows() != self.left;
             if place.unsure() {
                 self.timers.look = Some(now + AGAIN)
+            } else if !place.denied().is_empty() {
+                self.timers.look = Some(now + PATIENT) // nobody says when it is free again
             }
             if check(place.new_rules(&self.left), &mut self.error)? {
                 self.timers.look = Some(now)
