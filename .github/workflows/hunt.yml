@@ -13,14 +13,15 @@ jobs:
       - shell: bash {0}
         run: |
           two=$(find target/release -name "two_folders-*.exe" -printf "%T@ %p\n" | sort -n | tail -1 | cut -d" " -f2); lib=$(find target/release -name "syncia_local-*.exe" -printf "%T@ %p\n" | sort -n | tail -1 | cut -d" " -f2); echo $two $lib
+          for v in NO_BARRIER NO_PRIORITY NONE; do echo "== $v"; env $v=1 $lib time --nocapture | grep TIME; done
           run() { # name, seconds, test program, test
             for i in $(seq 1 1000); do
               [ $SECONDS -gt $2 ] && break
-              SEED=$i ROUNDS=150 $3 $4 --nocapture > log.$1.$i 2>&1 || echo "FAILED $1 $i"
+              SEED=$i ROUNDS=100 $3 $4 --nocapture > log.$1.$i 2>&1 || echo "FAILED $1 $i"
             done; echo "$1: $((i - 1)) runs"; }
-          (export NO_BARRIER=1; run old-lib 200 $lib nothing_is_missed & run old-two 200 $two moved_folders & run old-lib2 200 $lib nothing_is_missed & run old-two2 200 $two moved_folders & wait)
-          SECONDS=0
-          run new-lib 200 $lib nothing_is_missed & run new-two 200 $two moved_folders & run new-lib2 200 $lib nothing_is_missed & run new-two2 200 $two moved_folders & wait
-          grep -h DEBUG log.* | sort | uniq -c | sort -rn | head -40
-          grep -H "test result" log.old-lib.1 log.new-lib.1 log.old-two.1 log.new-two.1
-          for f in $(grep -l panicked log.*| head -12); do echo "== $f"; grep -v "^DEBUG" $f | tail -70 | cut -c1-250; done
+          for v in NO_BARRIER NONE; do SECONDS=0
+            for k in 1 2 3 4 5 6 7 8; do env $v=1 bash -c "$(declare -f run); run $v-lib$k 100 $lib nothing_is_missed" & done
+            for k in 1 2 3 4; do env $v=1 bash -c "$(declare -f run); run $v-two$k 100 $two moved_folders" & done
+            wait
+          done
+          for f in $(grep -l panicked log.*| head -12); do echo "== $f"; tail -50 $f | cut -c1-250; done

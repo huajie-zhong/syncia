@@ -134,6 +134,28 @@ mod tests {
         assert!(watch.take().names.keys().all(|n| !n.starts_with(b"node")))
     }
     #[test]
+    fn time() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = &fs::canonicalize(dir.path()).unwrap();
+        let watch = Watch::new(root, || ()).unwrap();
+        for round in 0..3 {
+            for (what, write, wait) in [("nothing", false, 0), ("write", true, 0), ("write, 1 ms later", true, 1), ("write, 30 ms later", true, 30)] {
+                let mut all = vec![];
+                for i in 0..200 {
+                    if write {
+                        fs::write(root.join("f"), i.to_string()).unwrap()
+                    }
+                    std::thread::sleep(Duration::from_millis(wait));
+                    let start = Instant::now();
+                    watch.take();
+                    all.push(start.elapsed().as_micros())
+                }
+                all.sort();
+                println!("TIME {round} {what}: {} us, 95 of 100 {} us, most {} us", all[100], all[190], all[199])
+            }
+        }
+    }
+    #[test]
     fn it_calls() {
         let dir = tempfile::tempdir().unwrap();
         let (tell, told) = std::sync::mpsc::channel();
