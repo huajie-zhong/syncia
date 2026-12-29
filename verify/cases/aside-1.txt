@@ -1,0 +1,6 @@
+# mistake: aside
+# laptop 0, path 0: deleted file came back
+save 1 0 New
+sync @15 save 0 0 New @14 save 0 0 New
+save 0 0 Delete
+power 0 1 4 false

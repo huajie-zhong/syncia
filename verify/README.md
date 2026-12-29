@@ -2,7 +2,7 @@
 
 A judge that knows the whole history watches the sync protocol run on simulated disks, and several searches try to make it lose something. This is a verification prototype, not the app.
 
-**State on 29 December, evening.** The Rust protocol passes everything here on a simulator that is now as harsh as the measurements on Valeria; the last 20 CPU minutes of guided search found nothing. The TLA+ specification has not learnt the new faults. The benchmark and the table of code changes below are from before this change.
+**State on 29 December, night.** The Rust protocol passes everything here, on a simulator as harsh as the measurements on Valeria, with programs that keep files open and messages of old connections; the last 12.7 million guided runs (28 CPU minutes) found nothing. The TLA+ specification knows power cuts, lost flushes and files in use. The benchmark and the table of code changes below are from before these changes.
 
 ## Use
 
@@ -17,7 +17,7 @@ A judge that knows the whole history watches the sync protocol run on simulated 
 | `cargo run --release -- stages <mistake>` | 20 s | how often a mistake is reached, activated, spreads and is noticed |
 | `cargo run --release -- replay cases/count-1.txt count` | instant | shows one counterexample step by step |
 | `cargo mutants --file src/protocol.rs -j 3 -- --release` | 25 min | 314 automatic changes to the code |
-| `sh tla/check.sh` | 40 s | the TLA+ specification with 2 saves and 2 faults, and three rules switched off that must be missed |
+| `sh tla/check.sh` | 40 s | the TLA+ specification with 2 saves and 2 faults, and five rules switched off that must be missed |
 | `sh tla/check.sh large` | 15 min | 3 saves and 3 faults |
 | `cargo run --release -- deep 28800` | overnight | every order in six themes, then the old random search. A baseline, not a milestone |
 | `cargo run --release --example second -- correct 20000000 <seed>` | 10–15 min | the same protocol, searched by Proptest |
@@ -76,7 +76,7 @@ Same protocol, same mistakes, on the same machine (4 cores). "Counter bug": comp
 
 ## Mistakes made on purpose
 
-**47 by hand** (`mutations.rs`). Starting from the kept cases, 42 of 46 are found within 12 s each. Many kept cases already come close to their mistake, so this is a regression check, not a measure of the search; the benchmark is that. `SURVIVE` says why the other four are missed.
+**52 by hand** (`mutations.rs`). Starting from the kept cases, 44 are found within 12 s each. Many kept cases already come close to their mistake, so this is a regression check, not a measure of the search; the benchmark is that. `SURVIVE` says why the others are missed.
 
 **314 by cargo-mutants**, of which 42 do not compile. The 4-second tests catch 243 of 272, 20 s of guided search per change 17 more. The other 12, read one by one:
 
@@ -86,7 +86,7 @@ Same protocol, same mistakes, on the same machine (4 cores). "Counter bug": comp
 | 4 | what is sent, refused or recorded, where a second check decides the same later | harmless |
 | 1 | an offer is also void when the records do not fit | harmless; then the offer is not used anyway |
 | 1 | `again`: recovery finishes a batch that was already released | harmless: finishing twice changes nothing |
-| 1 | `aside`: a refused file stays in its slot | harmless: it goes to history from there |
+| 1 | `aside`: a refused file stays in its slot | taken for harmless, **but it is not:** the guided search later found a deleted file that came back that way |
 | 1 | `stopped`: an unfinished batch is recorded without finishing it, if only the program ended | **a real gap: the simulator could not end the program alone.** Now it can, and the searches then found three holes in the protocol |
 
 | Recovery gap | Search, 20 s | Runs | Reached | Activated | Spread | Noticed |
@@ -102,15 +102,15 @@ The five gaps of the protocol before are gone with their code.
 
 ## Fewer rules
 
-Most findings came from recovery, which guessed from leftover files what had happened. It now finishes only what is certain and doubts everything else, and there is never more than one unfinished batch. 15 special rules went, recovery is a third shorter, and 92 of the 93 cases kept until then passed at once.
+Most findings came from recovery, which guessed from leftover files what had happened. It now finishes only what is certain and doubts everything else, and there is never more than one unfinished batch. 17 special rules went (the last two after neither 170 s of search nor all 46.7 million TLA+ states missed them), recovery is a third shorter, and 92 of the 93 cases kept until then passed at once.
 
 ## What a clean result means
 
 | Claim | Status |
 |---|---|
 | Any claim for unlimited events | **Not proven.** Nothing here is a proof |
-| Agreement, checkpoints, decisions, lost answers, restores, pruning: no silent loss | **Checked completely up to a limit:** one file, 3 saves or decisions, 3 faults, 35,965,108 states |
-| It comes to rest | **Checked completely up to a limit:** 2 saves, 2 faults, 87,840 states |
+| Agreement, checkpoints, decisions, lost answers, restores, pruning, power cuts, files in use: no silent loss | **Checked completely up to a limit:** one file, 3 saves or decisions, 3 faults, 46,701,920 states |
+| It comes to rest | **Checked completely up to a limit:** 2 saves, 2 faults, 108,294 states |
 | Power cuts, races and restores at each operation | **Checked completely up to a limit:** one file, 3–8 events per theme, a few cache outcomes |
 | Longer mixtures, two files | **Tested:** random and guided runs of up to 16 events |
 | Real NTFS and ext4 behave like the simulated disk | **Tested** separately with real power cuts in virtual machines (`tools/powercut`); it did not hold at first, see below. Real SSDs are not tested |
@@ -136,17 +136,18 @@ On 29 December real power cuts in a VM found a failure that everything here had 
 | One connection at a time | two VMs, also frozen and cut off | **changed:** the last unread message of a connection can arrive at any step of a later one (`session`) |
 | The clock | NTFS and ext4 file times are coarse | no times in the simulator |
 | Checkpoint numbers never repeat | random, 128 bits | as before |
-| Syncia can tell that a program has a file open | on Linux a lease is refused if anybody has it open or mapped, 2 µs a file (`tools/inuse`) | in use for a whole sync, or opened unnoticed |
+| Syncia can tell that a program has a file open | yes, for writing or mapped, on NTFS (1.4 ms a file) and ext4 (12 µs) (`tools/inuse`). Whoever opens it during the swap is refused on Windows, and on Linux waits and then writes into the old file | in use for a whole sync, or opened unnoticed |
 | Real SSDs behave like the VM's disks | **not measured** | open |
 
 The new faults showed **ten holes in the protocol**, all closed: when records and batches count as safe (4), files in use (3), a prepared file left behind (1), a damaged file taken for a new one (1), and what a late answer teaches (1). Each is a planted mistake now where the searches can find it again (`oneflush`, `soon`, `sender`, `busy`, `quietly`).
 
-Programs that keep a file open showed an eleventh: a program that opened the file just before a landing could save after the last look, and that save went to history without a word (`slot`, `claim`). Syncia now looks into a slot again before emptying it. That rule also covers lost records in the middle of a swap, so the special rule for those is gone.
+Programs that keep a file open showed four more. The main one: a program that opened the file just before a landing could save after the last look, and that save went to history without a word (`slot`, `claim`). Syncia now looks into a slot again before emptying it. That rule also covers lost records in the middle of a swap, so the special rule for those is gone. The other three: a card must name such a save even if the file was agreed again since, recovery notes it before it moves anything, and the list of versions is not shortened while a power cut could still bring back a slot.
 
 What nobody could tell, and what the judge therefore accepts:
 - an old text saved again, or a file deleted that Syncia never saw, while Syncia was not running after a crash or restore;
 - a file created and deleted within the gap of one swap;
 - a save that was torn by the power cut before it was flushed;
+- a deletion that is undone, from the third power cut on;
 - a file that comes back after old disk images took both laptops to before they had compared it.
 
 After a restore, lost records or pruning, in one case of a second power cut during recovery, and from the third power cut on, the judge also accepts questions that were not strictly needed.

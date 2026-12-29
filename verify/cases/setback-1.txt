@@ -1,6 +1,0 @@
-# mistake: setback
-# laptop 0, path 0: the save 3 went into a file that Syncia had moved away, and nobody was told
-save 1 0 New
-sync @0 busy 0 0
-sync @20 power 1 1 4 false
-sync @15 cut @6 save 0 0 Same

@@ -1,6 +1,6 @@
 """Can Syncia notice that another program has a file open, before it takes the file out?
   inuse.py <empty folder>
-Windows: open it without sharing writes. Linux: ask for a lease, which is only given if nobody else has it open."""
+Windows: open it without sharing writes. Linux: ask for a read lease, which is only given if nobody has it open for writing."""
 import os, subprocess, sys, time
 WIN = os.name == 'nt'; F = os.path.join(sys.argv[1], 'a'); broke = []
 if WIN:
@@ -17,7 +17,7 @@ else:
     signal.signal(signal.SIGIO, lambda *a: broke.append(1))
     def claim():
         h = os.open(F, os.O_RDONLY)
-        try: fcntl.fcntl(h, fcntl.F_SETLEASE, fcntl.F_WRLCK); return h
+        try: fcntl.fcntl(h, fcntl.F_SETLEASE, fcntl.F_RDLCK); return h
         except OSError as e: os.close(h); return f'refused, {e.strerror}'
     drop = os.close; WRITE, READ = ("import sys,time;f=open(sys.argv[1],%r,buffering=0);" % m for m in ('r+b', 'rb'))
 def child(code): p = subprocess.Popen([sys.executable, '-c', code, F], stdout=subprocess.PIPE, text=True); return p

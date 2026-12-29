@@ -81,7 +81,7 @@ fn reconcile(w: &World, p: usize) -> Option<Note> {
     if (0..2).any(|l| w.d[l].db().rows[p].ask) && !w.has("doubt") { return hold }                       // set back by a power cut, perhaps damaged
     let (has, lacks) = if live[0] != 0 { (0, 1) } else { (1, 0) }; let (h, k) = (w.d[has].db(), w.d[lacks].db());
     if k.rows[p].agreed.unwrap_or(0) != 0 && !w.has("pending") { return hold }                       // deleted here since the last meeting
-    let listed = k.past.iter().any(|x| x.0 == p && (!w.has("content") || x.1 == live[has])); let complete = h.chain.iter().any(|x| k.chain.contains(x)) && (k.offer.is_none() || w.has("open")) || w.has("pruned");
+    let listed = k.past.iter().any(|x| x.0 == p && (!w.has("content") || x.1 == live[has])); let complete = h.chain.iter().any(|x| k.chain.contains(x)) || w.has("pruned");
     if w.has("copy") || !listed && complete { return Some(Note::Base(p, 0)) }                          // never seen there: new
     if w.has("autodelete") && listed { return Some(Note::Base(p, live[has])) }
     hold
@@ -105,23 +105,23 @@ fn exchange(w: &mut World, s: usize, notes: Vec<Note>, fresh: bool) -> R<()> {
 pub fn late_message(w: &mut World, m: Message) -> R<()> { if !w.has("session") { return Ok(()) } match m { Message::Offer(s, o, mut items, fresh) => { let all = items.len(); receive(w, 1 - s, &o, &mut items, all, fresh)?; } Message::Answer(s, o, r) => adopt(w, s, o, vec![false; PATHS], &r)? } Ok(()) }
 /// All of it works on this laptop's own disk and on what the message says, so it does not matter how long a frozen laptop takes for it.
 fn receive(w: &mut World, r: usize, offer: &Offer, items: &mut [Item], all: usize, fresh: bool) -> R<Disk> {
-    let id = offer.id;
+    let id = offer.id; let mut twice = vec![];      // saved while the old file was out, and again: one of them is the file, the other goes to history, and the card names it
     if !items.is_empty() {
         for i in items.iter_mut() { let row = &w.d[r].db().rows[i.p]; i.refused = !w.has("nocheck") && (row.card() || changed(w, r, i.p) && i.blob.c != w.d[r].live(i.p)) }
         if w.d[r].db_dirty() && !w.has("order") { w.op(r)?; w.d[r].flush_db() }                                                          // a durable pack must not follow a lost record
         w.op(r)?; w.d[r].add_pack(Pack { id, items: items.to_vec() }); w.op(r)?; if !w.has("noflush") { w.d[r].flush_packs() }
         for i in items.iter() { if !i.refused && i.blob.c != 0 { w.op(r)?; w.d[r].write(Name::New(id, i.p), i.blob) } }
         w.op(r)?; let any = items[0].blob; w.d[r].write(Name::Ready(id), any);                                      // from here on swaps may have begun
-        for i in items.iter_mut() { if !i.refused { match swap(w, r, id, i)? { Swap::Done => {} Swap::Edited => i.refused = true, Swap::Busy => i.busy = true } } }
+        for i in items.iter_mut() { if !i.refused { match swap(w, r, id, i)? { Swap::Done => {} Swap::Edited => i.refused = true, Swap::Twice(b) => { i.refused = true; twice.push((i.p, b)) } Swap::Busy => i.busy = true } } }
     }
     w.op(r)?; let mut db = w.d[r].db().clone(); if fresh { db.count = 0 } if let Some(m) = &offer.memory { db.merge(m) }
-    record(&mut db, r, &offer.notes, items, id); db.offer = None; w.d[r].commit(db); if items.len() < all || items.is_empty() || items.iter().any(|i| i.busy) { w.op(r)?; w.d[r].flush_db(); if !items.is_empty() { w.op(r)?; w.d[r].harden() } }      // a batch on the disk does not show that a file was left out
+    record(&mut db, r, &offer.notes, items, id); for (p, b) in twice { db.rows[p].lose(b) } db.offer = None; w.d[r].commit(db); if items.len() < all || items.is_empty() || items.iter().any(|i| i.busy) { w.op(r)?; w.d[r].flush_db(); if !items.is_empty() { w.op(r)?; w.d[r].harden() } }      // a batch on the disk does not show that a file was left out
     for n in &offer.notes { if let Note::Base(p, _) = n { w.recorded(*p, id) } }
     Ok(w.d[r].clone())
 }
 fn record(db: &mut Db, l: usize, notes: &[Note], items: &[Item], id: u32) {
     for n in notes { match n {
-        Note::Base(p, c) => { db.agree(*p, Some(*c), id); db.rows[*p].free() }
+        Note::Base(p, c) => { db.agree(*p, Some(*c), id); let r = &mut db.rows[*p]; r.held = None; r.none_held = false; r.ask = false }
         Note::Hold { p, sides, forget } => { if *forget { db.agree(*p, None, id) } db.rows[*p].hold(sides[1 - l]); db.rows[*p].ask = false; }
         Note::Put(_) => {}
     } }
@@ -133,12 +133,11 @@ fn adopt(w: &mut World, s: usize, o: Offer, doubt: Vec<bool>, r: &Disk) -> R<()>
     w.op(s)?; let mut db = w.d[s].db().clone();      // r: what the answer said; the other laptop may lose power right after it
     let mut late = vec![];
     let items: Vec<Item> = o.notes.iter().filter_map(|n| if let Note::Put(i) = n { let no = r.db().rows[i.p].card(); if no { late.push((i.p, r.get(Name::Live(i.p)))) } Some(Item { refused: no, busy: !no && r.db().rows[i.p].agreed != Some(i.blob.c), ..*i }) } else { None }).collect();
-    record(&mut db, s, &o.notes, &items, o.id); for (p, b) in late { db.rows[p].hold(b) } for (p, d) in doubt.into_iter().enumerate() { db.rows[p].ask |= d } db.offer = None; let known: Vec<usize> = w.d[s].db().past.iter().map(|x| x.0).collect(); if o.memory.is_some() { db.merge(&r.db().memory(&(0..PATHS).map(|p| r.live(p)).collect::<Vec<_>>(), o.id)) }
-    let taught = r_past(r).any(|p| !known.contains(&p)); w.d[s].commit(db); if s == 0 { w.answered(o.id) } if taught && !w.has("teach") { w.op(s)?; w.d[s].flush_db() } Ok(())      // a deletion this laptop had never heard of must not be forgotten in a power cut
+    record(&mut db, s, &o.notes, &items, o.id); for (p, b) in late { db.rows[p].hold(b) } for (p, d) in doubt.into_iter().enumerate() { db.rows[p].ask |= d } db.offer = None; if o.memory.is_some() { db.merge(&r.db().memory(&(0..PATHS).map(|p| r.live(p)).collect::<Vec<_>>(), o.id)) }
+    w.d[s].commit(db); if s == 0 { w.answered(o.id) } Ok(())
 }
 
-fn r_past(d: &Disk) -> impl Iterator<Item = usize> + '_ { d.db().past.iter().map(|x| x.0) }
-#[derive(PartialEq)] enum Swap { Done, Edited, Busy }
+#[derive(PartialEq)] enum Swap { Done, Edited, Busy, Twice(Blob) }
 /// Takes the old file out, looks at what came out, puts the new one in. Edited: somebody saved first.
 fn swap(w: &mut World, r: usize, id: u32, i: &Item) -> R<Swap> {
     let (live, new, out) = (Name::Live(i.p), Name::New(id, i.p), Name::Out(id, i.p));
@@ -147,7 +146,7 @@ fn swap(w: &mut World, r: usize, id: u32, i: &Item) -> R<Swap> {
     if w.d[r].live(i.p) != i.base && !w.has("nocheck") { return Ok(Swap::Edited) }
     if w.d[r].get(live).is_some() {
         w.op(r)?; if w.d[r].busy(i.p) || !w.d[r].rename(live, out, false) { return Ok(if w.has("busy") { Swap::Edited } else { Swap::Busy }) }
-        w.op(r)?; if w.d[r].get(out).map_or(0, |b| b.c) != i.base && !w.has("nocheck") { w.op(r)?; let back = w.d[r].rename(out, live, w.has("gap")); if w.pick("aside", !back, back) { w.d[r].put_aside(out); } return Ok(Swap::Edited) }
+        w.op(r)?; if w.d[r].get(out).map_or(0, |b| b.c) != i.base && !w.has("nocheck") { w.op(r)?; if w.d[r].rename(out, live, w.has("gap")) { return Ok(Swap::Edited) } let b = w.d[r].get(out).unwrap(); if w.pick("aside", true, false) { w.d[r].put_aside(out); } return Ok(Swap::Twice(b)) }
     }
     if i.blob.c != 0 { w.op(r)?; return Ok(if w.d[r].rename(new, live, w.has("gap")) { Swap::Done } else { Swap::Edited }) }
     Ok(Swap::Done)                                                                                        // a file created from here on is an edit after the deletion
@@ -179,7 +178,7 @@ fn checkpoint(w: &mut World, l: usize) -> R<()> {
 fn recover(w: &mut World, l: usize) -> R<()> {
     if !w.has("unflushed") { w.op(l)?; w.d[l].flush_db(); w.op(l)?; w.d[l].flush_packs() }                      // if only the program ended, what it wrote is there but may not be on disk yet
     let mut db = w.d[l].db().clone(); let crashed = w.crashed[l]; let pack = w.d[l].packs().into_iter().last(); let mut left: Vec<Item> = vec![];
-    if !w.has("slot") { late_saves(&w.d[l], &mut db); }
+    if !w.has("slot") && late_saves(&w.d[l], &mut db) { w.op(l)?; w.d[l].commit(db.clone()); w.op(l)?; w.d[l].flush_db() }      // before anything leaves a slot
     if let Some(k) = &pack { let recorded = db.chain.contains(&k.id);
         if crashed || w.pick("stopped", !recorded, recorded) {
             let began = w.d[l].get(Name::Ready(k.id)).is_some();
@@ -228,5 +227,5 @@ pub fn choose(w: &mut World, p: usize, x: usize) -> bool {
     let memory = [0, 1].map(|l| w.d[l].db().memory(&(0..PATHS).map(|p| w.d[l].live(p)).collect::<Vec<_>>(), id)); let (merge, blind) = (!w.has("merge"), w.has("decided"));
     for l in 0..2 { let mut db = w.d[l].db().clone(); if merge { db.merge(&memory[1 - l]) } db.agree(p, Some(live[1 - x]), id); db.rows[p].loses = l != x && !blind; db.rows[p].free(); if id != 0 { db.pass(id) } db.offer = None; w.d[l].commit(db); w.d[l].flush_db() } true
 }
-/// The oldest entries of the list of past versions are dropped, and the checkpoints before them.
-pub fn prune(d: &mut Disk) { if !d.packs().is_empty() || !d.outs().is_empty() { return } let mut db = d.db().clone(); let Some(first) = db.past.first().map(|x| x.2) else { return }; db.past.retain(|x| x.2 != first); if let Some(at) = db.chain.iter().position(|&x| x == first) { db.chain.drain(..=at); } else { db.chain.clear() } d.commit(db); d.flush_db() }
+/// The oldest entries of the list of past versions are dropped, and the checkpoints before them. Not while a power cut could still bring back a slot that needs the list.
+pub fn prune(d: &mut Disk) { if !d.packs().is_empty() || !d.moved_for_good() { return } let mut db = d.db().clone(); let Some(first) = db.past.first().map(|x| x.2) else { return }; db.past.retain(|x| x.2 != first); if let Some(at) = db.chain.iter().position(|&x| x == first) { db.chain.drain(..=at); } else { db.chain.clear() } d.commit(db); d.flush_db() }

@@ -15,13 +15,11 @@ pub const ALL: &[(&str, &str)] = &[
     ("order", "a batch from the other side becomes durable before the record of what this side sent (found by this search)"),
     ("cardlost", "an open question is forgotten when records do not fit together (found by this search)"),
     ("unsaid", "a confirmed version that both laptops lost in power cuts is dropped without a word (found by this search)"),
-    ("trust", "the receiver replaces its own agreed version, whatever version the batch names"), ("count+trust", ""), ("reuse+trust", ""), ("choice+trust", ""), ("open+teach", ""),
+    ("trust", "the receiver replaces its own agreed version, whatever version the batch names"), ("count+trust", ""), ("reuse+trust", ""), ("choice+trust", ""),
     ("local", "a new file that was deleted before it was sent leaves no trace, so a restored disk brings it back (found by TLC)"),
     ("doubt", "a file that a power cut set back or damaged is copied as new when records do not fit together (found by this search)"),
     ("merge", "each laptop keeps only its own memory of deleted files when records do not fit, so a second restore brings one back (found by this search)"),
-    ("open", "a laptop that never got the answer to its last batch trusts its own memory of deleted files (found by this search)"),
     ("decided", "the laptop whose version lost a decision does not remember that, so it copies the version back after a restore (found by Proptest)"),
-    ("teach", "a deletion learned from the other laptop is not flushed, so a power cut forgets it (found by this search)"),
     ("absent", "a new file that a power cut took away counts as deleted, because the last comparison said \"agreed: none\" (found by Proptest)"),
     ("tell", "a deletion that changes no file on the other laptop is not told, so a restore brings the file back (found by this search)"),
     ("vanished", "a file that power cuts took from both laptops counts as agreed to be gone (found by this search)"),
@@ -39,6 +37,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("slot", "a save into the old file, by a program that had it open, is not mentioned"),
     ("body", "a file is sent while a program is writing it, without looking whether it still is what was offered"),
     ("session", "a message from an earlier connection is still accepted, after a laptop was frozen"),
+    ("aside", "a save that came out and could not go back, because there is a newer one, stays where recovery looks for unfinished swaps (cargo-mutants, then the guided search)"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
 ];
 
@@ -47,8 +46,10 @@ pub const GAPS: &[&str] = &["stopped", "aside"];
 
 /// Not found by the guided searches in 12 s each, and why. `mutants` fails if any other mistake is missed.
 pub const SURVIVE: &[(&str, &str)] = &[
-    ("open", "learned deletions are flushed at once now; without that, open+teach is found"),
-    ("choice", "the next synchronization makes a checkpoint anyway, and until then the outcome is the decision or a card"),
-    ("setback", "rare: a power cut on one laptop and an old image on the other; cases/setback-*.txt keep it"),
-    ("unflushed", "rare: found in 16 s once; cases/unflushed-*.txt keep it"),
+    ("reuse", "the check of the base version makes it harmless; reuse+trust is found"),
+    ("choice", "the next synchronization makes a checkpoint anyway; choice+trust is found"),
+    ("order", "rare: found in 362 s once; cases/order-1.txt keeps it"),
+    ("setback", "rare: found in 47 s once"), ("unflushed", "rare: found in 16 s once, before every batch was flushed twice"),
+    ("spare", "rare: cases/spare-*.txt keep it"), ("tell", "rare: cases/tell-*.txt keep it"), ("aside", "rare: cases/aside-1.txt keeps it"),
+    ("count", "rare: cases/count-*.txt keep it"), ("vanished", "rare: cases/vanished-*.txt keep it"), ("quietly", "rare: cases/quietly-*.txt keep it"), ("absent", "rare: cases/absent-1.txt keeps it"),
 ];

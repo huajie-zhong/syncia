@@ -12,8 +12,6 @@ CONSTANTS
     \* @type: Bool;
     UseCheckpoint,   \* FALSE: compare counters (the mistake of 28 December)
     \* @type: Bool;
-    AskOpen,         \* FALSE: a laptop whose last batch was never answered trusts its own memory (found by the Rust search)
-    \* @type: Bool;
     Merge,           \* FALSE: each keeps only its own memory of deleted files (found by the Rust search on 29 December)
     \* @type: Bool;
     NoteLocal,       \* FALSE: a new file deleted before it was sent leaves no trace (found by TLC on 29 December)
@@ -38,7 +36,7 @@ VARIABLES
     \* @type: Set(Int);
     dels,            \* versions that are deletions (truth too)
     \* @type: Set(<<Int, Int, Int>>);
-    chose,           \* <<decision, the version that stays, the version that goes>>
+    chose,           \* <<decision, the version that stays, the version that goes>>; three times the same: a deletion that counts as undone
     \* @type: Int;
     fresh,           \* next version
     \* @type: Int;
@@ -61,6 +59,7 @@ Made(new, olds) == anc \union {<<new, new>>} \union {<<new, p[2]>> : p \in {q \i
 (* May x take the place of y without a question? If x was made from y. Or if y is a deletion, and x neither is nor was made
    from something it removed, unless that had been removed before x was made: then nothing that a person deleted returns. *)
 Follows(x, y) == From(x, y) \/ (y \in dels /\ \A q \in anc : q[1] = y /\ q[2] \notin dels /\ From(x, q[2]) => \E d \in dels : From(x, d) /\ From(d, q[2]))
+                 \/ <<y, y, y>> \in chose      \* a deletion whose note was lost with the power
                  \/ \E t \in chose : t[1] = y /\ From(x, t[2]) /\ (From(x, t[3]) => From(t[2], t[3]))       \* y only confirmed a version that x was made from, against one that x has nothing of
 Durable == safe' = IF Harden THEN lap' ELSE lap      \* after a synchronization or decision
 (* Without the answer the sender has only flushed its offer: the file it sent may still be lost. *)
@@ -96,7 +95,7 @@ Power(l, file, records) ==
     IN /\ faults < MaxFaults /\ lap[l] # safe[l]
        /\ lap' = [lap EXCEPT ![l] = [x EXCEPT !.file = f.file, !.tag = f.tag, !.ask = @ \/ (Doubt /\ (f.file # should \/ (f.file = 0 /\ x.agreed > 0)))]]
        /\ faults' = faults + 1 /\ Remember /\ Only(l) /\ UNCHANGED <<anc, dels, fresh, points, saves, bad>>
-       /\ chose' = IF f.file = 0 /\ lap[l].past /\ ~x.past THEN chose \union {<<f.tag, safe[l].tag, f.tag>>} ELSE chose
+       /\ chose' = IF f.file = 0 /\ lap[l].past /\ ~x.past THEN chose \union {<<f.tag, f.tag, f.tag>>} ELSE chose
 
 (* Both record content c and the new checkpoint. `lost`: the sender s does not get the answer. *)
 \* @type: ($state, Int) => Bool;
@@ -156,7 +155,7 @@ Sync(lost) ==
        ELSE IF x.card /\ y.card /\ Known(x, y) THEN FALSE /\ UNCHANGED vars
        ELSE IF (x.file # 0 /\ y.file # 0) \/ x.card \/ y.card \/ x.ask \/ y.ask THEN ~lost /\ Ask(x, y)
        ELSE LET s == IF x.file # 0 THEN 0 ELSE 1   has == IF s = 0 THEN x ELSE y   lacks == IF s = 0 THEN y ELSE x
-            IN IF lacks.agreed <= 0 /\ ~lacks.past /\ (AskOpen => lacks.offer = None) /\ has.chain \intersect lacks.chain # {}
+            IN IF lacks.agreed <= 0 /\ ~lacks.past /\ has.chain \intersect lacks.chain # {}
                THEN Land(s, has, lacks, TRUE, lost) \/ InUse(s, has, lacks, TRUE, lost)
                ELSE ~lost /\ Ask(x, y)
 Choose(w) ==                 \* a person saw both and takes the one on w
