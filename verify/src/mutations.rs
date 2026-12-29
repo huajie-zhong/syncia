@@ -5,17 +5,16 @@ pub const ALL: &[(&str, &str)] = &[
     ("pending", "ignores a deletion that was not sent yet"), ("content", "looks for deleted contents instead of deleted paths"), ("copy", "always copies a file only one laptop has"), ("pruned", "trusts a shortened list"), ("autodelete", "deletes without asking"),
     ("nocheck", "replaces without looking at the file"), ("gap", "an ordinary rename, which replaces a file created in the gap"),
     ("noflush", "confirms before the pack is on disk"), ("early", "gives packs up before the second flush"), ("forget", "recovery gives packs up before flushing"),
-    ("overwrite", "recovery overwrites whatever it finds"),("noprep", "recovery cannot tell a refused swap from a finished one"),
+    ("noprep", "recovery cannot tell a refused swap from a finished one"),
     ("spare", "the prepared file stays when the receiver already had the same: after a power cut that looks like an unfinished landing (found by this search)"),
     ("setback", "a power cut set a file back and the other laptop came from an old image: the newer version is not mentioned (found by this search)"),
-    ("noask", "a file that came back older after a power cut is taken for an edit"), ("oldpack", "recovery follows a pack although the records are newer"),
+    ("noask", "a file that came back older after a power cut is taken for an edit"),
     ("missing", "recovery puts a file back that was deleted after the power cut (written in safety.md 20 until this search)"),
     ("base", "a comparison that was offered but not recorded is not used to judge a file that a power cut set back (found by this search)"),
     ("out", "recovery does not look at what a swap had taken out"),
     ("order", "a batch from the other side becomes durable before the record of what this side sent (found by this search)"),
     ("cardlost", "an open question is forgotten when records do not fit together (found by this search)"),
     ("unsaid", "a confirmed version that both laptops lost in power cuts is dropped without a word (found by this search)"),
-    ("putback", "a file put back to the agreed content after something else was offered counts as unchanged (found by this search)"),
     ("trust", "the receiver replaces its own agreed version, whatever version the batch names"), ("count+trust", ""), ("reuse+trust", ""), ("choice+trust", ""), ("open+teach", ""),
     ("slots", "after the records are lost, a file that an interrupted swap had taken out is not mentioned (found by this search)"),
     ("local", "a new file that was deleted before it was sent leaves no trace, so a restored disk brings it back (found by TLC)"),
@@ -28,8 +27,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("tell", "a deletion that changes no file on the other laptop is not told, so a restore brings the file back (found by this search)"),
     ("vanished", "a file that power cuts took from both laptops counts as agreed to be gone (found by this search)"),
     ("twopacks", "a second batch starts before the first one is finished on disk"),
-    ("stopped", "a start after a mere stop goes through a recorded batch again"),
-    ("quiet", "a refused file is not flushed to the records, and the disk cannot show it (found by the guided search)"),
+    ("stale", "an offer that never arrived is still used to judge files after a power cut"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
 ];
 
@@ -47,5 +45,5 @@ pub const SURVIVE: &[(&str, &str)] = &[
     ("trust", "checkpoints already tell that the agreed versions are equal; without them, count+trust is found"),
     ("choice", "the next synchronization makes a checkpoint anyway, and until then the outcome is the decision or a card"),
     ("choice+trust", "the same"),
-    ("putback", "found once by an earlier version; since recovery finishes and records every durable batch, no way to it is known"),
+
 ];

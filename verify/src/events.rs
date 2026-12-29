@@ -7,7 +7,7 @@ use Event::*;
 impl World {
     pub fn cards(&self) -> [bool; PATHS] { std::array::from_fn(|p| (0..2).any(|l| self.d[l].db().rows[p].card())) }
     fn sync(&mut self, plan: Vec<(u32, Fault)>) {
-        self.start(plan); let done = protocol::sync(self).is_ok(); for l in 0..2 { if self.up[l] { self.settled(l) } }
+        self.start(plan); self.running = true; let done = protocol::sync(self).is_ok(); self.running = false; for l in 0..2 { if self.up[l] { self.settled(l) } }
         if done && !self.interrupted { for p in 0..PATHS { let card = self.cards()[p]; let r = self.oracle.met(p, card, self.d.iter().any(|d| d.db().rows[p].ask)); self.fail(r);
             if !card && self.d[0].live(p) != self.d[1].live(p) { self.fail(Err(format!("path {p} differs after a quiet synchronization and nobody says so"))) }
             for l in 0..2 { let row = &self.d[l].db().rows[p]; if row.card() && row.held.map_or(0, |b| b.c) != self.d[1 - l].live(p) { self.fail(Err(format!("the card on laptop {l}, path {p} shows something the other laptop does not have"))) } } } }

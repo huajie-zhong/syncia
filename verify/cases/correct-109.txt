@@ -1,4 +1,4 @@
-# mistake: overwrite
+# mistake: correct
 # laptop 0, path 1 was set back from 3 to the older 2
 save 1 1 New
 sync @5 cut

@@ -33,6 +33,7 @@ pub fn sync(w: &mut World) -> R<()> {
     if !w.has("twopacks") { for l in 0..2 { checkpoint(w, l)? } }                                       // so there is never more than one unfinished batch, and records never overtake their files
     w.send(0)?; w.send(1)?;
     for l in 0..2 { settle(w, l)? }
+    if known(w) && !w.has("stale") { for l in 0..2 { if w.d[l].db().offer.is_some() { w.op(l)?; let mut db = w.d[l].db().clone(); db.offer = None; w.d[l].commit(db); w.op(l)?; w.d[l].flush_db() } } }      // the other side is where it was before that offer, so the offer is void
     w.looked(); let known = known(w); let notes: Vec<Note> = (0..PATHS).filter_map(|p| if known { compare(w, p) } else { reconcile(w, p) }).collect();
     let news = !w.has("tell") && (0..2).any(|l| w.d[l].db().past.iter().any(|x| w.d[1 - l].db().past.iter().all(|y| y.0 != x.0 || y.1 != x.1)));      // a deletion the other side never heard of is told even if no file differs
     if !notes.is_empty() || !known || news { exchange(w, 0, notes, !known)? }
@@ -50,11 +51,8 @@ fn gone(w: &World, s: usize, p: usize) -> Blob { Blob { c: 0, ..w.d[s].get(Name:
 fn settle(w: &mut World, l: usize) -> R<()> { let at: Vec<u8> = (0..PATHS).map(|p| w.d[l].live(p)).collect(); if let Some(o) = w.d[l].db().offer.clone() { if Some(o.id) == w.d[1 - l].db().point && !w.has("nodup") { let ask: Vec<bool> = w.d[l].db().rows.iter().map(|r| r.ask).collect(); let notes = o.notes.clone(); adopt(w, l, o)?; let mut db = w.d[l].db().clone(); for p in 0..PATHS { let equal = notes.iter().any(|n| matches!(n, Note::Base(q, c) if *q == p && *c == at[p])); db.rows[p].ask |= ask[p] && !equal && !w.has("unask") } w.d[l].commit(db) } } Ok(()) }
 fn known(w: &World) -> bool { let (a, b) = (w.d[0].db(), w.d[1].db()); a.point.is_some() && b.point.is_some() && (a.point == b.point || w.has("count") && a.count == b.count || w.has("blind")) }
 
-/// Changed by hand since the last agreement, or since the last offer: a file put back to the agreed content after something else was offered is a change too.
-fn changed(w: &World, l: usize, p: usize) -> bool {
-    let (db, live) = (w.d[l].db(), w.d[l].live(p)); let offered = db.offer.iter().flat_map(|o| &o.notes).find_map(|n| match n { Note::Put(i) if i.p == p => Some(i.blob.c), Note::Base(q, c) if *q == p => Some(*c), _ => None });
-    db.rows[p].agreed != Some(live) || offered.is_some_and(|c| c != live) && !w.has("putback")
-}
+/// Changed by hand since the last agreement.
+fn changed(w: &World, l: usize, p: usize) -> bool { w.d[l].db().rows[p].agreed != Some(w.d[l].live(p)) }
 /// Confirmed once, and now on neither laptop, because both lost power.
 fn missed(w: &World, p: usize) -> bool { !w.has("unsaid") && (0..2).any(|l| w.d[l].db().rows[p].lost.is_some_and(|b| (0..2).all(|x| w.d[x].live(p) != b.c))) }
 /// Records fit together: only what is not an ordinary one-sided change needs a note.
@@ -100,7 +98,7 @@ fn exchange(w: &mut World, s: usize, notes: Vec<Note>, fresh: bool) -> R<()> {
         for i in &mut items { if !i.refused { i.refused = !swap(w, r, id, i)? } }
     }
     w.op(r)?; let mut db = w.d[r].db().clone(); if fresh { db.count = 0 } if let Some(m) = &offer.memory { db.merge(m) }
-    record(&mut db, r, &offer.notes, &items, id); db.offer = None; w.d[r].commit(db); if items.is_empty() || items.iter().any(|i| i.refused) && !w.has("quiet") { w.op(r)?; w.d[r].flush_db() }      // that a file was refused cannot be seen on the disk
+    record(&mut db, r, &offer.notes, &items, id); db.offer = None; w.d[r].commit(db); if items.is_empty() { w.op(r)?; w.d[r].flush_db() }
     for n in &offer.notes { if let Note::Base(p, _) = n { w.recorded(*p, id) } }
     w.send(r)?; if fresh { let mut db = w.d[s].db().clone(); db.count = 0; w.d[s].commit(db) }
     adopt(w, s, offer)?; for i in &items { if !i.refused && i.blob.c != 0 { w.oracle.promise(r, i.p, i.blob.tag) } } Ok(())
@@ -153,10 +151,10 @@ fn recover(w: &mut World, l: usize) -> R<()> {
     let mut db = w.d[l].db().clone(); let crashed = w.crashed[l]; let pack = w.d[l].packs().into_iter().filter(|p| p.id > db.released).last(); let mut left: Vec<Item> = vec![];
     if db.point.is_none() && !w.has("slots") { for (id, p) in w.d[l].outs() { if w.d[l].live(p) == 0 { db.rows[p].lost = w.d[l].get(Name::Out(id, p)); } } }      // records lost in the middle of a swap: nobody knows whether the file was being replaced or deleted, so it is shown
     if let Some(k) = &pack { let recorded = db.chain.contains(&k.id);
-        if crashed || !recorded || w.has("stopped") {
+        if crashed || !recorded {
             let began = w.d[l].get(Name::Ready(k.id)).is_some();
             if !began { for i in &k.items { if !i.refused && i.blob.c != 0 { w.op(l)?; w.d[l].write(Name::New(k.id, i.p), i.blob) } } w.op(l)?; w.d[l].write(Name::Ready(k.id), k.items[0].blob); }
-            for i in &k.items { let refused = recorded && db.rows[i.p].agreed != Some(i.blob.c) && !w.has("oldpack"); if !i.refused && !finish(w, l, k.id, i, began, refused)? && !refused { left.push(*i) } }
+            for i in &k.items { if !i.refused && !finish(w, l, k.id, i, began)? { left.push(*i) } }
         }
         if !recorded { let items: Vec<Item> = k.items.iter().map(|i| Item { refused: i.refused || left.contains(i), ..*i }).collect(); record(&mut db, l, &[], &items, k.id); db.offer = None }
     }
@@ -172,12 +170,12 @@ fn recover(w: &mut World, l: usize) -> R<()> {
     w.op(l)?; w.d[l].flush_files(); w.op(l)?; if let Some(k) = pack { db.released = k.id } w.d[l].commit(db); w.op(l)?; w.d[l].flush_db(); w.op(l)?; w.d[l].forget_packs(u32::MAX); w.op(l)?; w.d[l].release(u32::MAX); Ok(())
 }
 /// One file of an interrupted batch. false: the disk shows something that no swap leaves behind.
-fn finish(w: &mut World, l: usize, id: u32, i: &Item, began: bool, refused: bool) -> R<bool> {
+fn finish(w: &mut World, l: usize, id: u32, i: &Item, began: bool) -> R<bool> {
     let (live, new, out) = (Name::Live(i.p), Name::New(id, i.p), Name::Out(id, i.p)); let mut now = w.d[l].live(i.p); let slot = w.d[l].get(out).map(|b| b.c);
     if now == 0 && slot.is_some_and(|c| c != i.base) && !w.has("out") { w.op(l)?; w.d[l].rename(out, live, false); return Ok(false) }      // somebody's save came out, and the power went before it was put back
-    if now == i.blob.c || refused { return Ok(true) }                                                    // refused: the records say so, and nothing is replaced
+    if now == i.blob.c { return Ok(true) }
     let damaged = now >= GARBAGE; let landed = began && i.blob.c != 0 && w.d[l].get(new).is_none();
-    if landed && !damaged && !w.has("noprep") { return Ok(w.has("overwrite")) }                         // the new file had left its slot: what is here now came later
+    if landed && !damaged && !w.has("noprep") { return Ok(false) }                         // the new file had left its slot: what is here now came later
     if damaged {                                                                                        // half written before the cut
         if landed && i.blob.c != 0 { w.op(l)?; w.d[l].write(new, i.blob) }
         w.op(l)?; if slot.is_some() { w.d[l].put_aside(out); w.op(l)?; } w.d[l].rename(live, out, false);      // always through the slot, where the next recovery looks

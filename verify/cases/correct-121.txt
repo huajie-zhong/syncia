@@ -1,0 +1,10 @@
+# mistake: correct
+# needless question about path 1: one version was made from the other
+losedb 1
+sync
+save 1 1 New
+sync @2 power 0 1 2 false
+sync @0 save 1 1 Delete
+sync
+sync @0 power 1 1 1 false
+sync @0 save 0 1 New

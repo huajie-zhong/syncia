@@ -1,0 +1,8 @@
+# mistake: correct
+# laptop 0, path 0: 2 silently replaced by 3, which was not made from it
+save 0 0 New
+sync @2 power 1 1 1 false
+power 0 0 2 false
+sync
+save 1 0 New
+restore 0 2
