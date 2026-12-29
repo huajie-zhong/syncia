@@ -768,7 +768,7 @@ fn speed() {
         SPENT.lock().unwrap().clear();
         let (began, cpu) = (Instant::now(), cpu());
         f(&mut p);
-        println!("{what:34} {:8.1} ms, {:7.1} ms CPU", began.elapsed().as_secs_f64() * 1e3, (self::cpu() - cpu).as_secs_f64() * 1e3)
+        println!("{what:34} {:8.1} ms, {:7.1} ms CPU", began.elapsed().as_secs_f64() * 1e3, (self::cpu() - cpu).as_secs_f64() * 1e3);
         for (name, (calls, ms)) in SPENT.lock().unwrap().iter().filter(|x| x.1 .1 > 5.0) {
             println!("    {name:14} {calls:8} calls {ms:8.1} ms")
         }
