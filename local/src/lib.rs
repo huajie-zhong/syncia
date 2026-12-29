@@ -69,3 +69,12 @@ impl From<postcard::Error> for Error {
     }
 }
 type Result<T> = std::result::Result<T, Error>;
+
+/// After many files, memory that is free again goes back to the system. Only the usual Linux library keeps it otherwise.
+pub fn return_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: may be called at any time.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}

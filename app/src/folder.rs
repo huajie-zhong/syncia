@@ -241,7 +241,8 @@ impl Folder {
         } else if due(&mut self.timers.settle) {
             engine.checkpoint(place)?
         } else if due(&mut self.timers.tidy) {
-            engine.tidy(place)?
+            engine.tidy(place)?;
+            syncia_local::return_memory()
         }
         Ok(())
     }
