@@ -8,8 +8,8 @@ pub const HOWS: [(&str, How); 4] = [("swarm", How::Swarm), ("aimed", How::Aimed)
 
 /// An event that can do something in this world: an image that exists, a place inside a synchronization that is reached.
 pub fn aimed(r: &mut Rng, w: &World, allowed: &[usize], paths: usize, calm: bool) -> Event {
-    let act = |r: &mut Rng| [Act::New, Act::New, Act::Delete, Act::First][r.below(4)]; let kind = if allowed.is_empty() || r.below(2) == 0 { r.below(2) } else { allowed[r.below(allowed.len())] };
-    let fault = |r: &mut Rng, n: usize, kind: usize| (r.below(n) as u32, match kind { 2 => if r.below(3) == 0 { Fault::Busy { l: r.below(2), p: r.below(paths) } } else { Fault::Cut }, 3 | 4 => Fault::Power { l: r.below(2), files: r.below(7) as u8, db: r.below(5) as u8, torn: r.below(3) == 0 }, _ => Fault::Save { l: r.below(2), p: r.below(paths), act: act(r) } });
+    let act = |r: &mut Rng| [Act::New, Act::New, Act::Delete, Act::First, Act::Same][r.below(5)]; let kind = if allowed.is_empty() || r.below(2) == 0 { r.below(2) } else { allowed[r.below(allowed.len())] };
+    let fault = |r: &mut Rng, n: usize, kind: usize| (r.below(n) as u32, match kind { 2 => match r.below(5) { 4 => Fault::Late, 0 => Fault::Busy { l: r.below(2), p: r.below(paths) }, 1 => Fault::Open { l: r.below(2), p: r.below(paths) }, _ => Fault::Cut }, 3 | 4 => Fault::Power { l: r.below(2), files: r.below(7) as u8, db: r.below(5) as u8, torn: r.below(3) == 0 }, _ => Fault::Save { l: r.below(2), p: r.below(paths), act: act(r) } });
     match kind {
         0 => Save(r.below(2), r.below(paths), if calm { Act::New } else { act(r) }), 1 => Sync([None; 2]),
         2..=5 => { let mut q = w.clone(); q.watch = false; q.apply(Sync([None; 2])); let n = (q.ops as usize).max(1); let a = fault(r, n, kind); let b = (r.below(3) == 0).then(|| { let k = allowed[r.below(allowed.len())].min(5); fault(r, n, k) }); Sync([Some(a), b]) }

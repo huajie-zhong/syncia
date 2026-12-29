@@ -1,0 +1,7 @@
+# mistake: claim
+# laptop 0, path 0: the save 4 went into a file that Syncia had moved away, and nobody was told
+sync @0 busy 0 0
+save 1 0 New
+sync @9 save 1 0 New
+sync
+sync @0 save 0 0 Same

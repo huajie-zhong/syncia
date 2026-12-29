@@ -16,7 +16,6 @@ pub const ALL: &[(&str, &str)] = &[
     ("cardlost", "an open question is forgotten when records do not fit together (found by this search)"),
     ("unsaid", "a confirmed version that both laptops lost in power cuts is dropped without a word (found by this search)"),
     ("trust", "the receiver replaces its own agreed version, whatever version the batch names"), ("count+trust", ""), ("reuse+trust", ""), ("choice+trust", ""), ("open+teach", ""),
-    ("slots", "after the records are lost, a file that an interrupted swap had taken out is not mentioned (found by this search)"),
     ("local", "a new file that was deleted before it was sent leaves no trace, so a restored disk brings it back (found by TLC)"),
     ("doubt", "a file that a power cut set back or damaged is copied as new when records do not fit together (found by this search)"),
     ("merge", "each laptop keeps only its own memory of deleted files when records do not fit, so a second restore brings one back (found by this search)"),
@@ -36,6 +35,10 @@ pub const ALL: &[(&str, &str)] = &[
     ("soon", "the slots of a batch are emptied before it is sure that it was given up, so recovery makes a deleted file again (found by the guided search)"),
     ("sender", "the sender's records are flushed only once, so a power cut can make it forget a deletion (found by the guided search)"),
     ("quietly", "a deletion learned from a late answer gets no checkpoint, so a restored disk brings the file back (found by the guided search)"),
+    ("claim", "the old file goes to history while a program still has it open"),
+    ("slot", "a save into the old file, by a program that had it open, is not mentioned"),
+    ("body", "a file is sent while a program is writing it, without looking whether it still is what was offered"),
+    ("session", "a message from an earlier connection is still accepted, after a laptop was frozen"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
 ];
 

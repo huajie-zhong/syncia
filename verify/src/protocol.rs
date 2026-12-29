@@ -1,8 +1,8 @@
 //! The protocol under test: design/spec/consistency.md as code, on the simulated disk. It never sees the oracle.
 //! `w.has("name")` switches on a planted mistake (mutations.rs).
 use crate::{oracle::GARBAGE, sim::*};
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)] pub struct Row { pub agreed: Option<u8>, pub held: Option<Blob>, pub none_held: bool, pub ask: bool, pub lost: Option<Blob>, pub seen: u8, pub loses: bool }      // loses: a person decided against this version and it is still here; none_held: a card whose other side has no file
-impl Row { pub fn card(&self) -> bool { self.held.is_some() || self.none_held } fn hold(&mut self, theirs: Option<Blob>) { self.held = theirs; self.none_held = theirs.is_none() } fn theirs(&self) -> u8 { self.held.map_or(0, |b| b.c) } fn free(&mut self) { self.held = None; self.none_held = false; self.ask = false; self.lost = None } }
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)] pub struct Row { pub agreed: Option<u8>, pub held: Option<Blob>, pub none_held: bool, pub ask: bool, pub lost: Vec<Blob>, pub seen: u8, pub loses: bool }      // loses: a person decided against this version and it is still here; none_held: a card whose other side has no file
+impl Row { pub fn card(&self) -> bool { self.held.is_some() || self.none_held } fn hold(&mut self, theirs: Option<Blob>) { self.held = theirs; self.none_held = theirs.is_none() } fn theirs(&self) -> u8 { self.held.map_or(0, |b| b.c) } fn free(&mut self) { self.held = None; self.none_held = false; self.ask = false; self.lost.clear() } fn lose(&mut self, b: Blob) { if self.lost.iter().all(|x| x.c != b.c) { self.lost.push(b) } } }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)] pub enum Note { Base(usize, u8), Hold { p: usize, sides: [Option<Blob>; 2], forget: bool }, Put(Item) }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct Item { pub p: usize, pub base: u8, pub blob: Blob, pub refused: bool, pub busy: bool }                             // blob.c 0: delete; busy: another program has the file open, so it stays pending
 #[derive(Clone, PartialEq, Eq, Hash, Debug)] pub struct Offer { pub id: u32, pub notes: Vec<Note>, pub memory: Option<Memory> }
@@ -14,7 +14,7 @@ pub struct Db { pub rows: Vec<Row>, pub point: Option<u32>, pub offer: Option<Of
 impl Db {
     pub fn start(n: usize) -> Self { Db { rows: (0..n).map(|p| Row { agreed: Some(START[p]), seen: START[p], ..Row::default() }).collect(), point: Some(0), chain: vec![0], ..Db::default() } }
     pub fn empty(n: usize) -> Self { Db { rows: vec![Row::default(); n], ..Db::default() } }
-    fn agree(&mut self, p: usize, c: Option<u8>, id: u32) { if let Some(old) = self.rows[p].agreed { if old != 0 && Some(old) != c { self.past.push((p, old, id)) } } self.rows[p].agreed = c; self.rows[p].loses = false; if c.is_some() { self.rows[p].lost = None } }
+    fn agree(&mut self, p: usize, c: Option<u8>, id: u32) { if let Some(old) = self.rows[p].agreed { if old != 0 && Some(old) != c { self.past.push((p, old, id)) } } self.rows[p].agreed = c; self.rows[p].loses = false; self.rows[p].lost.retain(|b| Some(b.c) != c) }
     /// Afterwards both remember the same: everything either of them knew, complete since a checkpoint that both had passed.
     fn merge(&mut self, other: &Memory) { for x in &other.past { if !self.past.contains(x) { self.past.push(*x) } } self.past.sort_by_key(|x| x.2); self.chain.retain(|c| other.chain.contains(c)) }
     /// `files`: what is there now. An agreed file that is gone is about to be listed; the other side must learn of it too.
@@ -51,19 +51,19 @@ fn gone(w: &World, s: usize, p: usize) -> Blob { Blob { c: 0, ..w.d[s].get(Name:
 /// The other laptop did it, only its answer was lost.
 fn settle(w: &mut World, l: usize) -> R<bool> {
     let Some(o) = w.d[l].db().offer.clone().filter(|o| Some(o.id) == w.d[1 - l].db().point && !w.has("nodup")) else { return Ok(false) };
-    let doubt = (0..PATHS).map(|p| w.d[l].db().rows[p].ask && !w.has("unask") && !o.notes.iter().any(|n| matches!(n, Note::Base(q, c) if *q == p && *c == w.d[l].live(p)))).collect(); adopt(w, l, o, doubt)?; Ok(true)      // doubt stays, in the same commit
+    let doubt = (0..PATHS).map(|p| w.d[l].db().rows[p].ask && !w.has("unask") && !o.notes.iter().any(|n| matches!(n, Note::Base(q, c) if *q == p && *c == w.d[l].live(p)))).collect(); let r = w.d[1 - l].clone(); adopt(w, l, o, doubt, &r)?; Ok(true)      // doubt stays, in the same commit
 }
 fn known(w: &World) -> bool { let (a, b) = (w.d[0].db(), w.d[1].db()); a.point.is_some() && b.point.is_some() && (a.point == b.point || w.has("count") && a.count == b.count || w.has("blind")) }
 
 /// Changed by hand since the last agreement.
 fn changed(w: &World, l: usize, p: usize) -> bool { w.d[l].db().rows[p].agreed != Some(w.d[l].live(p)) }
 /// Confirmed once, and now on neither laptop, because both lost power.
-fn missed(w: &World, p: usize) -> bool { !w.has("unsaid") && (0..2).any(|l| w.d[l].db().rows[p].lost.is_some_and(|b| (0..2).all(|x| w.d[x].live(p) != b.c))) }
+fn missed(w: &World, p: usize) -> bool { !w.has("unsaid") && (0..2).any(|l| w.d[l].db().rows[p].lost.iter().any(|b| (0..2).all(|x| w.d[x].live(p) != b.c))) }
 /// Records fit together: only what is not an ordinary one-sided change needs a note.
 fn compare(w: &World, p: usize) -> Option<Note> {
     let live = [0, 1].map(|l| w.d[l].live(p)); let row = [0, 1].map(|l| &w.d[l].db().rows[p]); let changed = [0, 1].map(|l| changed(w, l, p));
     let hold = || Some(Note::Hold { p, sides: [0, 1].map(|l| w.d[l].get(Name::Live(p))), forget: false }); let special = row.iter().any(|r| r.card() || r.ask);
-    if live[0] == live[1] && missed(w, p) { return if row[0].card() && row[1].card() && row[0].theirs() == live[1] && row[1].theirs() == live[0] { None } else { hold() } }
+    if missed(w, p) { return if row[0].card() && row[1].card() && row[0].theirs() == live[1] && row[1].theirs() == live[0] { None } else { hold() } }
     if live[0] == live[1] { return (special || changed[0] || changed[1]).then_some(Note::Base(p, live[0])) }
     if row[0].card() && row[1].card() && row[0].theirs() == live[1] && row[1].theirs() == live[0] { return None }
     if row.iter().any(|r| r.card()) { return hold() }
@@ -74,7 +74,7 @@ fn compare(w: &World, p: usize) -> Option<Note> {
 /// Records do not fit together: nothing is a change, the files are compared (consistency.md 5).
 fn reconcile(w: &World, p: usize) -> Option<Note> {
     let live = [0, 1].map(|l| w.d[l].live(p)); let hold = Some(Note::Hold { p, sides: [0, 1].map(|l| w.d[l].get(Name::Live(p))), forget: true });
-    if live[0] == live[1] { return if missed(w, p) { hold } else { Some(Note::Base(p, live[0])) } }
+    if missed(w, p) { return hold } if live[0] == live[1] { return Some(Note::Base(p, live[0])) }
     if live[0] != 0 && live[1] != 0 { return hold }
     if (0..2).any(|l| w.d[l].db().rows[p].card()) && !w.has("cardlost") { return hold }
     if (0..2).any(|l| w.d[l].db().rows[p].loses) { return hold }                                      // the decision was not carried out yet
@@ -91,21 +91,33 @@ fn reconcile(w: &World, p: usize) -> Option<Note> {
 fn exchange(w: &mut World, s: usize, notes: Vec<Note>, fresh: bool) -> R<()> {
     let r = 1 - s; let id = match &w.d[s].db().offer { Some(o) if w.has("reuse") => o.id, _ => w.id() }; let memory = (!w.has("merge")).then(|| w.d[s].db().memory(&(0..PATHS).map(|p| w.d[s].live(p)).collect::<Vec<_>>(), id)); let offer = Offer { id, notes, memory };
     w.op(s)?; let mut db = w.d[s].db().clone(); db.offer = Some(offer.clone()); w.d[s].commit(db); w.op(s)?; w.d[s].flush_db();
-    w.send(s)?;
     let mut items: Vec<Item> = offer.notes.iter().filter_map(|n| if let Note::Put(i) = n { Some(*i) } else { None }).collect();
+    w.wire(Message::Offer(s, offer.clone(), items.clone(), fresh)); w.send(s)?; w.arrived();
+    let all = items.len(); for k in (0..all).rev() { let i = items[k]; if i.blob.c != 0 && w.d[s].live(i.p) != i.blob.c { if w.has("body") { items[k].blob = w.mixed(s, i.p) } else { items.remove(k); } } }      // read again for sending, and only what still is what was offered
+    let answer = receive(w, r, &offer, &mut items, all, fresh)?;
+    w.wire(Message::Answer(s, offer.clone(), Box::new(answer.clone()))); w.send(r)?; w.arrived();
+    if fresh { let mut db = w.d[s].db().clone(); db.count = 0; w.d[s].commit(db) }
+    adopt(w, s, offer, vec![false; PATHS], &answer)?; for i in &items { if !i.refused && !i.busy && i.blob.c != 0 { w.oracle.promise(r, i.p, i.blob.tag) } } Ok(())
+}
+/// What is on its way. A connection has one number, and both sides start it by finishing or dropping what they still had from the one before.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)] pub enum Message { Offer(usize, Offer, Vec<Item>, bool), Answer(usize, Offer, Box<Disk>) }
+/// A message from an earlier connection: one laptop was frozen, or the network held it back.
+pub fn late_message(w: &mut World, m: Message) -> R<()> { if !w.has("session") { return Ok(()) } match m { Message::Offer(s, o, mut items, fresh) => { let all = items.len(); receive(w, 1 - s, &o, &mut items, all, fresh)?; } Message::Answer(s, o, r) => adopt(w, s, o, vec![false; PATHS], &r)? } Ok(()) }
+/// All of it works on this laptop's own disk and on what the message says, so it does not matter how long a frozen laptop takes for it.
+fn receive(w: &mut World, r: usize, offer: &Offer, items: &mut [Item], all: usize, fresh: bool) -> R<Disk> {
+    let id = offer.id;
     if !items.is_empty() {
-        for i in &mut items { let row = &w.d[r].db().rows[i.p]; i.refused = !w.has("nocheck") && (row.card() || changed(w, r, i.p) && i.blob.c != w.d[r].live(i.p)) }
+        for i in items.iter_mut() { let row = &w.d[r].db().rows[i.p]; i.refused = !w.has("nocheck") && (row.card() || changed(w, r, i.p) && i.blob.c != w.d[r].live(i.p)) }
         if w.d[r].db_dirty() && !w.has("order") { w.op(r)?; w.d[r].flush_db() }                                                          // a durable pack must not follow a lost record
-        w.op(r)?; w.d[r].add_pack(Pack { id, items: items.clone() }); w.op(r)?; if !w.has("noflush") { w.d[r].flush_packs() }
-        for i in &items { if !i.refused && i.blob.c != 0 { w.op(r)?; w.d[r].write(Name::New(id, i.p), i.blob) } }
+        w.op(r)?; w.d[r].add_pack(Pack { id, items: items.to_vec() }); w.op(r)?; if !w.has("noflush") { w.d[r].flush_packs() }
+        for i in items.iter() { if !i.refused && i.blob.c != 0 { w.op(r)?; w.d[r].write(Name::New(id, i.p), i.blob) } }
         w.op(r)?; let any = items[0].blob; w.d[r].write(Name::Ready(id), any);                                      // from here on swaps may have begun
-        for i in &mut items { if !i.refused { match swap(w, r, id, i)? { Swap::Done => {} Swap::Edited => i.refused = true, Swap::Busy => i.busy = true } } }
+        for i in items.iter_mut() { if !i.refused { match swap(w, r, id, i)? { Swap::Done => {} Swap::Edited => i.refused = true, Swap::Busy => i.busy = true } } }
     }
     w.op(r)?; let mut db = w.d[r].db().clone(); if fresh { db.count = 0 } if let Some(m) = &offer.memory { db.merge(m) }
-    record(&mut db, r, &offer.notes, &items, id); db.offer = None; w.d[r].commit(db); if items.is_empty() || items.iter().any(|i| i.busy) { w.op(r)?; w.d[r].flush_db(); if !items.is_empty() { w.op(r)?; w.d[r].harden() } }      // a batch on the disk does not show that a file was left out
+    record(&mut db, r, &offer.notes, items, id); db.offer = None; w.d[r].commit(db); if items.len() < all || items.is_empty() || items.iter().any(|i| i.busy) { w.op(r)?; w.d[r].flush_db(); if !items.is_empty() { w.op(r)?; w.d[r].harden() } }      // a batch on the disk does not show that a file was left out
     for n in &offer.notes { if let Note::Base(p, _) = n { w.recorded(*p, id) } }
-    w.send(r)?; if fresh { let mut db = w.d[s].db().clone(); db.count = 0; w.d[s].commit(db) }
-    adopt(w, s, offer, vec![false; PATHS])?; for i in &items { if !i.refused && !i.busy && i.blob.c != 0 { w.oracle.promise(r, i.p, i.blob.tag) } } Ok(())
+    Ok(w.d[r].clone())
 }
 fn record(db: &mut Db, l: usize, notes: &[Note], items: &[Item], id: u32) {
     for n in notes { match n {
@@ -117,8 +129,8 @@ fn record(db: &mut Db, l: usize, notes: &[Note], items: &[Item], id: u32) {
     db.pass(id);
 }
 /// The sender records what the receiver did.
-fn adopt(w: &mut World, s: usize, o: Offer, doubt: Vec<bool>) -> R<()> {
-    let r = &w.d[1 - s].clone(); w.op(s)?; let mut db = w.d[s].db().clone();      // r: what the answer said; the other laptop may lose power right after it
+fn adopt(w: &mut World, s: usize, o: Offer, doubt: Vec<bool>, r: &Disk) -> R<()> {
+    w.op(s)?; let mut db = w.d[s].db().clone();      // r: what the answer said; the other laptop may lose power right after it
     let mut late = vec![];
     let items: Vec<Item> = o.notes.iter().filter_map(|n| if let Note::Put(i) = n { let no = r.db().rows[i.p].card(); if no { late.push((i.p, r.get(Name::Live(i.p)))) } Some(Item { refused: no, busy: !no && r.db().rows[i.p].agreed != Some(i.blob.c), ..*i }) } else { None }).collect();
     record(&mut db, s, &o.notes, &items, o.id); for (p, b) in late { db.rows[p].hold(b) } for (p, d) in doubt.into_iter().enumerate() { db.rows[p].ask |= d } db.offer = None; let known: Vec<usize> = w.d[s].db().past.iter().map(|x| x.0).collect(); if o.memory.is_some() { db.merge(&r.db().memory(&(0..PATHS).map(|p| r.live(p)).collect::<Vec<_>>(), o.id)) }
@@ -134,7 +146,7 @@ fn swap(w: &mut World, r: usize, id: u32, i: &Item) -> R<Swap> {
     w.op(r)?; if w.d[r].live(i.p) == i.blob.c { w.matched(r, i.p, i.blob.tag); if i.blob.c != 0 && !w.has("spare") { w.op(r)?; w.d[r].drop_file(new) } return Ok(Swap::Done) }                                    // the same already
     if w.d[r].live(i.p) != i.base && !w.has("nocheck") { return Ok(Swap::Edited) }
     if w.d[r].get(live).is_some() {
-        w.op(r)?; if !w.d[r].rename(live, out, false) { return Ok(if w.has("busy") { Swap::Edited } else { Swap::Busy }) }
+        w.op(r)?; if w.d[r].busy(i.p) || !w.d[r].rename(live, out, false) { return Ok(if w.has("busy") { Swap::Edited } else { Swap::Busy }) }
         w.op(r)?; if w.d[r].get(out).map_or(0, |b| b.c) != i.base && !w.has("nocheck") { w.op(r)?; let back = w.d[r].rename(out, live, w.has("gap")); if w.pick("aside", !back, back) { w.d[r].put_aside(out); } return Ok(Swap::Edited) }
     }
     if i.blob.c != 0 { w.op(r)?; return Ok(if w.d[r].rename(new, live, w.has("gap")) { Swap::Done } else { Swap::Edited }) }
@@ -147,10 +159,16 @@ fn flush(w: &mut World, l: usize, db: Option<Db>) -> R<()> { if !w.has("early") 
 /// So they are emptied one checkpoint later, when the number is sure.
 fn give_up(w: &mut World, l: usize, id: u32) -> R<()> {
     w.op(l)?; let mut db = w.d[l].db().clone(); db.released = id; w.d[l].commit(db); if w.has("early") { w.op(l)?; w.d[l].flush_db(); w.op(l)?; w.d[l].flush_files() }
-    w.op(l)?; let sure = if w.has("soon") { id } else { w.d[l].sure() }; w.d[l].release(sure, id); Ok(())
+    w.op(l)?; let sure = if w.has("soon") { id } else { w.d[l].sure() }; let stay: Vec<_> = w.d[l].outs().into_iter().filter(|&(k, p)| !w.has("claim") && w.d[l].in_use(Name::Out(k, p)) || !w.has("slot") && late(&w.d[l], k, p)).collect(); w.d[l].release(sure, id, &stay); Ok(())
+}
+fn late(d: &Disk, id: u32, p: usize) -> bool { let c = d.get(Name::Out(id, p)).unwrap().c; let db = d.db(); c != d.live(p) && db.rows[p].agreed != Some(c) && !db.past.iter().any(|x| x.0 == p && x.1 == c) }
+/// A program that had the old file open as it was taken out can still save into it. Every version that Syncia took out is in its list; anything else is such a save, and a person is told.
+fn late_saves(d: &Disk, db: &mut Db) -> bool {
+    let mut any = false; for (id, p) in d.outs() { if late(d, id, p) { let b = d.get(Name::Out(id, p)).unwrap(); db.rows[p].lose(b); db.past.push((p, b.c, id)); any = true } } any
 }
 /// The second flush. A pack is given up only after it.
 fn checkpoint(w: &mut World, l: usize) -> R<()> {
+    let mut db = w.d[l].db().clone(); if !w.has("slot") && late_saves(&w.d[l], &mut db) { w.op(l)?; w.d[l].commit(db) }
     let Some(last) = w.d[l].packs().last().map(|p| p.id) else { return if w.d[l].unsure() && !w.has("sender") { flush(w, l, None) } else { Ok(()) } };      // the sender's records too
     flush(w, l, None)?; give_up(w, l, last)
 }
@@ -161,7 +179,7 @@ fn checkpoint(w: &mut World, l: usize) -> R<()> {
 fn recover(w: &mut World, l: usize) -> R<()> {
     if !w.has("unflushed") { w.op(l)?; w.d[l].flush_db(); w.op(l)?; w.d[l].flush_packs() }                      // if only the program ended, what it wrote is there but may not be on disk yet
     let mut db = w.d[l].db().clone(); let crashed = w.crashed[l]; let pack = w.d[l].packs().into_iter().last(); let mut left: Vec<Item> = vec![];
-    if db.point.is_none() && !w.has("slots") { for (id, p) in w.d[l].outs() { if w.d[l].live(p) == 0 { db.rows[p].lost = w.d[l].get(Name::Out(id, p)); } } }      // records lost in the middle of a swap: nobody knows whether the file was being replaced or deleted, so it is shown
+    if !w.has("slot") { late_saves(&w.d[l], &mut db); }
     if let Some(k) = &pack { let recorded = db.chain.contains(&k.id);
         if crashed || w.pick("stopped", !recorded, recorded) {
             let began = w.d[l].get(Name::Ready(k.id)).is_some();
@@ -175,10 +193,10 @@ fn recover(w: &mut World, l: usize) -> R<()> {
         let sent = db.offer.as_ref().and_then(|o| o.notes.iter().find_map(|n| if let Note::Put(i) = n { (i.p == p).then_some(i.blob.c) } else if let (Note::Base(q, c), false) = (n, w.has("base")) { (*q == p).then_some(*c) } else { None }));
         let live = w.d[l].live(p); let should = sent.or(db.rows[p].agreed); if should != Some(live) { db.rows[p].ask = true }      // nothing known counts as different: it may be damaged
         let had = if live == 0 { should } else if w.has("setback") { None } else { db.rows[p].agreed.filter(|&c| c != live) };      // a save that was never confirmed and went with the power is not worth a question
-        if let (true, Some(c)) = (db.rows[p].ask && !w.has("vanished"), had.filter(|&c| c != 0 || live != 0)) { if db.rows[p].lost.is_none() { db.rows[p].lost = Some(Blob { c, ..w.blank() }) } }      // if the other side lacks it too, that is not agreement
+        if let (true, Some(c)) = (db.rows[p].ask && !w.has("vanished"), had.filter(|&c| c != 0 || live != 0)) { if db.rows[p].lost.is_empty() { db.rows[p].lose(Blob { c, ..w.blank() }) } }      // if the other side lacks it too, that is not agreement
         if live == 0 && db.rows[p].agreed.is_some_and(|c| c != 0) && !w.has("absent") { db.rows[p].ask = true }      // "agreed: none" also stands for "new, about to be copied", so it does not explain a missing file
     } }
-    for i in &left { if i.blob.c != 0 { db.rows[i.p].lost = Some(i.blob) } }                            // the sender was told that this one is safe
+    for i in &left { if i.blob.c != 0 { db.rows[i.p].lose(i.blob) } }                            // the sender was told that this one is safe
     if let (true, Some(k)) = (w.has("forget"), &pack) { db.released = k.id; w.op(l)?; w.d[l].commit(db.clone()); w.d[l].flush_db() }
     let last = pack.map(|k| k.id); flush(w, l, Some(db))?; if let Some(k) = last { give_up(w, l, k)? } Ok(())
 }
@@ -211,4 +229,4 @@ pub fn choose(w: &mut World, p: usize, x: usize) -> bool {
     for l in 0..2 { let mut db = w.d[l].db().clone(); if merge { db.merge(&memory[1 - l]) } db.agree(p, Some(live[1 - x]), id); db.rows[p].loses = l != x && !blind; db.rows[p].free(); if id != 0 { db.pass(id) } db.offer = None; w.d[l].commit(db); w.d[l].flush_db() } true
 }
 /// The oldest entries of the list of past versions are dropped, and the checkpoints before them.
-pub fn prune(d: &mut Disk) { if !d.packs().is_empty() { return } let mut db = d.db().clone(); let Some(first) = db.past.first().map(|x| x.2) else { return }; db.past.retain(|x| x.2 != first); if let Some(at) = db.chain.iter().position(|&x| x == first) { db.chain.drain(..=at); } else { db.chain.clear() } d.commit(db); d.flush_db() }
+pub fn prune(d: &mut Disk) { if !d.packs().is_empty() || !d.outs().is_empty() { return } let mut db = d.db().clone(); let Some(first) = db.past.first().map(|x| x.2) else { return }; db.past.retain(|x| x.2 != first); if let Some(at) = db.chain.iter().position(|&x| x == first) { db.chain.drain(..=at); } else { db.chain.clear() } d.commit(db); d.flush_db() }

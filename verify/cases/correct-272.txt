@@ -1,0 +1,8 @@
+# mistake: correct
+# laptop 1, path 0: the save 3 went into a file that Syncia had moved away, and nobody was told
+sync @0 open 1 0 @2 save 0 0 New
+sync @9 power 0 1 1 true
+save 1 0 Same
+sync @0 power 1 1 1 false
+save 1 0 New
+power 1 1 2 true

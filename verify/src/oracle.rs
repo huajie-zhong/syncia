@@ -53,6 +53,8 @@ impl Oracle {
         let was = &self.all[now as usize]; if let (true, Some(&q)) = (was.joined, was.parents.iter().find(|&&q| self.content(q) == content)) { let x = &mut self.all[v as usize]; x.undoes = Some(q); x.loose = true }      // taking a decision back
         self.side[l].now[p] = v; self.open_edit[l][p] = true; if down { self.excused[p] = true } Tag(v)
     }
+    /// A save into a file that is no longer at its path. It becomes the file only if Syncia puts it there.
+    pub fn astray(&mut self, l: usize, p: usize, old: Tag, content: u8) -> Tag { self.excused[p] = true; Tag(self.add(vec![old.0], content, false, l, p)) }
     /// The person saw both versions and took the one on laptop `w`.
     pub fn choose(&mut self, p: usize, w: usize, content: u8) -> Tag { let other = self.side[1 - w].now[p]; self.all[other as usize].seen[w] = true; let v = self.add(vec![self.side[w].now[p], self.side[1 - w].now[p]], content, true, w, p); self.side[w].now[p] = v; Tag(v) }
     /// The card said that the file is missing on l, and the person decided knowing that.

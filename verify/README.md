@@ -130,15 +130,18 @@ On 29 December real power cuts in a VM found a failure that everything here had 
 | Only power cuts interrupt a batch | a program can crash or be ended | **changed** |
 | Renames are kept in order, a cut keeps a first part | agrees with the cuts so far | as before |
 | A changed file is seen as changed | true but for memory-mapped writes, which nothing shows | not simulated: a stated limit |
-| Reading a file gives one state of it | 116 mixtures in 453 snapshots with the first rule, 0 in 416 with the present one | not simulated: `tools/snapshot` |
-| A program saves in one step | many write in place; one that opened the file before a landing can write into the old one | not simulated: landing test in `tools/edit`, rule in consistency.md 5 |
+| Reading a file gives one state of it | 116 mixtures in 453 snapshots with the first rule, 0 in 416 with the present one | **changed:** a file can change between comparing and sending (`body`); the reading itself: `tools/snapshot` |
+| A program saves in one step | many write in place; one that opened the file before a landing can write into the old one | **changed:** a program can open a file at any moment and save into it later, wherever it is by then. A half-finished save is a version like any other: Syncia may send it, and the whole one follows |
 | A restore brings back a whole disk | not measured; single files that a person restores are ordinary saves | as before |
-| One connection at a time | two VMs, also frozen and cut off | not simulated: a frozen laptop that goes on with an old connection; `tools/link` |
+| One connection at a time | two VMs, also frozen and cut off | **changed:** the last unread message of a connection can arrive at any step of a later one (`session`) |
 | The clock | NTFS and ext4 file times are coarse | no times in the simulator |
 | Checkpoint numbers never repeat | random, 128 bits | as before |
+| Syncia can tell that a program has a file open | on Linux a lease is refused if anybody has it open or mapped, 2 µs a file (`tools/inuse`) | in use for a whole sync, or opened unnoticed |
 | Real SSDs behave like the VM's disks | **not measured** | open |
 
 The new faults showed **ten holes in the protocol**, all closed: when records and batches count as safe (4), files in use (3), a prepared file left behind (1), a damaged file taken for a new one (1), and what a late answer teaches (1). Each is a planted mistake now where the searches can find it again (`oneflush`, `soon`, `sender`, `busy`, `quietly`).
+
+Programs that keep a file open showed an eleventh: a program that opened the file just before a landing could save after the last look, and that save went to history without a word (`slot`, `claim`). Syncia now looks into a slot again before emptying it. That rule also covers lost records in the middle of a swap, so the special rule for those is gone.
 
 What nobody could tell, and what the judge therefore accepts:
 - an old text saved again, or a file deleted that Syncia never saw, while Syncia was not running after a crash or restore;
