@@ -8,6 +8,9 @@
   vm.py look <name> <count> <image>                show what recovery found on one of those disks
   vm.py pieces <name> <count> <image>              lose each unflushed write of that cut on its own
 
+Variant `syncia` runs Syncia itself instead of crash.py: two folders on the recorded disk, by `cut_write` and `cut_check` in
+local/tests/two_folders.rs. EXE names that test program, built for Windows. `syncia:<flush>` leaves out one kind of flush.
+
 DISK=sata (default) or scsi chooses the recorded disk of `run`.
 Everything stays in /vm. The VM listens only on this machine.
 """
@@ -27,6 +30,9 @@ def ssh(command, check=True, timeout=1800):
 def copy(*files):
     ssh('attrib -R C:\\syncia\\*.*')                             # files from the config disc arrive read-only
     sh('scp', *SSH, '-P', '2222', *files, 'Administrator@127.0.0.1:C:/syncia/')
+
+def copy_test(variant):
+    if variant.startswith('syncia'): shutil.copy(os.environ['EXE'], VM + '/cut.exe'); copy(VM + '/cut.exe')
 
 def start(system, *more, memory=3072):                         # cache=none: do not fill the laptop's memory with file cache
     return subprocess.Popen(['qemu-system-x86_64', '-machine', 'q35,accel=' + os.environ.get('ACCEL', 'kvm'), '-cpu', os.environ.get('CPU', 'host'), '-smp', '4', '-m', str(memory),
@@ -83,7 +89,10 @@ def run(name, seed, batches, variant=''):
     try:
         wait_ssh(q, 10); copy(HERE + '/crash.py', HERE + '/disks.ps1'); print(ssh('powershell -NoProfile -File C:\\syncia\\disks.ps1 new'))
         l = subprocess.Popen([sys.executable, HERE + '/cut.py', 'listen', '7100', d + '/log', d + '/acks.json']); time.sleep(1); t = time.time()
-        ssh(f'C:\\syncia\\python\\python.exe C:\\syncia\\crash.py run T:/ {seed} {batches} 10.0.2.2:7100 {variant}'); l.wait(30)
+        copy_test(variant)
+        if variant.startswith('syncia'): print(ssh(f'powershell -NoProfile -File C:\\syncia\\disks.ps1 write {seed} {batches} {variant} 10.0.2.2:7100')[-600:])
+        else: ssh(f'C:\\syncia\\python\\python.exe C:\\syncia\\crash.py run T:/ {seed} {batches} 10.0.2.2:7100 {variant}')
+        l.wait(30)
         print(f'{batches} batches in {time.time() - t:.0f} s')
     finally: q.kill(); q.wait()
     json.dump({'seed': seed, 'batches': batches, 'variant': variant}, open(d + '/run.json', 'w'))
@@ -124,7 +133,7 @@ def cuts(name, count, each=12, only=None, first=None):
         for i, x in enumerate(part): disks += ['-drive', f"if=none,id=c{i},file={x['image']},format=raw,cache=none", '-device', f'nvme,drive=c{i},serial=cut{at + i}']
         q = start(overlay(), *disks)
         try:
-            wait_ssh(q, 10); copy(HERE + '/crash.py', HERE + '/disks.ps1', d + '/img/plan.json')
+            wait_ssh(q, 10); copy(HERE + '/crash.py', HERE + '/disks.ps1', d + '/img/plan.json', d + '/acks.json'); copy_test(r['variant'])
             out = ssh(f"powershell -NoProfile -File C:\\syncia\\disks.ps1 check {r['seed']} {r['batches']} {r['variant']}")
         finally: q.kill(); q.wait()
         seen = 0
@@ -134,7 +143,7 @@ def cuts(name, count, each=12, only=None, first=None):
             try: j = json.loads(text)
             except ValueError: j = {'ok': False, 'bad': [text[:400]]}
             total['ok' if j['ok'] else 'BAD'] += 1; user.update(j.get('user', {}))
-            for f in ('packs', 'repaired', 'released', 'invalid', 'undone', 'folders', 'stopped'): total[f] += j.get(f, 0)
+            for f in ('packs', 'repaired', 'released', 'invalid', 'undone', 'folders', 'stopped', 'asked', 'held'): total[f] += j.get(f, 0)
             if only is not None: print('  lost:', plan[int(k)]['partial'], '->', 'ok' if j['ok'] else 'BAD', 'packs', j.get('packs'), 'invalid', j.get('invalid'), 'at', j.get('at'))
             if j.get('stuck'): print('  stopped, disk damaged at', j['stuck'], 'image', k)
             if not j['ok']: bad.append((int(k), plan[int(k)]['acked'], plan[int(k)]['partial'], j['bad'][:2]))

@@ -1,10 +1,10 @@
 //! The core on real files: two folders on this machine play the two laptops. The program is ended at every single step.
-//! What only a power cut does is left to the simulator and to `tools/powercut`.
+//! What only a power cut does is left to the simulator and to `cut_write` and `cut_check`, which `tools/powercut` runs in a virtual machine.
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     path::{Path as File, PathBuf},
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
 use syncia_core::{At, Change, Changes, Disk, Engine, Env, Hash, Head, Id, Keep, Moved, Msg, Pack, Past, Path, Put, Res, Row, Seen, Side, Sig, Stop, Store};
@@ -35,6 +35,22 @@ macro_rules! steps {
         })*
     };
 }
+/// A flush can be left out on purpose, to see that the power-cut test finds it.
+macro_rules! flushes {
+    ($($name:ident)*) => {
+        $(fn $name(&mut self) -> Res<()> {
+            self.step()?;
+            if MISTAKE.as_deref() == Some(stringify!($name)) {
+                return Ok(());
+            }
+            let start = Instant::now();
+            let out = self.place.$name();
+            spent(stringify!($name), start);
+            out
+        })*
+    };
+}
+static MISTAKE: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("CUT_MISTAKE").ok());
 macro_rules! asks {
     ($($name:ident($($arg:ident: $of:ty),*) -> $out:ty;)*) => {
         $(fn $name(&self, $($arg: $of),*) -> $out {
@@ -58,12 +74,10 @@ impl Disk for Stopping<'_> {
         in_use(at: &At) -> bool;
         damaged(at: &At, body: &Body) -> bool;
         leftovers() -> Vec<At>;
-        flush() -> ();
-        harden() -> ();
         add_pack(pack: Pack<Body>) -> ();
-        flush_packs() -> ();
         drop_packs(no: u64) -> ();
     }
+    flushes!(flush harden flush_packs);
     fn packs(&mut self) -> Vec<u64> {
         self.place.packs()
     }
@@ -88,8 +102,8 @@ impl Store for Stopping<'_> {
     }
     steps! {
         commit(change: Change) -> ();
-        flush_records() -> ();
     }
+    flushes!(flush_records);
 }
 impl Env for Stopping<'_> {
     fn random(&mut self) -> Id {
@@ -116,7 +130,7 @@ struct Laptop {
     crashed: bool,
 }
 struct Pair {
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
     laptops: [Laptop; 2],
     session: u64,
     options: Options,
@@ -132,16 +146,21 @@ impl Pair {
         Self::inside(tempfile::tempdir().unwrap(), coarse)
     }
     fn inside(dir: tempfile::TempDir, coarse: bool) -> Self {
+        let options = Options { patience: Duration::from_millis(200), packs: 1 << 20, large: if coarse { 6 } else { 1 << 20 }, pads: 2, coarse };
+        let pair = Self::at(dir.path(), options, true);
+        Pair { _dir: Some(dir), ..pair }
+    }
+    fn at(dir: &File, options: Options, new: bool) -> Self {
         let laptops = ["valeria", "aria"].map(|name| {
-            let (root, side) = (dir.path().join(name), dir.path().join(format!("{name}.syncia")));
-            fs::create_dir(&root).unwrap();
+            let (root, side) = (dir.join(name), dir.join(format!("{name}.syncia")));
+            if new {
+                fs::create_dir(&root).unwrap();
+                Place::open(&root, &side, options).unwrap().pair(Id(1)).unwrap()
+            }
             Laptop { root, side, on: None, crashed: false }
         });
-        let options = Options { patience: Duration::from_millis(200), packs: 1 << 20, large: if coarse { 6 } else { 1 << 20 }, pads: 2, coarse };
-        for l in &laptops {
-            Place::open(&l.root, &l.side, options).unwrap().pair(Id(1)).unwrap()
-        }
-        Pair { _dir: dir, laptops, session: 0, options, watched: true, wants: vec![], blocks: 0 }
+        // The connections of an earlier run had lower numbers.
+        Pair { _dir: None, laptops, session: if new { 0 } else { 1 << 32 }, options, watched: true, wants: vec![], blocks: 0 }
     }
     fn save(&self, l: usize, path: &str, text: &str) {
         let at = self.laptops[l].root.join(path);
@@ -832,4 +851,158 @@ fn cpu() -> Duration {
     let stat = fs::read_to_string("/proc/self/stat").unwrap();
     let ticks: u64 = stat.rsplit(") ").next().unwrap().split(' ').skip(11).take(2).map(|x| x.parse::<u64>().unwrap()).sum();
     Duration::from_millis(ticks * 10)
+}
+
+/// What the files of the power-cut test hold: its short name, and a length that depends on it.
+fn full(name: &str) -> String {
+    let n = Dice(name.bytes().fold(7, |a, b| a * 31 + b as u64)).roll(8);
+    let len = [0, 0, 60, 900, 9_000, 40_000, 200_000, 700_000][n as usize];
+    name.to_owned() + &" ".repeat(len) + "."
+}
+fn name(text: &str) -> Option<String> {
+    let n = text.split([' ', '.']).next()?;
+    (full(n) == text).then(|| n.into())
+}
+type Names = BTreeMap<String, String>;
+fn names(files: BTreeMap<String, String>) -> Names {
+    files.into_iter().map(|(p, t)| (p, name(&t).unwrap_or("damaged".into()))).collect()
+}
+/// What a power cut may not take from now on: the versions on each laptop, and the files that are done on both.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct Safe {
+    held: [BTreeSet<String>; 2],
+    done: Names,
+}
+fn cut_dir() -> (PathBuf, Options) {
+    let options = Options { large: 1 << 19, ..Options::default() };
+    (std::env::var("CUT_DIR").unwrap().into(), options)
+}
+
+/// Work on a disk of which every write is recorded. After each step it says what must survive.
+#[test]
+#[ignore = "part of tools/powercut"]
+fn cut_write() {
+    use std::io::{BufRead, BufReader, Write};
+    let (dir, options) = cut_dir();
+    let var = |n| std::env::var(n).unwrap();
+    let (seed, steps): (u64, u64) = (var("CUT_SEED").parse().unwrap(), var("CUT_STEPS").parse().unwrap());
+    let mut host = BufReader::new(std::net::TcpStream::connect(var("CUT_HOST")).unwrap());
+    let mut say = |what: &str| {
+        host.get_mut().write_all(format!("{what}\n").as_bytes()).unwrap();
+        host.read_line(&mut String::new()).unwrap();
+    };
+    let mut p = Pair::at(&dir, options, true);
+    let mut dice = Dice(seed * 7_919 + 3);
+    let mut safe = Safe::default();
+    let mut loose: BTreeSet<String> = BTreeSet::new();
+    say("ready");
+    let mut said = 0;
+    let mut safe_now = |say: &mut dyn FnMut(&str), safe: &Safe| {
+        said += 1;
+        say(&format!("applied {said} {}", serde_json::to_string(safe).unwrap()))
+    };
+    for step in 1..=steps {
+        let (l, path) = (dice.roll(2) as usize, ["a", "b/c", "b/d", "e/f/g", "h", "i/j"][dice.roll(6) as usize]);
+        let whole = match dice.roll(12) {
+            n @ 0..6 => {
+                let old = p.files(l).remove(path).and_then(|t| name(&t));
+                if n == 5 && old.is_none() {
+                    continue;
+                }
+                safe.held[l].remove(&old.unwrap_or_default());
+                safe.done.remove(path);
+                safe_now(&mut say, &safe);
+                if n == 5 {
+                    p.delete(l, path);
+                    continue;
+                }
+                let new = format!("{step}");
+                p.save(l, path, &full(&new));
+                if n < 4 {
+                    fs::File::options().write(true).open(p.laptops[l].root.join(path)).unwrap().sync_all().unwrap();
+                    safe.held[l].insert(new);
+                } else {
+                    loose.insert(new); // most programs do not flush what they save
+                }
+                false
+            }
+            6..9 => {
+                let whole = p.round(&mut (dice.roll(200) as u32)).is_ok();
+                if !whole {
+                    p.end()
+                }
+                whole
+            }
+            9 => {
+                let cards = p.cards();
+                if !cards.is_empty() && p.laptops.iter().all(|l| l.on.is_some()) {
+                    let card = &cards[dice.roll(cards.len() as u64) as usize].0;
+                    let keep = if dice.roll(2) == 0 { Keep::Mine } else { Keep::Theirs };
+                    let _ = p.step(l, &mut u32::MAX.clone(), |e, env| e.choose(env, card, keep));
+                }
+                false
+            }
+            _ => {
+                p.sync();
+                true
+            }
+        };
+        if whole {
+            let now = [0, 1].map(|l| names(p.files(l)));
+            for l in 0..2 {
+                safe.held[l].extend(now[l].values().filter(|n| !loose.contains(*n)).cloned())
+            }
+            if now[0] == now[1] && p.cards().is_empty() {
+                safe.done = now[0].iter().filter(|x| !loose.contains(x.1)).map(|(a, b)| (a.clone(), b.clone())).collect()
+            }
+        }
+        safe_now(&mut say, &safe)
+    }
+    say("end")
+}
+
+/// The same disk as it was at a moment of a power cut.
+#[test]
+#[ignore = "part of tools/powercut"]
+fn cut_check() {
+    let (dir, options) = cut_dir();
+    let step: u64 = std::env::var("CUT_ACKED").unwrap().parse().unwrap();
+    let all: Vec<(String, u64)> = serde_json::from_slice(&fs::read(std::env::var("CUT_ACKS").unwrap()).unwrap()).unwrap();
+    let said = all.iter().rev().find_map(|(line, _)| line.strip_prefix(&format!("applied {step} ")).map(|x| serde_json::from_str(x).unwrap()));
+    let safe: Safe = said.unwrap_or_default();
+    let mut bad = vec![];
+    let mut p = Pair::at(&dir, options, false);
+    for l in &mut p.laptops {
+        l.crashed = true
+    }
+    let mut lost = |p: &Pair, when: &str| {
+        for l in 0..2 {
+            let all: BTreeSet<_> = p.anywhere(l).iter().filter_map(|t| name(t)).collect();
+            bad.extend(safe.held[l].iter().filter(|n| !all.contains(*n)).map(|n| format!("{n} is nowhere on laptop {l} {when}")))
+        }
+    };
+    lost(&p, "before the start");
+    p.sync();
+    lost(&p, "after the start");
+    let asked = p.cards().len();
+    for (path, _) in p.cards() {
+        if safe.done.contains_key(std::str::from_utf8(path.bytes()).unwrap()) {
+            println!("asked about {path:?}")
+        }
+    }
+    for _ in 0..4 {
+        for (path, row) in p.cards() {
+            if row.choice.is_none() {
+                let _ = p.step(0, &mut u32::MAX.clone(), |e, env| e.choose(env, &path, Keep::Mine));
+            }
+        }
+        p.sync()
+    }
+    lost(&p, "at the end");
+    let now = [0, 1].map(|l| names(p.files(l)));
+    if now[0] != now[1] || !p.cards().is_empty() {
+        bad.push(format!("not the same at the end: {now:?}"))
+    }
+    bad.extend(safe.done.iter().filter(|(path, n)| now[0].get(*path) != Some(n)).map(|(path, n)| format!("{path} was {n}, now {:?}", now[0].get(path))));
+    println!("{}", serde_json::json!({ "ok": bad.is_empty(), "acked": step, "asked": asked, "held": safe.held[0].len() + safe.held[1].len(), "bad": bad }));
 }
