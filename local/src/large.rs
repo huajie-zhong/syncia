@@ -1,7 +1,7 @@
 //! Large files. A batch only names them. A laptop that lacks one takes it out of the batch, so that nothing else waits,
 //! and fetches it in blocks: only those that differ from its own version of the file, or that did not arrive before the
 //! connection was lost. The other laptop offers the file again in the next round, and then it is here.
-use crate::{files::Body, place::Place, Error, Result};
+use crate::{files::{Body, Renamed}, place::Place, Error, Result};
 use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -79,7 +79,7 @@ impl Place {
             let Some(body) = item.new.as_ref().filter(|b| b.bytes().is_none() && !item.refused) else { continue };
             let want = Want { path: item.path.clone(), hash: body.hash(), len: body.len() };
             let to = format!("work/{}/{i}.new", pack.no);
-            if self.side.rename(want.whole().as_bytes(), None, to.as_bytes())? == crate::files::Renamed::Yes {
+            if let Renamed::Yes(..) = self.side.rename(want.whole().as_bytes(), None, to.as_bytes())? {
                 self.placed = true
             } else if self.needed(&want)? {
                 return Err(Error::new("a large file of a batch is missing")); // it was here when the batch came

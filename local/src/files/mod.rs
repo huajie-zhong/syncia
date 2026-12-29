@@ -2,7 +2,7 @@
 use crate::Result;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{fmt, io, sync::Arc};
-use syncia_core::Hash;
+use syncia_core::{Hash, Sig};
 
 #[cfg(unix)]
 mod linux;
@@ -16,7 +16,8 @@ pub use windows::*;
 /// How a rename ended. It never replaces a file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Renamed {
-    Yes,
+    /// The file right before and right after.
+    Yes(Sig, Option<Sig>),
     /// The target exists, the source does not, or this system cannot have such a name.
     No,
     /// Another program does not let go of it. Never on Linux.

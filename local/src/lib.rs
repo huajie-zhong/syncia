@@ -23,7 +23,7 @@ mod records;
 mod watch;
 
 pub use files::Body;
-pub use large::{Want, BLOCK};
+pub use large::{Sum, Want, BLOCK};
 pub use place::{Options, Place};
 pub use records::Records;
 

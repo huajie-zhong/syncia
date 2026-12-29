@@ -233,6 +233,7 @@ impl Tree {
             Ok(None) => return Ok(Renamed::No),
             Err(e) => return busy(e),
         };
+        let before = sig(&file)?;
         let within = other.is_none();
         let mut other = other;
         {
@@ -253,7 +254,7 @@ impl Tree {
         self.files.remove(from);
         let tree = if within { self } else { other.as_mut().unwrap() };
         tree.files.insert(to.to_vec());
-        Ok(Renamed::Yes)
+        Ok(Renamed::Yes(before, Some(sig(&file)?)))
     }
 
     /// Everything written or moved since the last time. It leaves the disk's own cache with `flush_disk`.

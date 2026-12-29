@@ -635,6 +635,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "syncia"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "serde",
+ "syncia-core",
+ "syncia-local",
+ "tempfile",
+]
+
+[[package]]
 name = "syncia-core"
 version = "0.1.0"
 dependencies = [

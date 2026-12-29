@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "local", "verify"]
+members = ["app", "core", "local", "verify"]
 resolver = "2"
 
 [profile.release]

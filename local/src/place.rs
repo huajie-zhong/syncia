@@ -31,7 +31,7 @@ pub struct Place {
     watch: Option<Watch>,
     /// The next look is at everything.
     all: bool,
-    /// Files with an event in the last minutes.
+    /// Files that changed in the last minutes. Only used on Windows.
     recent: HashMap<Path, std::time::Instant>,
     /// The path of `root`.
     at: std::path::PathBuf,
@@ -112,6 +112,10 @@ impl Place {
         self.watch = Some(Watch::new(&self.at, told)?);
         self.all = true;
         Ok(())
+    }
+    /// Some files may have changed without a word so far. Worth another look in a while.
+    pub fn unsure(&self) -> bool {
+        !self.recent.is_empty()
     }
     /// The next round looks at every file: once a day, and after sleep.
     pub fn look_at_all(&mut self) {
@@ -291,23 +295,25 @@ impl Place {
             // NTFS reports what is written through an open file only some time later, but it tells whoever asks.
             let now = std::time::Instant::now();
             self.recent.retain(|_, at| now - *at < Duration::from_secs(600));
-            self.recent.extend(paths.iter().map(|p| (p.clone(), now)));
-            paths.extend(self.recent.keys().cloned())
+            paths.extend(self.recent.keys().cloned());
+            for path in &paths {
+                let seen = self.records.row(path)?.seen.and_then(|s| s.sig);
+                // Not what this program put there itself.
+                if seen.is_none() || self.root.stat(path.bytes()).ok().flatten() != seen {
+                    self.recent.insert(path.clone(), now);
+                }
+            }
         }
         Ok(Changes::Some(paths.into_iter().collect()))
     }
 
     fn try_rename(&mut self, from: &At, to: &At) -> Result<Moved> {
-        let (tree, a) = self.find(from)?;
-        let Some(before) = tree.stat(&a)? else { return Ok(Moved::No) };
-        let b = self.find(to)?.1;
-        match self.rename_path(from, &a, to, &b)? {
-            Renamed::Yes => {}
+        let (a, b) = (self.find(from)?.1, self.find(to)?.1);
+        let (before, now) = match self.rename_path(from, &a, to, &b)? {
+            Renamed::Yes(before, now) => (before, now),
             Renamed::No => return Ok(Moved::No),
             Renamed::Busy => return Ok(Moved::Busy),
-        }
-        let (tree, b) = self.find(to)?;
-        let now = tree.stat(&b)?;
+        };
         // The rename itself changes only one of the times.
         let ours = now.filter(|n| Sig { changed: before.changed, ..*n } == before);
         self.tidy(from)?;
@@ -356,7 +362,7 @@ impl Place {
         for again in 1.. {
             let b = if again == 1 { day.clone() } else { [&day[..], format!("~{again}").as_bytes()].concat() };
             match self.rename_path(from, &a, &to, &b)? {
-                Renamed::Yes => {
+                Renamed::Yes(..) => {
                     self.kept.insert(n, b);
                     self.tidy(from)?;
                     if let (At::Old(..), Some(path)) = (from, path) {

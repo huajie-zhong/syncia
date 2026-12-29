@@ -1,0 +1,409 @@
+//! One synced folder: decides when to look, when to talk, and what to do about large files. It has no thread and no
+//! clock of its own: `step` is told what happened and when, and `next` says when it wants to be called again.
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+    time::Duration,
+};
+use syncia_core::{Engine, Keep, Msg, Path, Res, Row, Side, Store, Version};
+use syncia_local::{Body, Options, Place, Sum, Want};
+
+/// Time since the program started.
+pub type Time = Duration;
+
+/// Saving a project is many saves, so Syncia waits until it is quiet, but not for long.
+const QUIET: Time = Duration::from_secs(2);
+const MOST: Time = Duration::from_secs(10);
+/// A file that a program has open is tried again after this time.
+const RETRY: Time = Duration::from_secs(30);
+/// For files that may be open in a program: NTFS says late what is written into them.
+const AGAIN: Time = Duration::from_secs(60);
+/// How long after the last round what landed is made durable, and the old files go to history.
+const SETTLE: Time = Duration::from_secs(3);
+const TIDY: Time = Duration::from_secs(60);
+const DAY: Time = Duration::from_secs(86_400);
+/// Blocks of a large file that are asked for ahead of time: 4 MB.
+const AHEAD: usize = 16;
+const SUMS: u32 = 4096;
+
+/// What the two laptops send each other about one folder.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Talk {
+    /// A message of the core, and the number of the round on this connection. A higher number starts a new round.
+    Round(u32, Msg<Body>),
+    State(State),
+    /// Large files: what are the blocks from this one on?
+    AskSums(Want, u32),
+    /// `None`: that file is not here any more.
+    Sums(Want, u32, Option<Vec<Sum>>),
+    AskBlock(Want, u32),
+    Block(Want, u32, Option<Vec<u8>>),
+}
+/// What one laptop still has to do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct State {
+    /// Something changed and was not looked at yet, or a round is running.
+    pub busy: bool,
+    /// Changed files that the other laptop does not have, and large files on their way.
+    pub open: u32,
+    pub questions: u32,
+}
+impl State {
+    pub fn done(&self) -> bool {
+        *self == State::default()
+    }
+}
+
+#[derive(Debug)]
+pub enum Event {
+    /// The system named a change in this folder.
+    Changed,
+    /// Connected. Both laptops use the same number, and never one twice.
+    Up(u32),
+    Down,
+    Peer(Talk),
+    /// A person wants it now.
+    Now,
+    /// What a person was shown, and which version they want.
+    Answer(Question, Keep),
+    Tick,
+}
+
+/// A file that waits for a person: this laptop's version, and the other one's.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Question {
+    pub path: Path,
+    pub here: Version,
+    pub there: Version,
+    pub answered: bool,
+}
+
+struct Fetch {
+    want: Want,
+    /// The sums of the blocks from here on were not asked for yet.
+    next: u32,
+    missing: VecDeque<u32>,
+    asked: usize,
+    waits_for_sums: bool,
+}
+
+#[derive(Default)]
+struct Timers {
+    look: Option<Time>,
+    /// The first change that was not looked at.
+    since: Option<Time>,
+    retry: Option<Time>,
+    settle: Option<Time>,
+    tidy: Option<Time>,
+    reopen: Option<Time>,
+    walk: Option<Time>,
+}
+
+pub struct Folder {
+    root: PathBuf,
+    side: PathBuf,
+    me: Side,
+    options: Options,
+    told: Box<dyn Fn() -> Box<dyn Fn() + Send> + Send>,
+    on: Option<(Place, Engine)>,
+    /// Why it is not open.
+    pub error: Option<String>,
+    failed: u32,
+    link: Option<u32>,
+    round: u32,
+    running: bool,
+    /// Another round is needed.
+    again: bool,
+    /// The open rows after the last round.
+    left: Vec<(Path, Row)>,
+    answers: Vec<(Question, Keep)>,
+    fetch: BTreeMap<Path, Fetch>,
+    timers: Timers,
+    said: Option<State>,
+    /// What the other laptop said last on this connection.
+    pub theirs: Option<State>,
+    out: Vec<Talk>,
+}
+
+impl Folder {
+    /// `told` makes a function that is called from another thread whenever something changed. It should lead to
+    /// `Event::Changed`.
+    pub fn new(root: PathBuf, side: PathBuf, me: Side, options: Options, told: impl Fn() -> Box<dyn Fn() + Send> + Send + 'static) -> Self {
+        let timers = Timers { reopen: Some(Time::ZERO), ..Timers::default() };
+        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), timers, said: None, theirs: None, out: vec![] }
+    }
+    /// When `Tick` is due.
+    pub fn next(&self) -> Option<Time> {
+        let t = &self.timers;
+        [t.look, t.retry, t.settle, t.tidy, t.reopen, t.walk].into_iter().flatten().min()
+    }
+    /// Returns what to send.
+    pub fn step(&mut self, now: Time, event: Event) -> Vec<Talk> {
+        if self.handle(now, event).is_err() {
+            self.fail(now)
+        }
+        if self.tick(now).is_err() {
+            self.fail(now)
+        }
+        self.report();
+        std::mem::take(&mut self.out)
+    }
+    /// Everything on disk, for the end of the program.
+    pub fn close(mut self) -> Result<(), String> {
+        match self.on.take() {
+            Some((place, _)) => place.close().map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
+    }
+
+    fn handle(&mut self, now: Time, event: Event) -> Res<()> {
+        match event {
+            Event::Changed => {
+                let since = *self.timers.since.get_or_insert(now);
+                self.timers.look = Some((now + QUIET).min(since + MOST))
+            }
+            Event::Up(link) => {
+                (self.link, self.round, self.running, self.again) = (Some(link), 0, false, true);
+                (self.said, self.theirs) = (None, None);
+                self.fetch.clear()
+            }
+            Event::Down => {
+                (self.link, self.running) = (None, false);
+                self.theirs = None;
+                self.fetch.clear()
+            }
+            Event::Now => {
+                self.timers.look = Some(now);
+                self.again = true;
+                if self.timers.reopen.is_some() {
+                    self.timers.reopen = Some(now)
+                }
+            }
+            Event::Answer(question, keep) => self.answers.push((question, keep)),
+            Event::Peer(talk) if self.link.is_some() => self.hear(now, talk)?,
+            Event::Peer(_) | Event::Tick => {}
+        }
+        Ok(())
+    }
+
+    fn tick(&mut self, now: Time) -> Res<()> {
+        let due = |t: &mut Option<Time>| t.take_if(|t| *t <= now).is_some();
+        if due(&mut self.timers.reopen) {
+            self.open(now)?
+        }
+        let Some((place, engine)) = &mut self.on else { return Ok(()) };
+        if due(&mut self.timers.walk) {
+            place.look_at_all();
+            self.timers.walk = Some(now + DAY);
+            self.timers.look = Some(now)
+        }
+        if self.running {
+            return Ok(()); // the end of the round looks at all this again
+        }
+        for (question, keep) in std::mem::take(&mut self.answers) {
+            engine.notice(place)?;
+            let row = place.row(&question.path);
+            // Not if there is something else to decide by now.
+            if row.here() == question.here && row.card == Some(question.there) {
+                self.again |= engine.choose(place, &question.path, keep)?
+            }
+        }
+        if due(&mut self.timers.look) {
+            self.timers.since = None;
+            engine.notice(place)?;
+            // Also what a question is about can change.
+            self.again |= news(place) || place.open_rows() != self.left;
+            if place.unsure() {
+                self.timers.look = Some(now + AGAIN)
+            }
+        }
+        if due(&mut self.timers.retry) && news(place) {
+            self.again = true
+        }
+        if self.again && self.link.is_some() {
+            self.again = false;
+            self.start(self.round + 1)?
+        } else if due(&mut self.timers.settle) {
+            engine.checkpoint(place)?
+        } else if due(&mut self.timers.tidy) {
+            engine.tidy(place)?
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, now: Time) -> Res<()> {
+        let opened = Place::open(&self.root, &self.side, self.options).and_then(|mut place| {
+            place.watch((self.told)())?;
+            Ok(place)
+        });
+        let mut place = match opened {
+            Ok(place) => place,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return Err(syncia_core::Stop);
+            }
+        };
+        let engine = place.start(self.me);
+        if engine.is_err() {
+            self.error = place.error().map(|e| e.to_string())
+        }
+        self.on = Some((place, engine?));
+        self.error = None;
+        self.again = true;
+        self.timers.settle = Some(now + SETTLE);
+        self.timers.tidy = Some(now + TIDY);
+        self.timers.walk = Some(now + DAY);
+        Ok(())
+    }
+    /// The disk is full, or broken, or the folder is gone. Whatever it was, a new start repairs what was interrupted.
+    fn fail(&mut self, now: Time) {
+        if let Some((place, _)) = self.on.take() {
+            self.error = place.error().map(|e| e.to_string()).or(self.error.take());
+        }
+        self.failed += 1;
+        self.running = false;
+        self.fetch.clear();
+        self.timers = Timers { reopen: Some(now + Duration::from_secs(5 << self.failed.min(4))), ..Timers::default() }
+    }
+
+    fn start(&mut self, round: u32) -> Res<()> {
+        let (Some((place, engine)), Some(link)) = (&mut self.on, self.link) else { return Ok(()) };
+        (self.round, self.running) = (round, true);
+        let hello = engine.begin(place, session(link, round))?;
+        self.out.extend(hello.into_iter().map(|m| Talk::Round(round, m)));
+        Ok(())
+    }
+    fn hear(&mut self, now: Time, talk: Talk) -> Res<()> {
+        if let Talk::State(state) = talk {
+            self.theirs = Some(state);
+            return Ok(());
+        }
+        if let Talk::Round(round, _) = &talk {
+            // Only a laptop that was started again can be ahead while a round is running here.
+            if *round > self.round {
+                self.round = *round;
+                self.start(*round)?
+            }
+        }
+        let (Some((place, engine)), Some(link)) = (&mut self.on, self.link) else { return Ok(()) };
+        match talk {
+            Talk::State(_) => {}
+            Talk::Round(round, mut msg) if round == self.round => {
+                for want in check(place.lacking(&mut msg), &mut self.error)? {
+                    self.fetch.entry(want.path.clone()).and_modify(|f| if f.want != want { *f = Fetch::new(&want) }).or_insert_with(|| Fetch::new(&want));
+                }
+                let out = engine.receive_msg(place, session(link, round), msg)?;
+                self.out.extend(out.into_iter().map(|m| Talk::Round(round, m)));
+                if engine.idle() {
+                    (self.running, self.failed) = (false, 0);
+                    self.timers.settle = Some(now + SETTLE);
+                    self.timers.tidy = Some(now + TIDY);
+                    // One round can make another one useful. If it changed nothing, a file is in use.
+                    let left = place.open_rows();
+                    let news = news(place);
+                    self.again |= news && left != self.left;
+                    self.left = left;
+                    self.timers.retry = news.then_some(now + RETRY)
+                }
+            }
+            Talk::Round(..) => {}
+            Talk::AskSums(want, first) => {
+                let sums = check(place.sums(&want, first, SUMS), &mut self.error)?;
+                self.out.push(Talk::Sums(want, first, sums))
+            }
+            Talk::AskBlock(want, i) => {
+                let block = check(place.block(&want, i), &mut self.error)?;
+                self.out.push(Talk::Block(want, i, block))
+            }
+            Talk::Sums(want, first, sums) => {
+                let Some(fetch) = self.fetch.get_mut(&want.path).filter(|f| f.want == want && f.waits_for_sums && f.next == first) else { return Ok(()) };
+                let Some(sums) = sums else { return Ok(drop(self.fetch.remove(&want.path))) };
+                fetch.waits_for_sums = false;
+                fetch.next += sums.len() as u32;
+                fetch.missing.extend(check(place.missing(&want, first, &sums), &mut self.error)?)
+            }
+            Talk::Block(want, i, bytes) => {
+                let Some(fetch) = self.fetch.get_mut(&want.path).filter(|f| f.want == want) else { return Ok(()) };
+                let Some(bytes) = bytes else { return Ok(drop(self.fetch.remove(&want.path))) };
+                fetch.asked = fetch.asked.saturating_sub(1);
+                check(place.add_block(&want, i, &bytes), &mut self.error)?
+            }
+        }
+        self.fetch()
+    }
+    /// Asks for the next pieces of one large file at a time.
+    fn fetch(&mut self) -> Res<()> {
+        let Some((place, _)) = &mut self.on else { return Ok(()) };
+        while let Some((path, fetch)) = self.fetch.iter_mut().next() {
+            while fetch.asked < AHEAD {
+                let Some(i) = fetch.missing.pop_front() else { break };
+                fetch.asked += 1;
+                self.out.push(Talk::AskBlock(fetch.want.clone(), i))
+            }
+            if fetch.asked > 0 || fetch.waits_for_sums {
+                break;
+            }
+            if fetch.next < fetch.want.blocks() {
+                fetch.waits_for_sums = true;
+                self.out.push(Talk::AskSums(fetch.want.clone(), fetch.next));
+                break;
+            }
+            let path = path.clone();
+            check(place.complete(&fetch.want), &mut self.error)?;
+            self.fetch.remove(&path);
+            self.again = true // it is offered again, and now it is here
+        }
+        Ok(())
+    }
+
+    pub fn state(&self) -> State {
+        let Some((place, _)) = &self.on else { return State { busy: true, ..State::default() } };
+        let rows = place.open_rows();
+        let questions = rows.iter().filter(|r| r.1.card.is_some()).count() as u32;
+        State { busy: self.running || self.again || self.timers.since.is_some(), open: rows.len() as u32 - questions + self.fetch.len() as u32, questions }
+    }
+    fn report(&mut self) {
+        if self.link.is_none() || self.running {
+            return;
+        }
+        let state = self.state();
+        if self.said != Some(state) {
+            self.said = Some(state);
+            self.out.push(Talk::State(state))
+        }
+    }
+    /// Both laptops have the same, as far as both know.
+    pub fn done(&self) -> bool {
+        self.link.is_some() && self.state().done() && self.theirs.is_some_and(|s| s.done())
+    }
+    pub fn questions(&self) -> Vec<Question> {
+        let Some((place, _)) = &self.on else { return vec![] };
+        let question = |(path, row): (Path, Row)| {
+            let there = row.card?;
+            Some(Question { path, here: row.here(), there, answered: row.choice.is_some() })
+        };
+        place.open_rows().into_iter().filter_map(question).collect()
+    }
+    pub fn denied(&self) -> Vec<Path> {
+        self.on.iter().flat_map(|(place, _)| place.denied().cloned()).collect()
+    }
+}
+
+impl Fetch {
+    fn new(want: &Want) -> Self {
+        Fetch { want: want.clone(), next: 0, missing: VecDeque::new(), asked: 0, waits_for_sums: false }
+    }
+}
+fn session(link: u32, round: u32) -> u64 {
+    (link as u64) << 32 | round as u64
+}
+/// Something that the other laptop has not heard yet, and that no person must decide first.
+fn news(place: &Place) -> bool {
+    !place.untold(None).is_empty() || place.open_rows().iter().any(|r| r.1.card.is_none())
+}
+fn check<T>(r: Result<T, syncia_local::Error>, error: &mut Option<String>) -> Res<T> {
+    r.map_err(|e| {
+        *error = Some(e.to_string());
+        syncia_core::Stop
+    })
+}

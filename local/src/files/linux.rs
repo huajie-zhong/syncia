@@ -155,17 +155,17 @@ impl Tree {
         }
         let ((from_dir, from_name), (to_dir, to_name)) = (split(from), split(to));
         let Some(a) = self.dir(from_dir, false)? else { return Ok(Renamed::No) };
-        if !found(statat(&a, from_name, AtFlags::SYMLINK_NOFOLLOW))?.is_some_and(|s| regular(&s)) {
-            return Ok(Renamed::No); // before any folder is made for it
-        }
-        let into = |tree: &mut Tree| -> Result<bool> {
-            let Some(b) = tree.dir(to_dir, true)? else { return Ok(false) };
+        let stat = |dir: &OwnedFd, name: &[u8]| -> Result<Option<Sig>> { Ok(found(statat(dir, name, AtFlags::SYMLINK_NOFOLLOW))?.filter(regular).map(|s| sig(&s))) };
+        // Before any folder is made for it.
+        let Some(before) = stat(&a, from_name)? else { return Ok(Renamed::No) };
+        let into = |tree: &mut Tree| -> Result<Renamed> {
+            let Some(b) = tree.dir(to_dir, true)? else { return Ok(Renamed::No) };
             match renameat_with(&a, from_name, &b, to_name, RenameFlags::NOREPLACE) {
                 Ok(()) => tree.dirs.insert(to_dir.to_vec()),
-                Err(Errno::EXIST | Errno::NOENT) => return Ok(false),
+                Err(Errno::EXIST | Errno::NOENT) => return Ok(Renamed::No),
                 Err(e) => return Err(e.into()),
             };
-            Ok(true)
+            Ok(Renamed::Yes(before, stat(&b, to_name)?))
         };
         let within = other.is_none();
         let mut other = other;
@@ -173,14 +173,14 @@ impl Tree {
             Some(tree) => into(tree)?,
             None => into(self)?,
         };
-        if moved {
+        if matches!(moved, Renamed::Yes(..)) {
             self.dirs.insert(from_dir.to_vec());
             if self.files.remove(from) {
                 let tree = if within { self } else { other.unwrap() };
                 tree.files.insert(to.to_vec());
             }
         }
-        Ok(if moved { Renamed::Yes } else { Renamed::No })
+        Ok(moved)
     }
 
     /// Everything written, moved or removed since the last time.

@@ -86,7 +86,7 @@ impl Source {
             if n == 0 {
                 marks.lost = true
             } else {
-                self.names(n as usize / 4, marks)
+                self.names((n as usize).div_ceil(4), marks)
             }
             self.dead |= self.ask().is_err()
         }
