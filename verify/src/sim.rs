@@ -104,7 +104,7 @@ impl World {
     pub fn recorded(&mut self, p: usize, id: u32) { let (a, b) = self.compared.1[p]; let was = self.oracle.now(p).0; self.oracle.join(p, a, b, self.compared.0); let v = self.oracle.now(p).0; if was == a && v != a { self.oracle.tell(p, a, false); self.untold.push((id, p, a, v)) } }
     pub fn answered(&mut self, id: u32) { for (i, p, a, v) in std::mem::take(&mut self.untold) { if i != id { self.untold.push((i, p, a, v)) } else if self.oracle.now(p).0 == a { self.oracle.tell(p, v, true) } } }
     /// The receiver found the content already there.
-    pub fn matched(&mut self, r: usize, p: usize, sent: Tag) { self.look(); self.oracle.matched(r, p, sent, self.compared.0) }
+    pub fn matched(&mut self, r: usize, p: usize, sent: Tag) { self.look(); if self.d[r].live(p) == 0 { let (a, b) = self.compared.1[p]; let now = self.oracle.now(p); if r == 1 { self.oracle.join(p, a, now.1, self.compared.0) } else { self.oracle.join(p, now.0, b, self.compared.0) } } else { self.oracle.matched(r, p, sent, self.compared.0) } }
     /// Nothing is being swapped on l. A missing file now means a deletion, unless Syncia itself shows the path as undecided.
     pub fn settled(&mut self, l: usize) { self.look(); for p in 0..PATHS { let row = &self.d[l].db().rows[p]; let unsure = row.agreed.is_none() || row.ask || row.card(); if self.d[l].live(p) == 0 && !unsure { let d = &self.d; let torn = self.torn; let r = self.oracle.missing(l, p, |c| d[0].has(c) || d[1].has(c) || torn); self.fail(r) } } }
     /// Before every operation of laptop `me`.
