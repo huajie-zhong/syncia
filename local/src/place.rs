@@ -314,7 +314,11 @@ impl Place {
         let mut paths = BTreeSet::new();
         for (name, moved) in marks.names {
             let path = Path::new(&name);
-            if matches!(self.root.stat(&name), Ok(None)) {
+            let is = self.root.stat(&name);
+            if let Err(e) = &is {
+                eprintln!("DEBUG stat {}: {e}", String::from_utf8_lossy(&name))
+            }
+            if matches!(is, Ok(None)) {
                 // Events may use the short form of a name, which says nothing about a file that is gone.
                 let short = cfg!(windows) && name.windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit());
                 self.all |= short && self.records.row(&path)?.seen.is_none();

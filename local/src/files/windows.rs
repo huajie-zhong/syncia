@@ -318,7 +318,10 @@ impl Tree {
         while let Some(path) = left.pop() {
             let entries = match fs::read_dir(self.full(&path)) {
                 Ok(entries) => entries,
-                Err(e) if missing(&e) || only_this(&e) => continue,
+                Err(e) if missing(&e) || only_this(&e) => {
+                    eprintln!("DEBUG list {}: {e}", String::from_utf8_lossy(&path));
+                    continue
+                }
                 Err(e) => return Err(e.into()),
             };
             for entry in entries {

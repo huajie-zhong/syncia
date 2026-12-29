@@ -653,12 +653,13 @@ fn rights_and_links() {
 #[test]
 fn moved_folders() {
     let mut p = Pair::new(false);
-    let mut dice = Dice(5);
-    let rounds = std::env::var("ROUNDS").map_or(150, |s| s.parse().unwrap());
+    let number = |name, or| std::env::var(name).map_or(or, |s| s.parse().unwrap());
+    let (mut dice, rounds) = (Dice(number("SEED", 5)), number("ROUNDS", 150));
     let mut n = 0;
     p.sync();
     for i in 0..rounds {
         let l = dice.roll(2) as usize;
+        let mut done = vec![];
         for _ in 0..1 + dice.roll(4) {
             let root = p.laptops[l].root.clone();
             let mut folder = || root.join(["a", "b", "a/c", "b/c", "a/c/d"][dice.roll(5) as usize]);
@@ -667,14 +668,17 @@ fn moved_folders() {
                 0..3 => {
                     n += 1;
                     fs::create_dir_all(&one).unwrap();
-                    fs::write(one.join(format!("{}", n % 7)), n.to_string()).unwrap()
+                    fs::write(one.join(format!("{}", n % 7)), n.to_string()).unwrap();
+                    done.push(format!("{n} into {}", one.display()))
                 }
                 3 => {
                     let _ = fs::create_dir_all(two.parent().unwrap());
-                    let _ = fs::rename(&one, &two);
+                    let r = fs::rename(&one, &two);
+                    done.push(format!("{} to {}: {r:?}", one.display(), two.display()))
                 }
                 _ => {
-                    let _ = fs::remove_dir_all(&one);
+                    let r = fs::remove_dir_all(&one);
+                    done.push(format!("{} removed: {r:?}", one.display()))
                 }
             }
         }
@@ -682,7 +686,11 @@ fn moved_folders() {
             p.round(&mut u32::MAX.clone()).unwrap()
         }
         assert!(p.cards().is_empty(), "round {i}: {:?}", p.cards());
-        assert_eq!(p.files(0), p.files(1), "round {i}")
+        if p.files(0) != p.files(1) {
+            let was = [p.files(0), p.files(1)];
+            p.sync();
+            panic!("round {i} on laptop {l}: {done:#?}\n{was:#?}\nthe same after more rounds: {}", p.files(0) == p.files(1))
+        }
     }
 }
 
