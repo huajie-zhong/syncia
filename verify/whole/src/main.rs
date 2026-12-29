@@ -1,5 +1,6 @@
 //! `whole random SECONDS [SEED]`: random cases on all processors; what it finds goes to the folder for temporary files.
-//! `whole find SECONDS`: until the first one.
+//! `whole every`: small stories with one fault, at every single call.
+//! `whole find SECONDS`: until the first one, first at random, then `every`.
 //! `whole cases`: all kept ones. `whole case FILE`: one, step by step; with TALK=1 also the messages, with CALLS=1 every call.
 mod judge;
 mod program;
@@ -12,7 +13,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::panic::set_hook(Box::new(|p| if std::env::var("CALLS").is_ok() || p.location().is_none_or(|l| !l.file().contains("local/src")) { println!("{p}") }));
     let bad = match args.iter().map(|s| s.as_str()).collect::<Vec<_>>()[..] {
-        ["find", seconds] => random(seconds.parse().unwrap(), 7, 1),
+        ["find", seconds] => if random(seconds.parse().unwrap(), 7, 1) == 1 { 1 } else { every(1) },
+        ["every"] => every(u32::MAX),
         ["random", seconds] => random(seconds.parse().unwrap(), 0, u32::MAX),
         ["random", seconds, seed] => random(seconds.parse().unwrap(), seed.parse().unwrap(), u32::MAX),
         ["cases"] => {
@@ -28,23 +30,31 @@ fn main() {
     std::process::exit(bad)
 }
 fn read(at: &std::path::Path) -> world::Case { ron::from_str(Box::leak(std::fs::read_to_string(at).unwrap().into_boxed_str())).unwrap() }
-/// Stops after `most` findings.
 fn random(seconds: u64, first: u64, most: u32) -> i32 {
-    let (next, start, found) = (AtomicU64::new(first << 32), Instant::now(), Mutex::new(BTreeMap::<String, u32>::new()));
-    std::thread::scope(|s| for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) { s.spawn(|| while start.elapsed() < Duration::from_secs(seconds) && found.lock().unwrap().values().sum::<u32>() < most {
-        let seed = next.fetch_add(1, Ordering::Relaxed);
-        let case = search::random(seed);
+    let start = Instant::now();
+    all(&format!("{first}"), most, |n| (start.elapsed() < Duration::from_secs(seconds)).then(|| search::random((first << 32) + n)))
+}
+fn every(most: u32) -> i32 {
+    let cases = search::every();
+    all("every", most, |n| cases.get(n as usize).cloned())
+}
+/// Stops after `most` findings.
+fn all(name: &str, most: u32, case: impl Fn(u64) -> Option<world::Case> + Sync) -> i32 {
+    let (next, found) = (AtomicU64::new(0), Mutex::new(BTreeMap::<String, u32>::new()));
+    std::thread::scope(|s| for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) { s.spawn(|| while found.lock().unwrap().values().sum::<u32>() < most {
+        let Some(case) = case(next.fetch_add(1, Ordering::Relaxed)) else { return };
         let Err(e) = search::attempt(&case) else { continue };
         let kind = search::kind(&e).to_string();
         let n = { let mut f = found.lock().unwrap(); let n = f.entry(kind.clone()).or_default(); *n += 1; *n };
         if n > 2 { continue }
         let (case, e) = search::small(case, &e);
-        let name = std::env::temp_dir().join(format!("whole-{first}-{kind}-{n}.ron")).display().to_string();
+        let name = std::env::temp_dir().join(format!("whole-{name}-{kind}-{n}.ron")).display().to_string();
         std::fs::write(&name, ron::to_string(&case).unwrap()).unwrap();
         println!("{name}: {e}\n  {:?}", case.windows);
         for (n, op) in &case.steps { println!("  {} {op:?}", if *n == u32::MAX { "quiet".into() } else { n.to_string() }) }
     }); });
     let found = found.into_inner().unwrap();
-    println!("{} cases, {found:?}", next.load(Ordering::Relaxed) - (first << 32));
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) as u64;
+    println!("{} cases, {found:?}", next.load(Ordering::Relaxed).saturating_sub(threads));
     !found.is_empty() as i32
 }

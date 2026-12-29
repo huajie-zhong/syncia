@@ -2,10 +2,11 @@
 use crate::{
     config::{private, Config, FolderConfig},
     folder::{Event, Folder, Question, State, Time},
-    link::{self, Class, Link, LinkEvent, PORT},
+    hub::{Class, LinkEvent, Route, Routes},
+    link::{self, Link, PORT},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     io::{self, BufRead, BufReader, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path as File, PathBuf},
@@ -19,9 +20,6 @@ use std::{
 };
 use syncia_core::{Keep, Store};
 use syncia_local::{Options, Place};
-
-/// Messages about the connection itself, not about a folder.
-const NAMES: u16 = u16::MAX;
 
 enum Do {
     Event(Event),
@@ -111,8 +109,7 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
 
     let on = {
         let (rooms, link, current, home) = (rooms.clone(), link.clone(), current.clone(), home.to_path_buf());
-        // Which folder of this laptop is which one of the other.
-        let numbers: Mutex<BTreeMap<u16, usize>> = Mutex::default();
+        let routes = Mutex::new(Routes::new(rooms.iter().map(|r| r.config.name.clone()).collect()));
         let mut at = pair.address;
         let address = Mutex::new(move |new| {
             if at != Some(new) {
@@ -128,31 +125,24 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
                 }
             }
         });
-        move |event: LinkEvent| match event {
-            LinkEvent::Up(n) => {
-                *lock(&current) = Some(n);
-                lock(&numbers).clear();
-                let names: Vec<&str> = rooms.iter().map(|r| r.config.name.as_str()).collect();
-                link.wait().send(n, Class::Ordered, NAMES, postcard::to_stdvec(&names).unwrap_or_default())
+        move |event: LinkEvent| {
+            match event {
+                LinkEvent::Up(n) => *lock(&current) = Some(n),
+                LinkEvent::Down => *lock(&current) = None,
+                LinkEvent::Address(at) => lock(&address)(at),
+                LinkEvent::Message(..) => {}
             }
-            LinkEvent::Down => {
-                *lock(&current) = None;
-                rooms.iter().for_each(|r| drop(r.to.send(Do::Event(Event::Down))))
-            }
-            LinkEvent::Address(at) => lock(&address)(at),
-            LinkEvent::Message(NAMES, bytes) => {
-                let (Ok(names), Some(n)) = (postcard::from_bytes::<Vec<String>>(&bytes), *lock(&current)) else { return };
-                for (there, name) in names.iter().enumerate() {
-                    if let Some(here) = rooms.iter().position(|r| r.config.name == *name) {
-                        lock(&numbers).insert(there as u16, here);
-                        let _ = rooms[here].to.send(Do::Event(Event::Up(n)));
+            for route in lock(&routes).step(event) {
+                let (room, what) = match route {
+                    Route::Send { link: n, folder, bytes } => {
+                        link.wait().send(n, Class::Ordered, folder, bytes);
+                        continue;
                     }
-                }
-            }
-            LinkEvent::Message(there, bytes) => {
-                if let Some(here) = lock(&numbers).get(&there) {
-                    let _ = rooms[*here].to.send(Do::Talk(bytes));
-                }
+                    Route::Up(room, n) => (room, Do::Event(Event::Up(n))),
+                    Route::Down(room) => (room, Do::Event(Event::Down)),
+                    Route::Talk(room, bytes) => (room, Do::Talk(bytes)),
+                };
+                let _ = rooms[room].to.send(what);
             }
         }
     };

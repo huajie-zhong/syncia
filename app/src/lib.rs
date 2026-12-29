@@ -2,6 +2,7 @@
 pub mod config;
 pub mod daemon;
 pub mod folder;
+pub mod hub;
 pub mod link;
 pub mod pair;
 pub mod setup;

@@ -1,17 +1,16 @@
 //! The connection to the other laptop: one encrypted TCP connection, found by a small broadcast or by its last address.
-//!
-//! Both laptops look for each other, because a firewall may let only one direction through. So there can be two
-//! connections for a moment. The leader decides: it numbers the one that counts, and only then may anything be sent.
-use crate::folder::Time;
+//! Threads and sockets; what to do is decided in `hub`.
+use crate::hub::{self, Hub, In, Net};
+pub use crate::hub::{Class, LinkEvent};
 use lz4_flex::block::{compress_into, decompress_into, get_maximum_output_size};
 use snow::{Builder, HandshakeState, StatelessTransportState};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        mpsc::{self, RecvTimeoutError, Sender},
         Arc, Condvar, Mutex, MutexGuard,
     },
     thread,
@@ -34,13 +33,6 @@ const PACKED: u8 = 2;
 const PROOF: Duration = Duration::from_secs(10);
 const STRANGERS: usize = 4;
 const LONGEST: usize = 1 << 30;
-/// Silence before a ping, while something is on its way and otherwise, and the time for its answer.
-const SILENT_BUSY: Time = Duration::from_secs(2);
-const SILENT: Time = Duration::from_secs(30);
-const ANSWER: Time = Duration::from_secs(4);
-/// When to look for the other laptop after something happened, in seconds. After that, once a minute.
-const TRIES: [u64; 12] = [0, 1, 2, 5, 10, 15, 20, 30, 45, 60, 80, 100];
-
 pub type Key = [u8; 32];
 
 #[derive(Clone)]
@@ -53,24 +45,6 @@ pub struct Config {
     pub known: Vec<SocketAddr>,
     /// Look for it with broadcasts.
     pub beacons: bool,
-}
-
-/// What goes first when several things wait. Within one class nothing overtakes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Class {
-    Control,
-    Ordered,
-    Bulk,
-}
-
-#[derive(Debug)]
-pub enum LinkEvent {
-    Up(u32),
-    Down,
-    /// Folder and message.
-    Message(u16, Vec<u8>),
-    /// The other laptop was reached at this address.
-    Address(SocketAddr),
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -126,36 +100,8 @@ impl Queue {
     }
 }
 
-/// A connection on which both have proved that they know the key.
-struct Conn {
-    id: u64,
-    stream: TcpStream,
-    queue: Arc<Queue>,
-    peer: SocketAddr,
-    /// Time of the last byte that came.
-    heard: Instant,
-    ping: Option<Instant>,
-}
-impl Drop for Conn {
-    fn drop(&mut self) {
-        self.queue.close();
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
-    }
-}
-
 enum Inner {
-    /// The address is the one that was dialled.
-    Proved(Proved, Option<SocketAddr>),
-    Failed(SocketAddr),
-    /// Some bytes came on this connection.
-    Heard(u64),
-    Message { conn: u64, class: u8, folder: u16, bytes: Vec<u8> },
-    Closed(u64),
-    Beacon { from: IpAddr, port: u16, answer: bool, back: SocketAddr },
-    /// Something happened that makes it likely that the other laptop can be reached now.
-    Poke,
-    Send { link: u32, class: Class, folder: u16, bytes: Vec<u8> },
-    Busy(bool),
+    In(In<Conn>),
     Stop,
 }
 
@@ -189,41 +135,38 @@ impl Link {
                         let proved = prove(stream, &config, port, false);
                         strangers.fetch_sub(1, Ordering::SeqCst);
                         if let Ok(proved) = proved {
-                            let _ = to.send(Inner::Proved(proved, None));
+                            let _ = to.send(proved.event(&to, None));
                         }
                     });
                 }
             })?
         };
         let udp = if config.beacons { listen_beacons(&config, to.clone())? } else { None };
-        let hub = Hub {
-            seen: config.known.iter().map(|a| (*a, false)).collect(),
-            config,
-            port,
-            to: to.clone(),
-            on: Box::new(on),
-            conns: BTreeMap::new(),
-            next_id: 0,
-            current: None,
-            link: random_u32(),
-            tries: Some((Instant::now(), 0)),
-            busy: false,
-            udp,
-            answered: None,
+        let real = Real { config: config.clone(), port, to: to.clone(), on: Box::new(on), udp };
+        let start = Instant::now();
+        let mut hub = Hub::new(real, config.me, &config.known, random_u32(), Duration::ZERO);
+        let run = move || loop {
+            let wait = hub.next().map_or(Duration::from_secs(3600), |t| t.saturating_sub(start.elapsed()));
+            let event = match events.recv_timeout(wait) {
+                Ok(Inner::In(event)) => Some(event),
+                Err(RecvTimeoutError::Timeout) => None,
+                Ok(Inner::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+            };
+            hub.step(start.elapsed(), event)
         };
-        thread::Builder::new().name("link".into()).spawn(move || hub.run(events))?;
+        thread::Builder::new().name("link".into()).spawn(run)?;
         Ok(Link { to, port })
     }
     /// Is lost without a word if the connection `link` is not the current one any more.
     pub fn send(&self, link: u32, class: Class, folder: u16, bytes: Vec<u8>) {
-        let _ = self.to.send(Inner::Send { link, class, folder, bytes });
+        let _ = self.to.send(Inner::In(In::Send { link, class, folder, bytes }));
     }
     pub fn poke(&self) {
-        let _ = self.to.send(Inner::Poke);
+        let _ = self.to.send(Inner::In(In::Poke));
     }
     /// Whether an answer of the other laptop is awaited: then a dead connection is noticed sooner.
     pub fn busy(&self, busy: bool) {
-        let _ = self.to.send(Inner::Busy(busy));
+        let _ = self.to.send(Inner::In(In::Busy(busy)));
     }
     pub fn stop(&self) {
         let _ = self.to.send(Inner::Stop);
@@ -269,6 +212,12 @@ struct Proved {
     stream: TcpStream,
     noise: Box<StatelessTransportState>,
     peer: SocketAddr,
+}
+impl Proved {
+    fn event(self, to: &Sender<Inner>, dialled: Option<SocketAddr>) -> Inner {
+        let conn = Conn { stream: self.stream, noise: self.noise.into(), queue: Arc::default(), to: to.clone() };
+        Inner::In(In::Proved { conn, peer: self.peer, dialled })
+    }
 }
 pub(crate) fn handshake(stream: &mut TcpStream, prologue: &[u8], key: &Key, first: bool, end: Instant) -> io::Result<StatelessTransportState> {
     let noise = |e: snow::Error| bad(&e.to_string());
@@ -341,7 +290,13 @@ fn read_all(stream: TcpStream, noise: &StatelessTransportState, id: u64, to: &Se
         stream.read_exact(&mut sealed[..n])?;
         let n = noise.read_message(nonce, &sealed[..n], &mut frame).map_err(|e| bad(&e.to_string()))?;
         nonce += 1;
-        let [class @ 0..=2, flags, a, b, ref bytes @ ..] = frame[..n] else { return Err(bad("frame")) };
+        let [class, flags, a, b, ref bytes @ ..] = frame[..n] else { return Err(bad("frame")) };
+        let class = match class {
+            0 => Class::Control,
+            1 => Class::Ordered,
+            2 => Class::Bulk,
+            _ => return Err(bad("frame")),
+        };
         let bytes = if flags & PACKED != 0 {
             let n = decompress_into(bytes, &mut plain).map_err(|e| bad(&e.to_string()))?;
             &plain[..n]
@@ -354,14 +309,14 @@ fn read_all(stream: TcpStream, noise: &StatelessTransportState, id: u64, to: &Se
         }
         part.extend(bytes);
         let event = if flags & LAST != 0 {
-            Inner::Message { conn: id, class, folder: u16::from_le_bytes([a, b]), bytes: std::mem::take(part) }
+            In::Message { conn: id, class, folder: u16::from_le_bytes([a, b]), bytes: std::mem::take(part) }
         } else if told.elapsed() > Duration::from_millis(500) {
-            Inner::Heard(id)
+            In::Heard(id)
         } else {
             continue;
         };
         told = Instant::now();
-        if to.send(event).is_err() {
+        if to.send(Inner::In(event)).is_err() {
             return Ok(());
         }
     }
@@ -400,7 +355,7 @@ fn listen_beacons(config: &Config, to: Sender<Inner>) -> io::Result<Option<UdpSo
         if !good || b[22] == (config.me == Side::Leader) as u8 {
             continue;
         }
-        let event = Inner::Beacon { from: back.ip(), port: u16::from_le_bytes([b[20], b[21]]), answer: b[23] == 1, back };
+        let event = Inner::In(In::Beacon { at: SocketAddr::new(back.ip(), u16::from_le_bytes([b[20], b[21]])), answer: b[23] == 1, back });
         if to.send(event).is_err() {
             return;
         }
@@ -408,97 +363,57 @@ fn listen_beacons(config: &Config, to: Sender<Inner>) -> io::Result<Option<UdpSo
     Ok(Some(udp))
 }
 
-// ---- The thread that decides ----
+// ---- For the hub ----
 
-struct Hub {
+struct Conn {
+    stream: TcpStream,
+    noise: Arc<StatelessTransportState>,
+    queue: Arc<Queue>,
+    to: Sender<Inner>,
+}
+impl Conn {
+    fn thread(&self, name: &str, id: u64, work: impl FnOnce(TcpStream, &Conn) + Send + 'static) -> io::Result<()> {
+        let mine = Conn { stream: self.stream.try_clone()?, noise: self.noise.clone(), queue: self.queue.clone(), to: self.to.clone() };
+        let work = move || {
+            if let Ok(stream) = mine.stream.try_clone() {
+                work(stream, &mine)
+            }
+            let _ = mine.to.send(Inner::In(In::Closed(id)));
+        };
+        thread::Builder::new().name(name.into()).spawn(work).map(drop)
+    }
+}
+impl hub::Conn for Conn {
+    fn start(&mut self, id: u64) -> bool {
+        let send = self.thread("send", id, |stream, c| drop(write_all(stream, &c.noise, &c.queue)));
+        let receive = self.thread("receive", id, move |stream, c| drop(read_all(stream, &c.noise, id, &c.to)));
+        send.and(receive).is_ok()
+    }
+    fn push(&self, class: Class, folder: u16, bytes: Vec<u8>) {
+        self.queue.push(class, folder, bytes)
+    }
+    fn empty(&self) -> bool {
+        self.queue.empty()
+    }
+}
+/// Also at the end of one of its threads: then the other one ends too.
+impl Drop for Conn {
+    fn drop(&mut self) {
+        self.queue.close();
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+struct Real {
     config: Config,
     port: u16,
     to: Sender<Inner>,
     on: Box<dyn Fn(LinkEvent) + Send>,
-    conns: BTreeMap<u64, Conn>,
-    next_id: u64,
-    /// The one that counts, and its number.
-    current: Option<(u64, u32)>,
-    link: u32,
-    /// Addresses, and whether somebody dials there right now.
-    seen: BTreeMap<SocketAddr, bool>,
-    /// Since when, and the next entry of `TRIES`.
-    tries: Option<(Instant, usize)>,
-    busy: bool,
     udp: Option<UdpSocket>,
-    /// The last beacon that was acted on.
-    answered: Option<Instant>,
 }
-
-/// Control messages.
-const PING: u8 = 0;
-const PONG: u8 = 1;
-const USE: u8 = 2;
-
-impl Hub {
-    fn run(mut self, events: Receiver<Inner>) {
-        loop {
-            let due = self.due();
-            let wait = due.map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
-            let event = events.recv_timeout(wait);
-            // This laptop slept if a timer is much too late.
-            if due.is_some_and(|d| d.elapsed() > Duration::from_secs(5)) {
-                self.look()
-            }
-            match event {
-                Ok(Inner::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-                Ok(event) => self.handle(event),
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-            self.tick()
-        }
-    }
-    fn due(&self) -> Option<Instant> {
-        let (current, tries) = (self.current.and_then(|c| self.conns.get(&c.0)), self.tries);
-        let link = current.map(|c| match c.ping {
-            Some(at) => at + ANSWER,
-            None => c.heard + if self.busy { SILENT_BUSY } else { SILENT },
-        });
-        let look = tries.map(|(since, n)| since + Duration::from_secs(TRIES.get(n).copied().unwrap_or((n - TRIES.len() + 3) as u64 * 60)));
-        [link, look].into_iter().flatten().min()
-    }
-    fn tick(&mut self) {
-        let now = Instant::now();
-        if let Some(conn) = self.current.and_then(|c| self.conns.get_mut(&c.0)) {
-            let silent = if self.busy { SILENT_BUSY } else { SILENT };
-            match conn.ping {
-                Some(at) if at + ANSWER <= now => {
-                    let id = conn.id;
-                    self.closed(id)
-                }
-                None if conn.heard + silent <= now => {
-                    conn.ping = Some(now);
-                    conn.queue.push(Class::Control, 0, vec![PING])
-                }
-                _ => {}
-            }
-        }
-        if let Some((since, n)) = self.tries {
-            if self.current.is_some() {
-                self.tries = None
-            } else if self.due().is_some_and(|d| d <= now) {
-                self.tries = Some((since, n + 1));
-                self.send_beacons();
-                for at in self.seen.keys().copied().collect::<Vec<_>>() {
-                    self.dial(at)
-                }
-            }
-        }
-    }
-    fn look(&mut self) {
-        if self.current.is_none() {
-            self.tries = Some((Instant::now(), 0))
-        } else if let Some(conn) = self.current.and_then(|c| self.conns.get_mut(&c.0)).filter(|c| c.ping.is_none()) {
-            conn.ping = Some(Instant::now());
-            conn.queue.push(Class::Control, 0, vec![PING])
-        }
-    }
-    fn send_beacons(&self) {
+impl Net for Real {
+    type Conn = Conn;
+    fn ask(&mut self) {
         let Some(udp) = &self.udp else { return };
         for at in if_addrs::get_if_addrs().unwrap_or_default() {
             if let (false, if_addrs::IfAddr::V4(v4)) = (at.is_loopback(), &at.addr) {
@@ -508,135 +423,23 @@ impl Hub {
             }
         }
     }
-    fn dial(&mut self, at: SocketAddr) {
-        if std::mem::replace(self.seen.entry(at).or_default(), true) {
-            return;
+    fn answer(&mut self, to: SocketAddr) {
+        if let Some(udp) = &self.udp {
+            let _ = udp.send_to(&beacon(&self.config, self.port, true), to);
         }
+    }
+    fn dial(&mut self, at: SocketAddr) -> bool {
         let (to, config, port) = (self.to.clone(), self.config.clone(), self.port);
         let dial = move || {
             let done = TcpStream::connect_timeout(&at, Duration::from_secs(4)).and_then(|stream| prove(stream, &config, port, true));
             let _ = to.send(match done {
-                Ok(proved) => Inner::Proved(proved, Some(at)),
-                Err(_) => Inner::Failed(at),
+                Ok(proved) => proved.event(&to, Some(at)),
+                Err(_) => Inner::In(In::Failed(at)),
             });
         };
-        if thread::Builder::new().name("dial".into()).spawn(dial).is_err() {
-            self.seen.insert(at, false);
-        }
+        thread::Builder::new().name("dial".into()).spawn(dial).is_ok()
     }
-
-    fn handle(&mut self, event: Inner) {
-        match event {
-            Inner::Proved(proved, dialled) => {
-                if let Some(at) = dialled {
-                    self.seen.insert(at, false);
-                }
-                let _ = self.proved(proved);
-            }
-            Inner::Failed(at) => {
-                self.seen.insert(at, false);
-            }
-            Inner::Heard(id) => self.heard(id),
-            Inner::Message { conn, class, folder, bytes } => {
-                self.heard(conn);
-                if class == Class::Control as u8 {
-                    self.control(conn, &bytes)
-                } else if self.current.is_some_and(|c| c.0 == conn) {
-                    (self.on)(LinkEvent::Message(folder, bytes))
-                }
-            }
-            Inner::Closed(id) => self.closed(id),
-            Inner::Beacon { from, port, answer, back } => {
-                // Whoever sends beacons has no connection, so if there is one here, it is dead.
-                if self.answered.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
-                    return;
-                }
-                self.answered = Some(Instant::now());
-                if let (false, Some(udp)) = (answer, &self.udp) {
-                    let _ = udp.send_to(&beacon(&self.config, self.port, true), back);
-                }
-                self.dial(SocketAddr::new(from, port))
-            }
-            Inner::Poke => self.look(),
-            Inner::Send { link, class, folder, bytes } => {
-                if let Some(conn) = self.current.filter(|c| c.1 == link).and_then(|c| self.conns.get(&c.0)) {
-                    conn.queue.push(class, folder, bytes)
-                }
-            }
-            Inner::Busy(busy) => self.busy = busy,
-            Inner::Stop => {}
-        }
-    }
-    fn heard(&mut self, id: u64) {
-        if let Some(conn) = self.conns.get_mut(&id) {
-            conn.heard = Instant::now();
-            conn.ping = None
-        }
-    }
-    fn proved(&mut self, Proved { stream, noise, peer }: Proved) -> io::Result<()> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let (noise, queue) = (Arc::new(noise), Arc::new(Queue::default()));
-        {
-            let (stream, noise, queue, to) = (stream.try_clone()?, noise.clone(), queue.clone(), self.to.clone());
-            thread::Builder::new().name("send".into()).spawn(move || {
-                let _ = write_all(stream, &noise, &queue);
-                let _ = to.send(Inner::Closed(id));
-            })?;
-        }
-        {
-            let (stream, to) = (stream.try_clone()?, self.to.clone());
-            thread::Builder::new().name("receive".into()).spawn(move || {
-                let _ = read_all(stream, &noise, id, &to);
-                let _ = to.send(Inner::Closed(id));
-            })?;
-        }
-        let conn = Conn { id, stream, queue, peer, heard: Instant::now(), ping: None };
-        if self.config.me == Side::Leader {
-            // A newcomer wins only if the old connection has been silent, which a working one never is for long.
-            if let Some(old) = self.current.and_then(|c| self.conns.get(&c.0)) {
-                if old.heard.elapsed() < SILENT_BUSY || !old.queue.empty() && old.heard.elapsed() < ANSWER {
-                    return Ok(()); // drops and closes it
-                }
-            }
-            self.link += 1;
-            conn.queue.push(Class::Control, 0, [&[USE][..], &self.link.to_le_bytes()].concat());
-            self.conns.insert(id, conn);
-            self.take(id, self.link)
-        } else {
-            self.conns.insert(id, conn);
-        }
-        Ok(())
-    }
-    fn control(&mut self, id: u64, bytes: &[u8]) {
-        match *bytes {
-            [PING] => {
-                if let Some(conn) = self.conns.get(&id) {
-                    conn.queue.push(Class::Control, 0, vec![PONG])
-                }
-            }
-            [USE, a, b, c, d] if self.config.me == Side::Follower => self.take(id, u32::from_le_bytes([a, b, c, d])),
-            _ => {}
-        }
-    }
-    fn take(&mut self, id: u64, link: u32) {
-        if self.current.is_some() {
-            (self.on)(LinkEvent::Down)
-        }
-        self.conns.retain(|i, _| *i == id);
-        self.current = Some((id, link));
-        self.tries = None;
-        if let Some(conn) = self.conns.get(&id) {
-            (self.on)(LinkEvent::Address(conn.peer))
-        }
-        (self.on)(LinkEvent::Up(link))
-    }
-    fn closed(&mut self, id: u64) {
-        self.conns.remove(&id);
-        if self.current.is_some_and(|c| c.0 == id) {
-            self.current = None;
-            (self.on)(LinkEvent::Down);
-            self.look()
-        }
+    fn tell(&mut self, event: LinkEvent) {
+        (self.on)(event)
     }
 }

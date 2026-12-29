@@ -53,6 +53,43 @@ pub fn random(seed: u64) -> Case {
     for _ in 0..n { let op = if d.roll(10) < bad * 2 { trouble(&mut d) } else { edit(&mut d, last) }; if let Save { l, p, .. } | Delete { l, p } | Open { l, p, .. } = op { last = Some((l, p)) } steps.push((when(&mut d), op)) }
     Case { windows, steps, seed: d.roll(1 << 20) }
 }
+/// Small stories, with nothing that goes wrong.
+fn stories() -> Vec<Vec<(u32, Op)>> {
+    const Q: u32 = u32::MAX;
+    let save = |l, p, how| (Q, Save { l, p, how });
+    let list = |l, what| (Q, List { l, what });
+    vec![
+        vec![save(0, "a", How::New), save(1, "a", How::Over), (Q, Delete { l: 0, p: "a" })],
+        vec![save(1, "d/b", How::Large), save(0, "d/b", How::Large)],
+        vec![save(0, "a", How::New), (0, Save { l: 1, p: "a", how: How::New }), save(1, "b", How::New)],
+        vec![save(0, "d/b", How::Over), save(1, "d/c", How::New), (Q, Move { l: 0, p: "d", to: "h" }), (Q, DeleteDir { l: 1, p: "h" })],
+        vec![save(1, "b", How::New), (Q, Restart { l: 0 }), save(0, "b", How::Over), (Q, Restart { l: 1 }), save(1, "b", How::Over)],
+        vec![(Q, Cut), save(0, "a", How::New), save(1, "a", How::Over), save(0, "b", How::New), (Q, Link), (Q, Delete { l: 1, p: "b" })],
+        vec![save(0, "b", How::New), list(1, "b"), save(0, "b", How::Over), list(0, "")],
+        vec![save(0, "a", How::Over), (Q, Open { l: 1, p: "a", kind: false }), save(0, "a", How::New), (Q, Close { l: 1 })],
+    ]
+}
+/// Every story on every pair of systems, and before every call: the program ends (if the call changes something, as
+/// otherwise the disk is the same as after the one before), the power fails and leaves this or that, or the call fails.
+pub fn every() -> Vec<Case> {
+    const READS: &[&str] = &["boot", "canonicalize", "clone", "exists", "info", "list", "lock", "metadata", "name", "open", "read", "stat", "watch"];
+    let mut out = vec![];
+    for steps in stories() { for windows in [[false, false], [true, true], [false, true], [true, false]] {
+        let case = Case { windows, steps: steps.clone(), seed: 0 };
+        out.push(case.clone());
+        let Ok(o) = run(&case, false) else { continue };
+        let changes: Vec<bool> = o.log.iter().map(|c| !READS.contains(&c.1)).collect();
+        for (at, &(l, _)) in o.log.iter().enumerate() {
+            // The last step that came before this call.
+            let Some(i) = o.steps.iter().rposition(|&s| s <= at) else { continue };
+            let after = (at - o.steps[i]) as u32;
+            let mut add = |op| { let mut c = case.clone(); if let Some(next) = c.steps.get_mut(i + 1).filter(|s| s.0 != u32::MAX) { next.0 = next.0.saturating_sub(after) } c.steps.insert(i + 1, (after, op)); out.push(c) };
+            add(Fail { l });
+            if changes[at] { add(Kill { l }); for names in [0, 4, 8] { for blocks in [0, 8] { add(Power { l, names, blocks }) } } }
+        }
+    } }
+    out
+}
 /// The kind of a mistake.
 pub fn kind(e: &str) -> &str { e.split([':', ' ']).next().unwrap() }
 pub fn attempt(case: &Case) -> Result<(), String> {

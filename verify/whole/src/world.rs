@@ -71,6 +71,9 @@ struct Now {
     /// For the driver, after the call.
     kill: [Option<Op>; 2],
     link: bool,
+    /// Which laptop called what, and after how many calls each step came.
+    log: Vec<(usize, &'static str)>,
+    begun: Vec<usize>,
     trace: bool,
     quiet: bool,
     /// It goes on and on.
@@ -209,21 +212,22 @@ impl Now {
     }
     fn due(&mut self) {
         for op in std::mem::take(&mut self.waits) { self.happen(op) }
-        while self.left == 0 { let Some((_, op)) = self.steps.pop_front() else { self.left = u32::MAX; return }; self.left = self.steps.front().map_or(u32::MAX, |s| s.0); self.happen(op) }
+        while self.left == 0 { let Some((_, op)) = self.steps.pop_front() else { self.left = u32::MAX; return }; self.left = self.steps.front().map_or(u32::MAX, |s| s.0); self.begun.push(self.log.len()); self.happen(op) }
     }
 }
 fn deepest(c: &Computer, top: &str) -> Option<u64> { let mut at = c.find(TOP, top.as_bytes(), true).ok()?; loop { let d = c.dir(at).ok()?; match d.values().next() { None => return Some(at), Some(&n) => { c.dir(n).ok()?; at = n } } } }
 
-pub struct Outcome { pub calls: u64, pub seconds: u64 }
+pub struct Outcome { pub calls: u64, pub seconds: u64, pub log: Vec<(usize, &'static str)>, pub steps: Vec<usize> }
 /// Everything of one case. `Err`: what must never happen.
 pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
     for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| c.settle()) }
-    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::default(), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], waits: vec![], fail: [false; 2], kill: [None, None], link: true, trace, quiet: false, endless: false }));
+    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::default(), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], waits: vec![], fail: [false; 2], kill: [None, None], link: true, log: vec![], begun: vec![], trace, quiet: false, endless: false }));
     let hooked = shared.clone();
     kernel::hook(Some(Rc::new(move |m, name| {
         let mut n = hooked.borrow_mut();
         n.calls += 1;
+        if !n.quiet { n.log.push((m, name)) }
         if n.trace && std::env::var("CALLS").is_ok() { println!("      {} {m} {name}", n.calls) }
         n.left = n.left.saturating_sub(if n.left == u32::MAX { 0 } else { 1 });
         if !n.quiet { n.due() }
@@ -234,8 +238,9 @@ pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> {
     if shared.borrow().endless { r = Err("ENDLESS".into()) }
     kernel::hook(None);
     kernel::stop();
-    let calls = shared.borrow().calls;
-    r.map(|_| Outcome { calls, seconds: (world(|w| w.now) - START) as u64 / 1_000_000_000 })
+    let n = &mut *shared.borrow_mut();
+    let (log, steps) = (std::mem::take(&mut n.log), std::mem::take(&mut n.begun));
+    r.map(|_| Outcome { calls: n.calls, seconds: (world(|w| w.now) - START) as u64 / 1_000_000_000, log, steps })
 }
 
 struct Laptops { on: [Option<Program>; 2], said: [Option<String>; 2], failed: [bool; 2], wire: [VecDeque<Vec<u8>>; 2], link: u32, linked: [bool; 2], trace: bool, turns: u32 }
