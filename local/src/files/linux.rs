@@ -265,7 +265,11 @@ impl Tree {
                 Err(e) if e.one_file => continue,
                 Err(e) => return Err(e),
             };
-            for entry in Dir::read_from(&dir)? {
+            let entries = match Dir::read_from(&dir) {
+                Err(Errno::ACCESS | Errno::PERM) => continue, // it can be listed, but not entered
+                entries => entries?,
+            };
+            for entry in entries {
                 let entry = entry?;
                 let name = entry.file_name().to_bytes();
                 if name == b"." || name == b".." || ignored(name) {

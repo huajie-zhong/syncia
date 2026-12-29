@@ -723,6 +723,68 @@ fn folder_gone() {
     }
 }
 
+/// A folder that cannot be read: its files are not deleted, and all others are synced.
+#[test]
+fn unreadable_folder() {
+    #[cfg(unix)]
+    let shut = |at: &File, how: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if how.is_empty() { 0o755 } else { u32::from_str_radix(how, 8).unwrap() };
+        fs::set_permissions(at, fs::Permissions::from_mode(mode)).unwrap()
+    };
+    #[cfg(windows)]
+    let shut = |at: &File, how: &str| {
+        let args = if how.is_empty() { vec!["/remove:d", "*S-1-1-0"] } else { vec!["/deny", "*S-1-1-0:(RD,X)"] };
+        assert!(std::process::Command::new("icacls").arg(at).args(args).output().unwrap().status.success())
+    };
+    let ways = if cfg!(windows) { vec!["deny"] } else { vec!["000", "600", "300"] };
+    for watched in [false, true] {
+        let mut p = Pair::new(false);
+        p.watched = watched;
+        for name in ["d/1", "d/e/2", "f"] {
+            p.save(0, name, name)
+        }
+        p.sync();
+        let dir = p.laptops[0].root.join("d");
+        for how in &ways {
+            shut(&dir, how);
+            if fs::read_dir(&dir).is_ok_and(|mut d| d.all(|e| e.is_ok_and(|e| e.metadata().is_ok()))) {
+                println!("not tested: this user may read everything");
+                return shut(&dir, "");
+            }
+            p.end();
+            p.save(0, "f", how);
+            p.sync();
+            assert_eq!((p.files(1).len(), p.cards().len()), (3, 0), "{how}");
+            assert_eq!(p.text(1, "f").unwrap(), *how);
+            shut(&dir, "")
+        }
+        p.sync();
+        assert_eq!(p.files(1).len(), 3);
+        assert_eq!(p.files(0), p.files(1))
+    }
+}
+
+/// The system drops events when there are too many. Then everything is looked at.
+#[test]
+fn events_dropped() {
+    let mut p = Pair::new(false);
+    p.save(0, "first", "x");
+    p.sync();
+    for i in 0..9000 {
+        p.save(0, &format!("d{}/{i}", i % 50), "1")
+    }
+    p.save(0, "last", "y");
+    let _ = fs::remove_file(p.laptops[0].root.join("d1/1"));
+    p.sync();
+    assert_eq!(p.files(1).len(), 9001);
+    assert_eq!(p.files(0), p.files(1));
+    // Folders that were made meanwhile are watched too.
+    p.save(0, "d7/7", "2");
+    p.sync();
+    assert_eq!(p.text(1, "d7/7").unwrap(), "2")
+}
+
 /// More than half of the files are gone at once: a person decides, once.
 #[test]
 fn most_files_deleted() {

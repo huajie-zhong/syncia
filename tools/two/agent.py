@@ -74,6 +74,12 @@ for line in lines:
     if do == 'cpu': out = cost(program.pid)[0]
     # The person stops working for these; `pause` came before.
     if do == 'away': os.rename(root, root + '.away'); time.sleep(x['seconds']); os.rename(root + '.away', root)
+    if do == 'side':                                                 # Syncia's own folder is removed, and with it history
+        here = set(tree(root).values())
+        for d in ('history', 'work'):
+            for t in tree(f'{top}/.syncia/Work/{d}').values():
+                if t not in here: send(ev='drop', token=t)
+        shutil.rmtree(top + '/.syncia', ignore_errors=True)
     if do in ('wipe', 'most'):
         for path, t in tree(root).items():
             if do == 'wipe' or rng.random() < .97: send(ev='drop', token=t); os.remove(f'{root}/{path}')

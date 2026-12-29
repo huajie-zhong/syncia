@@ -2,8 +2,9 @@
 """Two laptops as Syncia meets them: both save files all the time, while the connection drops, programs die, the
 laptops sleep and lose power. Each time it is quiet again, both must hold the same and no saved version may be gone.
 
-  two.py local <syncia> [seconds] [seed]        two copies on this Linux machine: programs die and freeze
+  two.py local <syncia> [seconds] [seed]        two copies on this Linux machine. TMPDIR on a small disk also fills it
   two.py vm <syncia.exe> [seconds] [seed]       two Windows machines on one network, made by ../powercut/vm.py; run as root in /vm's WSL
+KINDS="side kill" allows only these disturbances.
 """
 import collections, json, os, queue, random, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
@@ -29,6 +30,7 @@ class Laptop:
     def quiet(self, do, **x): self.ask('pause'); self.ask(do, **x); self.ask('go')
     def away(self, seconds): self.quiet('away', seconds=min(seconds, 12))     # the folder is renamed and comes back
     def most(self, _): self.quiet('most')                                 # nearly all files are deleted
+    def side(self, _): self.quiet('side')
     def wipe(self, seconds):                                              # the folder is removed; later a person connects the new one
         other = laptops[1 - self.i]; other.ask('pause'); self.ask('pause'); time.sleep(4); had = other.ask('dump')['files']      # what is on its way arrives first
         self.ask('wipe'); time.sleep(3 + min(seconds, 12)); error = self.say('status')[1]; gone = set(had) - set(other.ask('dump')['files']); other.ask('go')
@@ -38,7 +40,7 @@ class Laptop:
     def say(self, *args): return self.ask('say', args=args)
 
 class Local(Laptop):
-    kinds = ['kill', 'sleep', 'away', 'wipe', 'most', 'full']; host = '127.0.0.1'
+    kinds = ['kill', 'sleep', 'away', 'wipe', 'most', 'side', 'full']; host = '127.0.0.1'
     def __init__(self, i, exe): super().__init__(i); self.exe, self.top = exe, f'{TOP}/{i}'; self.address = '127.0.0.1'; self.port = 47311 + i + 10 * int(os.environ.get('PORTS', 0)); self.root = self.top + '/Work'; self.agent()
     def agent(self):
         self.here.clear(); wrap = f'{TOP}/run{self.i}'; open(wrap, 'w').write(f'#!/bin/sh\n[ "$1" = run ] && set -- run --port {self.port}\nexec {self.exe} "$@"\n'); os.chmod(wrap, 0o700)
@@ -62,7 +64,7 @@ class Local(Laptop):
     def end(self): self.tell('kill'); time.sleep(.5); self.p.kill(); self.p.wait()
 
 class Machine(Laptop):
-    kinds = ['kill', 'sleep', 'net', 'net', 'power', 'away', 'wipe', 'most']; host = '10.0.2.2'
+    kinds = ['kill', 'sleep', 'net', 'net', 'power', 'away', 'wipe', 'most', 'side']; host = '10.0.2.2'
     def __init__(self, i, exe):
         super().__init__(i); self.dir = f'{vm.VM}/two{i}'; self.address = f'10.9.0.{i + 1}'; self.port = 47653; self.root = 'C:/two/Work'; shutil.rmtree(self.dir, ignore_errors=True); os.makedirs(self.dir)
         shutil.copy(vm.VM + '/vars.fd', self.dir + '/vars.fd'); vm.sh('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', vm.VM + '/windows.qcow2', '-F', 'qcow2', self.dir + '/disk.qcow2')
@@ -149,7 +151,7 @@ def main(kind, exe, seconds='60', seed='1'):
         while ok and time.time() < end:
             for l in laptops: l.ask('go')
             for _ in range(rng.randrange(1, 5)):
-                time.sleep(rng.random() * 6); l = rng.choice(laptops); what = rng.choice(l.kinds); done[what] += 1
+                time.sleep(rng.random() * 6); l = rng.choice(laptops); what = rng.choice(os.environ['KINDS'].split() if 'KINDS' in os.environ else l.kinds); done[what] += 1
                 if what == 'kill': l.ask('kill'); time.sleep(rng.random() * 2); l.ask('start')
                 else: getattr(l, what)(rng.random() ** 2 * 40 if kind == 'vm' else rng.random() * 3)
             ok = settle(laptops)
