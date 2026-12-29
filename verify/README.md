@@ -102,7 +102,7 @@ The five gaps of the protocol before are gone with their code.
 
 ## Fewer rules
 
-Most findings came from recovery, which guessed from leftover files what had happened. It now finishes only what is certain and doubts everything else, and there is never more than one unfinished batch. 17 special rules went (the last two after neither 170 s of search nor all 46.7 million TLA+ states missed them), recovery is a third shorter, and 92 of the 93 cases kept until then passed at once.
+Most findings came from recovery, which guessed from leftover files what had happened. It now finishes only what is certain and doubts everything else, and there is never more than one unfinished batch. 17 special rules went (the last two because 170 s of search never missed them; one of them is also in the TLA+ specification, and none of its 46.7 million states missed it), recovery is a third shorter, and 92 of the 93 cases kept until then passed at once.
 
 ## What a clean result means
 
