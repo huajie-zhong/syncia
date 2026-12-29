@@ -43,11 +43,16 @@ fn messages_both_ways() {
         a.link.send(n, Class::Ordered, 7, data.clone());
         assert!(b.message() == (7, data.clone()), "{size}");
         b.link.send(n, Class::Bulk, 0, data.clone());
-        assert!(a.message() == (0, data))
+        assert!(a.message() == (0, data));
+        // Text becomes smaller on the way.
+        let text: Vec<u8> = (0..size as usize).map(|i| b"fn main() { println!(\"hello\") }\n"[i % 32]).collect();
+        b.link.send(n, Class::Bulk, 0, text.clone());
+        assert!(a.message() == (0, text))
     }
     // An urgent message overtakes a long one, and a message for an old connection goes nowhere.
     a.link.send(n - 1, Class::Ordered, 1, vec![9]);
-    a.link.send(n, Class::Bulk, 1, vec![0; 200_000_000]);
+    let long: Vec<u8> = (0..200_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+    a.link.send(n, Class::Bulk, 1, long);
     a.link.send(n, Class::Ordered, 2, vec![5]);
     assert_eq!(b.message(), (2, vec![5]));
     let start = Instant::now();

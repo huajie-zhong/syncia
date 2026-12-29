@@ -7,7 +7,7 @@
 Prints for both copies together: time and CPU time until all files are there, the time until one save arrives,
 a burst like a branch switch, and CPU, memory and written bytes while nothing happens. Nothing leaves this machine.
 """
-import os, random, re, shutil, subprocess, sys, tempfile, time
+import os, random, re, shutil, signal, subprocess, sys, tempfile, time
 
 TOP = tempfile.mkdtemp(prefix='compare-'); WINDOWS = os.name == 'nt'
 
@@ -82,4 +82,4 @@ def main(kind, exe, files='20000'):
         for p in ps: p.terminate(); p.wait()
         shutil.rmtree(TOP, ignore_errors=True)
 
-if __name__ == '__main__': main(*sys.argv[1:]) if len(sys.argv) > 2 else sys.exit(__doc__)
+if __name__ == '__main__': signal.signal(signal.SIGTERM, lambda *_: sys.exit(1)); main(*sys.argv[1:]) if len(sys.argv) > 2 else sys.exit(__doc__)
