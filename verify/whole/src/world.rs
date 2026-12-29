@@ -1,5 +1,5 @@
 //! Two laptops, the network between them, and all that people, programs and the hardware do meanwhile.
-use crate::{judge::{Files, Judge, LIST}, program::{Program, What, BESIDE, LARGE, ROOT}};
+use crate::{net::{Network, News}, judge::{Files, Judge, LIST}, program::{Program, What, BESIDE, LARGE, ROOT}};
 use sim_os::kernel::{self, computer, world, Code, Computer, Verdict, TOP};
 use std::{cell::RefCell, collections::{BTreeSet, VecDeque}, rc::Rc, time::Duration};
 use serde::{Deserialize, Serialize};
@@ -35,8 +35,20 @@ pub enum Op {
     Restart { l: usize },
     /// `names`, in 8ths of what was not flushed; `blocks`: how many of 8 blocks that were not flushed are there.
     Power { l: usize, names: u8, blocks: u8 },
+    /// The network is gone and both computers know; or nobody does (`Hush`). `Link`: it is there again.
     Cut,
+    Hush,
     Link,
+    /// Everything on the network takes long, or not any more.
+    Slow,
+    /// Broadcasts do not arrive, or do again.
+    Mute,
+    /// The firewall of this laptop lets nobody in.
+    Wall { l: usize },
+    /// Another address, for example in another network.
+    Address { l: usize },
+    /// The lid is closed for so many seconds.
+    Sleep { l: usize, seconds: u32 },
     Overflow { l: usize },
     /// Windows tells of changes late, until the next `Tell`.
     Late { l: usize },
@@ -70,7 +82,9 @@ struct Now {
     fail: [bool; 2],
     /// For the driver, after the call.
     kill: [Option<Op>; 2],
-    link: bool,
+    net: Network,
+    /// Until when each of them sleeps.
+    asleep: [Option<Duration>; 2],
     /// Which laptop called what, and after how many calls each step came.
     log: Vec<(usize, &'static str)>,
     begun: Vec<usize>,
@@ -114,8 +128,8 @@ impl Now {
     fn saw(&self, l: usize, p: &str) -> Option<String> { computer(l, |c, _| c.find(TOP, full(p).as_bytes(), false).ok().filter(|&n| matches!(c.node(n).what, kernel::What::File(_))).map(|n| short(c.bytes(n)))) }
     /// `Err`: later.
     fn act(&mut self, op: &Op) -> Result<(), Code> {
-        // Nobody works in a folder that is not there.
-        if let Save { l, .. } | List { l, .. } | Delete { l, .. } | Move { l, .. } | DeleteDir { l, .. } | Open { l, .. } | Close { l } = op { if computer(*l, |c, _| c.off) || !self.quiet && computer(*l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { return Err(Code::NoEntry) } }
+        // Nobody works on a laptop that sleeps, or in a folder that is not there.
+        if let Save { l, .. } | List { l, .. } | Delete { l, .. } | Move { l, .. } | DeleteDir { l, .. } | Open { l, .. } | Close { l } = op { if self.asleep[*l].is_some() || computer(*l, |c, _| c.off) || !self.quiet && computer(*l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { return Err(Code::NoEntry) } }
         match op.clone() {
             Save { .. } | List { .. } => {
                 let (l, p, how) = match *op { Save { l, p, how } => (l, p, how), List { l, .. } => (l, LIST, How::New), _ => unreachable!() };
@@ -194,8 +208,14 @@ impl Now {
             Kill { l } | Restart { l } | Power { l, .. } if self.kill[l].is_some() => return Err(Code::Exists),
             Kill { l } | Restart { l } => self.kill[l] = Some(op.clone()),
             Power { l, .. } => { computer(l, |c, _| c.off = true); self.kill[l] = Some(op.clone()) }
-            Cut => self.link = false,
-            Link => self.link = true,
+            Cut => { let mut w = self.net.wires.borrow_mut(); w.down = true; w.reset() }
+            Hush => self.net.wires.borrow_mut().down = true,
+            Link => self.net.wires.borrow_mut().down = false,
+            Slow => { let mut w = self.net.wires.borrow_mut(); w.slow = !w.slow }
+            Mute => { let mut w = self.net.wires.borrow_mut(); w.mute = !w.mute }
+            Wall { l } => { let mut w = self.net.wires.borrow_mut(); if w.wall[1 - l] { return Err(Code::Exists) } w.wall[l] = true }
+            Address { l } => self.net.wires.borrow_mut().moved(l),
+            Sleep { l, seconds } => { if self.asleep[l].is_some() { return Err(Code::Exists) } self.asleep[l] = Some(real() + Duration::from_secs(seconds as u64)); self.net.wires.borrow_mut().awake[l] = false }
             Overflow { l } => computer(l, |c, _| { let w = c.windows; for r in c.reports.values_mut() { r.overflow(w) } }),
             Late { l } => computer(l, |c, _| c.late = true),
             Tell { l } => computer(l, |c, _| { c.late = false; c.answer(); c.catch_up() }),
@@ -222,7 +242,7 @@ pub struct Outcome { pub calls: u64, pub seconds: u64, pub log: Vec<(usize, &'st
 pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
     for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| c.settle()) }
-    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::default(), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], waits: vec![], fail: [false; 2], kill: [None, None], link: true, log: vec![], begun: vec![], trace, quiet: false, endless: false }));
+    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::default(), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], waits: vec![], fail: [false; 2], kill: [None, None], net: Network::new(trace && std::env::var("TALK").is_ok()), asleep: [None, None], log: vec![], begun: vec![], trace, quiet: false, endless: false }));
     let hooked = shared.clone();
     kernel::hook(Some(Rc::new(move |m, name| {
         let mut n = hooked.borrow_mut();
@@ -243,12 +263,14 @@ pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> {
     r.map(|_| Outcome { calls: n.calls, seconds: (world(|w| w.now) - START) as u64 / 1_000_000_000, log, steps })
 }
 
-struct Laptops { on: [Option<Program>; 2], said: [Option<String>; 2], failed: [bool; 2], wire: [VecDeque<Vec<u8>>; 2], link: u32, linked: [bool; 2], trace: bool, turns: u32 }
-fn clock() -> Duration { Duration::from_nanos((world(|w| w.now) - START) as u64) }
+struct Laptops { on: [Option<Program>; 2], said: [Option<String>; 2], failed: [bool; 2], trace: bool, turns: u32 }
+fn real() -> Duration { Duration::from_nanos((world(|w| w.now) - START) as u64) }
+/// What the clock of this laptop's programs says.
+fn clock(l: usize) -> Duration { Duration::from_nanos((world(|w| w.now - w.all[l].slept) - START) as u64) }
 
 impl Laptops {
-    fn step(&mut self, l: usize, what: What) { if let Some(p) = &mut self.on[l] { let out = p.step(clock(), what); if self.trace && std::env::var("TALK").is_ok() { for t in &out { println!("      {l} says {}", p.show(t)) } } if self.linked[l] { self.wire[1 - l].extend(out) } let e = p.state().error; if e != self.said[l] { if self.trace { println!("    laptop {l}: {e:?}") } if e.is_some() { self.failed[l] = true } self.said[l] = e } } }
-    fn down(&mut self) { for l in 0..2 { self.wire[l].clear(); if std::mem::take(&mut self.linked[l]) { self.step(l, What::Down) } } }
+    fn step(&mut self, now: &Shared, l: usize, what: What) { if let Some(p) = &mut self.on[l] { let out = p.step(clock(l), what); if self.trace && std::env::var("TALK").is_ok() { for t in &out { println!("      {l} says {}", p.show(&t.1)) } } now.borrow_mut().net.say(l, clock(l), out, p.waiting()); let e = p.state().error; if e != self.said[l] { if self.trace { println!("    laptop {l}: {e:?}") } if e.is_some() { self.failed[l] = true } self.said[l] = e } } }
+    fn start(&mut self, now: &Shared, l: usize) { self.on[l] = Some(Program::new(l)); now.borrow_mut().net.start(l, clock(l)) }
     /// Does whatever can be done now. `false`: nothing.
     fn turn(&mut self, now: &Shared, trace: bool) -> bool {
         for l in 0..2 {
@@ -256,7 +278,7 @@ impl Laptops {
             let Some(op) = kill else { continue };
             now.borrow_mut().judge.stops(l);
             let program = self.on[l].take();
-            self.down();
+            now.borrow_mut().net.stop(l, matches!(op, Power { .. }));
             match op {
                 Restart { .. } => if let Some(p) = program { if let Err(e) = p.close() { if trace { println!("    laptop {l}: {e}") } } },
                 _ => if let Some(p) = program { p.kill() },
@@ -276,45 +298,57 @@ impl Laptops {
                 let own = computer(l, |c, _| everywhere(c));
                 n.judge.power(l, &before, &after, &own, &left);
             }
-            self.on[l] = Some(Program::new(l));
+            self.start(now, l);
             return true;
         }
         for l in 0..2 {
+            { let mut n = now.borrow_mut(); if n.asleep[l].is_some_and(|t| t <= real()) { n.asleep[l] = None; n.net.wires.borrow_mut().awake[l] = true } if n.asleep[l].is_some() { continue } }
             kernel::run_background(l);
-            if self.on[l].is_none() { self.on[l] = Some(Program::new(l)); return true }
+            if self.on[l].is_none() { self.start(now, l); return true }
         }
         for l in 0..2 { if std::mem::take(&mut self.failed[l]) { now.borrow_mut().judge.stops(l) } }
-        let link = now.borrow().link;
-        if link != self.linked[0] { if link { self.link += 1; let n = self.link; self.linked = [true; 2]; for l in 0..2 { self.step(l, What::Up(n)) } } else { self.down() } return true }
-        for l in 0..2 { if self.on[l].as_ref().is_some_and(|p| p.changed()) { self.step(l, What::Changed); return true } }
-        for l in 0..2 { if let Some(m) = self.wire[l].pop_front() { self.step(l, What::Peer(m)); return true } }
-        for l in 0..2 { if self.on[l].as_ref().and_then(|p| p.next()).is_some_and(|t| t <= clock()) { if self.trace && std::env::var("CALLS").is_ok() { println!("      {:?} tick {l}, due {:?}", clock(), self.on[l].as_ref().unwrap().next()) } self.step(l, What::Tick); return true } }
+        let awake = { let mut n = now.borrow_mut(); let some = n.net.flow(real(), [clock(0), clock(1)]); if some { return true } [0, 1].map(|l| n.asleep[l].is_none()) };
+        for l in (0..2).filter(|&l| awake[l]) { let news = now.borrow_mut().net.news(l, clock(l)); if let Some(news) = news { self.step(now, l, match news { News::Up(n) => What::Up(n), News::Down => What::Down, News::Peer(m) => What::Peer(m) }); return true } }
+        for l in (0..2).filter(|&l| awake[l]) { if self.on[l].as_ref().is_some_and(|p| p.changed()) { self.step(now, l, What::Changed); return true } }
+        for l in (0..2).filter(|&l| awake[l]) { if self.on[l].as_ref().and_then(|p| p.next()).is_some_and(|t| t <= clock(l)) { if self.trace && std::env::var("CALLS").is_ok() { println!("      {:?} tick {l}, due {:?}", clock(l), self.on[l].as_ref().unwrap().next()) } self.step(now, l, What::Tick); return true } }
         false
+    }
+    /// When something is due.
+    fn next(&self, now: &Shared) -> Option<Duration> {
+        let n = now.borrow();
+        let (wires, hubs) = n.net.next();
+        let mine = (0..2).filter_map(|l| match n.asleep[l] { Some(t) => Some(t), None => [self.on[l].as_ref().and_then(|p| p.next()), hubs[l]].into_iter().flatten().min().map(|t| t + (real() - clock(l))) });
+        wires.into_iter().chain(mine).min()
+    }
+    fn wait(&self, now: &Shared, until: Duration) {
+        let step = until.saturating_sub(real()).as_nanos() as i64;
+        world(|w| w.now += step);
+        for l in 0..2 { if now.borrow().asleep[l].is_some() { computer(l, |c, _| if !c.windows { c.slept += step }) } }
     }
     /// Until nothing happens for `quiet`, at most until `limit`. `true`: it became quiet.
     fn until(&mut self, now: &Shared, trace: bool, quiet: Duration, limit: Duration) -> bool {
-        let mut last = clock();
+        let mut last = real();
         loop {
             self.turns += 1;
-            if self.turns > 100_000 { now.borrow_mut().endless = true }
+            if self.turns > 200_000 { now.borrow_mut().endless = true }
             if now.borrow().endless { return true }
-            if self.turn(now, trace) { last = clock(); if last > limit { return false } continue }
-            let next = self.on.iter().flatten().filter_map(|p| p.next()).min().unwrap_or(Duration::MAX);
+            if self.turn(now, trace) { last = real(); if last > limit { return false } continue }
+            let next = self.next(now).unwrap_or(Duration::MAX).max(real());
             let end = last + quiet;
-            if next >= end { world(|w| w.now = w.now.max(START + end.as_nanos() as i64)); return true }
-            if next > limit { return true }
-            world(|w| w.now = w.now.max(START + next.as_nanos() as i64))
+            if next >= end { self.wait(now, end); return true }
+            if next > limit { self.wait(now, limit + Duration::from_nanos(1)); return true }
+            self.wait(now, next)
         }
     }
 }
 
 fn drive(now: &Shared, trace: bool) -> Result<(), String> {
-    let mut all = Laptops { on: [None, None], said: [None, None], failed: [false; 2], wire: Default::default(), link: 0, linked: [false; 2], trace, turns: 0 };
+    let mut all = Laptops { on: [None, None], said: [None, None], failed: [false; 2], trace, turns: 0 };
 
     // What a person does while all is quiet comes one after the other.
     while !now.borrow().endless {
         // All that was seen to finish within three seconds without news, and what waits for a quiet moment comes then.
-        all.until(now, trace, Duration::from_secs(5), clock() + Duration::from_secs(600));
+        all.until(now, trace, Duration::from_secs(5), real() + Duration::from_secs(600));
         let mut n = now.borrow_mut();
         for l in 0..2 { let f = computer(l, |c, _| files(c, ROOT)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f); n.judge.unsure[l] = all.said[l].is_some() } }
         if n.steps.is_empty() && n.kill.iter().all(|k| k.is_none()) { break }
@@ -328,14 +362,17 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
         let mut n = now.borrow_mut();
         n.quiet = true;
         n.fail = [false; 2];
+        n.asleep = [None, None];
         for l in 0..2 { while n.held.iter().any(|h| h.0 == l) { n.happen(Close { l }) } n.happen(Room { l }); n.happen(Back { l }); n.happen(Tell { l }); computer(l, |c, now| { let shut: Vec<u64> = c.nodes.iter().filter(|x| x.1.mode == 0).map(|x| *x.0).collect(); for s in shut { let m = if c.dir(s).is_ok() { 0o755 } else { 0o644 }; c.rights(s, m, now).unwrap() } }) }
         for op in std::mem::take(&mut n.waits) { n.happen(op) }
-        n.link = true;
+        // A firewall and a slow network may stay as they are.
+        let mut w = n.net.wires.borrow_mut();
+        (w.awake, w.down, w.mute) = ([true; 2], false, false)
     }
-    let end = clock() + Duration::from_secs(1800);
+    let end = real() + Duration::from_secs(1800);
     let ready = |all: &Laptops| all.on.iter().flatten().all(|p| { let s = p.state(); s.denied.is_empty() && (s.done || !s.questions.is_empty()) });
-    while !all.until(now, trace, Duration::from_secs(100), end) || !ready(&all) { if now.borrow().endless { return Ok(()) } if clock() > end { let why: Vec<_> = all.on.iter().flatten().map(|p| p.state()).map(|s| (s.done, s.questions.len(), s.denied.len(), s.error)).collect(); return Err(format!("NEVER DONE: (done, questions, denied, error) {why:?}")) } }
-    all.until(now, trace, Duration::from_secs(100), clock() + Duration::from_secs(300));
+    while !all.until(now, trace, Duration::from_secs(100), end) || !ready(&all) { if now.borrow().endless { return Ok(()) } if real() > end { let why: Vec<_> = all.on.iter().flatten().map(|p| p.state()).map(|s| (s.done, s.questions.len(), s.denied.len(), s.error)).collect(); return Err(format!("NEVER DONE: (done, questions, denied, error) {why:?}")) } }
+    all.until(now, trace, Duration::from_secs(100), real() + Duration::from_secs(300));
     let f = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));
     let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c)));
     let states: Vec<_> = all.on.iter().flatten().map(|p| p.state()).collect();
@@ -346,7 +383,7 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
     // From now on nothing happens, so Syncia has almost nothing to do.
     let calls = now.borrow().calls;
     let hours = 3;
-    all.until(now, trace, Duration::from_secs(3600 * hours), clock() + Duration::from_secs(3600 * hours));
+    all.until(now, trace, Duration::from_secs(3600 * hours), real() + Duration::from_secs(3600 * hours));
     let calls = now.borrow().calls - calls;
     // Unless something waits for a file that is in use, or for an answer about the list.
     let most = if states.iter().all(|s| s.waits == 0) { 100 } else { 4000 };
@@ -354,14 +391,14 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
     // A person answers, and then both are the same.
     if !asked.is_empty() {
         // An answer about the list can bring up other questions.
-        let end = clock() + Duration::from_secs(9000);
+        let end = real() + Duration::from_secs(9000);
         let finished = |all: &Laptops| all.on.iter().flatten().all(|p| p.state().done);
         let mut times = 0;
         while !finished(&all) {
             times += 1;
             if times > 1 && now.borrow().judge.lists.is_empty() { return Err("UNHEARD: a person answered, and the question is still there".into()) }
-            all.step(0, What::Answer(Keep::Mine));
-            all.until(now, trace, Duration::from_secs(100), end); if now.borrow().endless { return Ok(()) } if clock() > end { return Err("NOT DONE after the answers".into()) }
+            all.step(now, 0, What::Answer(Keep::Mine));
+            all.until(now, trace, Duration::from_secs(100), end); if now.borrow().endless { return Ok(()) } if real() > end { return Err("NOT DONE after the answers".into()) }
         }
         let g = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));
         let shown = |l: usize| -> Files { g[l].iter().filter(|(p, _)| !now.borrow().judge.hidden([&g[0], &g[1]], p)).map(|(p, t)| (p.clone(), t.clone())).collect() };

@@ -42,7 +42,7 @@ pub mod time {
     use super::world;
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
     pub struct Instant(i64);
-    impl Instant { pub fn now() -> Self { Instant(world(|w| w.now)) } pub fn elapsed(&self) -> Duration { Self::now() - *self } }
+    impl Instant { pub fn now() -> Self { Instant(world(|w| w.now - w.all[crate::kernel::me()].slept)) } pub fn elapsed(&self) -> Duration { Self::now() - *self } }
     impl std::ops::Sub for Instant { type Output = Duration; fn sub(self, x: Instant) -> Duration { Duration::from_nanos((self.0 - x.0).max(0) as u64) } }
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
     pub struct SystemTime(pub(crate) i64);

@@ -2,7 +2,11 @@
 //! `whole every`: small stories with one fault, at every single call.
 //! `whole find SECONDS`: until the first one, first at random, then `every`.
 //! `whole cases`: all kept ones. `whole case FILE`: one, step by step; with TALK=1 also the messages, with CALLS=1 every call.
+#[path = "../../../app/src/hub.rs"]
+#[allow(dead_code)]
+mod hub;
 mod judge;
+mod net;
 mod program;
 mod search;
 mod world;

@@ -2,7 +2,7 @@
 use crate::{
     config::{private, Config, FolderConfig},
     folder::{Event, Folder, Question, State, Time},
-    hub::{Class, LinkEvent, Route, Routes},
+    hub::{Class, Line, LinkEvent, Route, Routes},
     link::{self, Link, PORT},
 };
 use std::{
@@ -184,8 +184,7 @@ fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, li
     let (root, side) = (config.root.clone(), config.side.clone());
     let work = move || {
         let mut folder = Folder::new(root, side, me, Options::default(), told);
-        let mut number = None;
-        let mut waits = false;
+        let mut line = Line::default();
         loop {
             let now = |i: Instant| i.duration_since(start) as Time;
             let wait = folder.next().map_or(Duration::from_secs(3600), |t| t.saturating_sub(now(Instant::now())));
@@ -211,8 +210,8 @@ fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, li
                 }
             };
             match event {
-                Event::Up(n) => number = Some(n),
-                Event::Down => number = None,
+                Event::Up(n) => line.up(Some(n)),
+                Event::Down => line.up(None),
                 _ => {}
             }
             let before = folder.error.clone();
@@ -220,20 +219,18 @@ fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, li
             if let Some(error) = folder.error.as_ref().filter(|e| before.as_ref() != Some(e)) {
                 eprintln!("{error}")
             }
-            if let (Some(link), Some(n)) = (link.get(), number) {
-                for talk in out {
-                    let class = if talk.bulk() { Class::Bulk } else { Class::Ordered };
-                    match postcard::to_stdvec(&talk) {
-                        Ok(bytes) => link.send(n, class, ix, bytes),
-                        Err(e) => eprintln!("{e}"),
-                    }
+            let Some(link) = link.get() else { continue };
+            for talk in out {
+                match (line.class(talk.bulk()), postcard::to_stdvec(&talk)) {
+                    (Some((n, class)), Ok(bytes)) => link.send(n, class, ix, bytes),
+                    (_, Err(e)) => eprintln!("{e}"),
+                    (None, _) => {}
                 }
-                if folder.waiting() != waits {
-                    waits = !waits;
-                    let before = if waits { waiting.fetch_add(1, Ordering::SeqCst) } else { waiting.fetch_sub(1, Ordering::SeqCst) - 1 };
-                    if before == 0 {
-                        link.busy(waits)
-                    }
+            }
+            if let Some(waits) = line.waits(folder.waiting()) {
+                let others = if waits { waiting.fetch_add(1, Ordering::SeqCst) } else { waiting.fetch_sub(1, Ordering::SeqCst) - 1 };
+                if others == 0 {
+                    link.busy(waits)
                 }
             }
         }

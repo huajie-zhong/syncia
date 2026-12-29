@@ -13,6 +13,8 @@ pub type Time = Duration;
 const SILENT_BUSY: Time = Duration::from_secs(2);
 const SILENT: Time = Duration::from_secs(30);
 const ANSWER: Time = Duration::from_secs(4);
+/// Who receives says so this often. On a slow network a ping waits behind the bytes that are on their way already.
+const RECEIVING: Time = Duration::from_secs(1);
 /// When to look for the other laptop after something happened, in seconds. After that, once a minute.
 const TRIES: [u64; 12] = [0, 1, 2, 5, 10, 15, 20, 30, 45, 60, 80, 100];
 /// This laptop slept if a timer is so late.
@@ -75,6 +77,8 @@ struct Open<C> {
     /// When the last byte came.
     heard: Time,
     ping: Option<Time>,
+    /// When this laptop said last that it receives something.
+    told: Time,
 }
 pub struct Hub<N: Net> {
     pub net: N,
@@ -175,12 +179,16 @@ impl<N: Net> Hub<N> {
             In::Failed(at) => {
                 self.seen.insert(at, false);
             }
-            In::Heard(id) => self.heard(now, id),
+            In::Heard(id) => {
+                self.heard(now, id);
+                self.receiving(now, id)
+            }
             In::Message { conn, class, folder, bytes } => {
                 self.heard(now, conn);
                 if class == Class::Control {
                     self.control(conn, &bytes)
                 } else if self.current.is_some_and(|c| c.0 == conn) {
+                    self.receiving(now, conn);
                     self.net.tell(LinkEvent::Message(folder, bytes))
                 }
             }
@@ -211,6 +219,12 @@ impl<N: Net> Hub<N> {
             open.ping = None
         }
     }
+    fn receiving(&mut self, now: Time, id: u64) {
+        if let Some(open) = self.conns.get_mut(&id).filter(|o| o.told + RECEIVING <= now) {
+            open.told = now;
+            open.conn.push(Class::Control, 0, vec![PONG])
+        }
+    }
     fn proved(&mut self, now: Time, mut conn: N::Conn, peer: SocketAddr) {
         let id = self.next_id;
         self.next_id += 1;
@@ -225,7 +239,7 @@ impl<N: Net> Hub<N> {
         if !conn.start(id) {
             return;
         }
-        self.conns.insert(id, Open { conn, peer, heard: now, ping: None });
+        self.conns.insert(id, Open { conn, peer, heard: now, ping: None, told: now });
         if self.me == Side::Leader {
             self.link += 1;
             self.conns[&id].conn.push(Class::Control, 0, [&[USE][..], &self.link.to_le_bytes()].concat());
@@ -311,5 +325,25 @@ impl Routes {
             }
             LinkEvent::Message(there, bytes) => self.numbers.get(&there).map(|here| Route::Talk(*here, bytes)).into_iter().collect(),
         }
+    }
+}
+
+/// The end of one folder: it speaks on the connection that it knows of, which may be gone by now.
+#[derive(Default)]
+pub struct Line {
+    link: Option<u32>,
+    waits: bool,
+}
+impl Line {
+    pub fn up(&mut self, link: Option<u32>) {
+        self.link = link
+    }
+    /// The connection, and how urgent.
+    pub fn class(&self, bulk: bool) -> Option<(u32, Class)> {
+        Some((self.link?, if bulk { Class::Bulk } else { Class::Ordered }))
+    }
+    /// `Some`: this folder begins or ends to wait for an answer.
+    pub fn waits(&mut self, waits: bool) -> Option<bool> {
+        (self.link.is_some() && std::mem::replace(&mut self.waits, waits) != waits).then_some(waits)
     }
 }

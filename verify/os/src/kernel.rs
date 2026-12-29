@@ -157,6 +157,8 @@ pub struct Computer {
     pub most_dirs: usize,
     /// Windows answers late.
     pub late: bool,
+    /// So many ns the clock of its programs lacks: on Linux it stands still while the computer sleeps.
+    pub slept: i64,
 }
 pub const TOP: u64 = 1;
 
@@ -167,7 +169,7 @@ impl Computer {
     pub fn new(windows: bool) -> Self {
         let top = Node { what: What::Dir(BTreeMap::new()), len: 0, mode: 0o755, mine: true, modified: 0, changed: 0, born: 0 };
         let nodes: Nodes = [(TOP, Rc::new(top))].into();
-        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false }
+        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0 }
     }
     pub fn node(&self, id: u64) -> &Node { &self.nodes[&id] }
     fn edit(&mut self, id: u64) -> &mut Node { Rc::make_mut(self.nodes.get_mut(&id).unwrap()) }
@@ -378,8 +380,9 @@ impl Computer {
             self.may_remove(id)?;
             let b = place(self, to)?.0;
             self.may_open(b, WRITE)?;
-            if b == id || self.dir(b).is_err() { return Err(Invalid) }
+            if self.dir(b).is_err() { return Err(Invalid) }
             self.may_move(id)?;
+            if b == id { return Err(Invalid) }
             if self.under(b, id) { return Err(Access) }
         }
         let (b, bn) = place(self, to)?;
@@ -399,7 +402,7 @@ impl Computer {
             if *old != id {
                 if !replace { return Err(Exists) }
                 match &self.node(*old).what {
-                    What::Dir(d) => { if !self.windows && self.under(id, *old) { return Err(NotEmpty) } if !folder { return Err(IsDir) } if !d.is_empty() { return Err(NotEmpty) } }
+                    What::Dir(d) => { if !self.windows && self.under(id, *old) { return Err(NotEmpty) } if !folder { return Err(IsDir) } if self.windows && self.open.values().any(|h| h.node == *old && h.access != 0 && h.share & DELETE == 0) { return Err(Access) } if !d.is_empty() { return Err(NotEmpty) } }
                     _ => { if folder && !self.windows { return Err(NotDir) } if self.windows && self.open.values().any(|h| h.node == *old && h.access != 0 && (folder || h.share & DELETE == 0)) { return Err(Access) } }
                 }
                 self.take(b, key);

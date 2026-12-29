@@ -28,7 +28,7 @@ pub fn edit(d: &mut Dice, last: Option<(usize, Name)>) -> Op {
 /// What goes wrong.
 pub fn trouble(d: &mut Dice) -> Op {
     let l = d.roll(2) as usize;
-    match d.roll(17) {
+    match d.roll(18) {
         0 => Shut { l, p: d.one(FILES) },
         1 => Shut { l, p: d.one(DIRS) },
         2 => Free { l, p: d.one(&[FILES, DIRS].concat()) },
@@ -36,10 +36,11 @@ pub fn trouble(d: &mut Dice) -> Op {
         5 => Fail { l },
         6..=7 => Kill { l }, 8 => Restart { l },
         9..=10 => Power { l, names: d.roll(9) as u8, blocks: d.roll(9) as u8 },
-        11 => Cut, 12 => Link,
+        11 => d.one(&[Cut, Hush, Slow, Mute, Wall { l }, Address { l }]), 12 => Link,
         13 => Overflow { l },
         14 => if d.roll(2) == 0 { Late { l } } else { Tell { l } },
         15 => if d.roll(2) == 0 { Gone { l } } else { Empty { l } },
+        16 => Sleep { l, seconds: d.one(&[3, 20, 100, 4000]) },
         _ => Back { l },
     }
 }

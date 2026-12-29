@@ -9,7 +9,9 @@ pub const LARGE: usize = 40;
 
 pub enum What { Changed, Up(u32), Down, Peer(Vec<u8>), Tick, Answer(Keep) }
 pub struct State { pub done: bool, pub waits: u32, pub questions: Vec<Vec<u8>>, pub denied: Vec<Vec<u8>>, pub error: Option<String> }
-trait Runs { fn step(&mut self, now: Duration, what: What) -> Vec<Vec<u8>>; fn next(&self) -> Option<Duration>; fn state(&self) -> State; fn show(&self, m: &[u8]) -> String; fn close(self: Box<Self>) -> Result<(), String>; }
+/// What the folder says: `true` if it can wait.
+pub type Out = Vec<(bool, Vec<u8>)>;
+trait Runs { fn waiting(&self) -> bool; fn step(&mut self, now: Duration, what: What) -> Out; fn next(&self) -> Option<Duration>; fn state(&self) -> State; fn show(&self, m: &[u8]) -> String; fn close(self: Box<Self>) -> Result<(), String>; }
 
 macro_rules! system { ($name:ident, $folder:ident, $local:ident, $top:literal) => { mod $name {
     use super::*;
@@ -24,9 +26,10 @@ macro_rules! system { ($name:ident, $folder:ident, $local:ident, $top:literal) =
         One(Folder::new([$top, ROOT].concat().into(), [$top, BESIDE].concat().into(), me, options(), move || { let changed = changed.clone(); Box::new(move || changed.store(true, Ordering::Relaxed)) }))
     }
     impl Runs for One {
-        fn step(&mut self, now: Duration, what: What) -> Vec<Vec<u8>> {
+        fn waiting(&self) -> bool { self.0.waiting() }
+        fn step(&mut self, now: Duration, what: What) -> Out {
             let event = match what { What::Changed => Event::Changed, What::Up(n) => Event::Up(n), What::Down => Event::Down, What::Tick => Event::Tick, What::Answer(keep) => Event::Answer(self.0.questions(), keep), What::Peer(m) => Event::Peer(postcard::from_bytes::<Talk>(&m).unwrap()) };
-            self.0.step(now, event).iter().map(|t| postcard::to_stdvec(t).unwrap()).collect()
+            self.0.step(now, event).iter().map(|t| (t.bulk(), postcard::to_stdvec(t).unwrap())).collect()
         }
         fn next(&self) -> Option<Duration> { self.0.next() }
         fn state(&self) -> State { State { done: self.0.done(), waits: self.0.state().open, questions: self.0.questions().iter().map(|q| q.path.bytes().to_vec()).collect(), denied: self.0.denied().iter().map(|p| p.bytes().to_vec()).collect(), error: self.0.error.clone() } }
@@ -49,7 +52,8 @@ impl Program {
         let runs: Box<dyn Runs> = if windows { Box::new(windows::new(side, changed.clone())) } else { Box::new(linux::new(side, changed.clone())) };
         Program { m, changed, runs }
     }
-    pub fn step(&mut self, now: Duration, what: What) -> Vec<Vec<u8>> { let runs = &mut self.runs; kernel::on(self.m, || runs.step(now, what)) }
+    pub fn waiting(&self) -> bool { self.runs.waiting() }
+    pub fn step(&mut self, now: Duration, what: What) -> Out { let runs = &mut self.runs; kernel::on(self.m, || runs.step(now, what)) }
     /// The system named a change since the last time.
     pub fn changed(&self) -> bool { self.changed.swap(false, Ordering::Relaxed) }
     pub fn next(&self) -> Option<Duration> { self.runs.next() }
