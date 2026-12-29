@@ -16,6 +16,7 @@ pub struct Disk { files: Files, safe: Files, log: Vec<Op>, db: Vec<Db>, packs: V
 impl Disk {
     pub fn get(&self, n: Name) -> Option<Blob> { self.files.get(&n).copied() }
     pub fn live(&self, p: usize) -> u8 { self.get(Name::Live(p)).map_or(0, |b| b.c) }
+    pub fn drop_file(&mut self, n: Name) { self.log(Op::Remove(n)) }
     fn log(&mut self, op: Op) { play(&mut self.files, &op); self.log.push(op) }
     pub fn write(&mut self, n: Name, b: Blob) { self.log(Op::Write(n, b)) }
     /// Rename; `replace` false: only if the target is free.

@@ -129,7 +129,7 @@ fn r_past(d: &Disk) -> impl Iterator<Item = usize> + '_ { d.db().past.iter().map
 fn swap(w: &mut World, r: usize, id: u32, i: &Item) -> R<bool> {
     let (live, new, out) = (Name::Live(i.p), Name::New(id, i.p), Name::Out(id, i.p));
     let i = &Item { base: if w.has("trust") { w.d[r].db().rows[i.p].agreed.unwrap_or(0) } else { i.base }, ..*i };
-    w.op(r)?; if w.d[r].live(i.p) == i.blob.c { w.matched(r, i.p, i.blob.tag); return Ok(true) }                                    // the same already
+    w.op(r)?; if w.d[r].live(i.p) == i.blob.c { w.matched(r, i.p, i.blob.tag); if i.blob.c != 0 && !w.has("spare") { w.op(r)?; w.d[r].drop_file(new) } return Ok(true) }                                    // the same already
     if w.d[r].live(i.p) != i.base && !w.has("nocheck") { return Ok(false) }
     if w.d[r].get(live).is_some() {
         w.op(r)?; w.d[r].rename(live, out, false);
@@ -164,7 +164,6 @@ fn recover(w: &mut World, l: usize) -> R<()> {
         if live == 0 && taken && came_out != i.base && !torn && !w.has("out") { w.op(l)?; w.d[l].rename(out, Name::Live(p), false); held.push((id, p)); continue }      // somebody's save came out, and the power went before it was put back
         let known = packs.iter().any(|k| k.items.iter().any(|x| x.p == p && (x.base == came_out || x.blob.c == came_out)));
         if live != 0 && live != i.blob.c && taken && !known && !torn && !w.has("ontop") { held.push((id, p)); continue }      // somebody's save came out, and after the power cut they saved again: still an edit of the old version
-        if db.recorded.contains(&id) && !crashed && !w.has("stopped") { continue }                       // only stopped, no power cut: what is recorded was done, and any difference is a change by hand
         if db.recorded.contains(&id) && db.rows[p].agreed != Some(i.blob.c) && !w.has("oldpack") { continue }                                // the records already know something newer
         if !w.has("offered") && db.offer.as_ref().is_some_and(|o| o.id > id && o.notes.iter().any(|n| matches!(n, Note::Put(x) if x.p == p && x.base == i.blob.c && x.blob.c == live) || matches!(n, Note::Base(q, c) if *q == p && *c == live && live != i.blob.c))) { done[p] = true; continue }      // it had landed, and what is there now was made from it and already offered
         done[p] = true;
