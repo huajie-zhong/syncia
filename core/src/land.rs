@@ -1,5 +1,6 @@
 //! Putting files in place, and the flushes that make it last.
 use crate::{engine::Engine, env::*, message::*, planted::planted, record::*, types::*};
+use std::collections::BTreeMap;
 
 pub(crate) enum Swap {
     Done,
@@ -138,7 +139,7 @@ impl Engine {
     }
     /// Never the number of anything that is still on disk.
     fn next_no<E: Env>(&self, env: &mut E) -> Res<u64> {
-        let used = env.leftovers()?.into_iter().map(|at| number(&at)).chain(env.packs().iter().map(|p| p.no)).max().unwrap_or(0);
+        let used = env.leftovers()?.into_iter().map(|at| number(&at)).chain(env.packs()).max().unwrap_or(0);
         Ok(used.max(env.head().released) + 1)
     }
 
@@ -164,9 +165,11 @@ impl Engine {
                 Moved::No => return self.not_done(env, slot, seen, Swap::Edited),
             }
             // Between the last look and the rename there is always a gap, so the file that came out is what counts.
-            let back = if env.in_use(&slot.old)? {
+            let open = env.in_use(&slot.old)?;
+            let out = env.look(&slot.old)?;
+            let back = if open {
                 Some(Swap::Busy)
-            } else if env.look(&slot.old)?.map(|s| s.hash) != slot.base && !planted("nocheck") {
+            } else if out.map(|s| s.hash) != slot.base && !planted("nocheck") {
                 Some(Swap::Edited)
             } else {
                 None
@@ -174,6 +177,9 @@ impl Engine {
             if let Some(why) = back {
                 env.rename(&slot.old, &slot.live)?;
                 return self.not_done(env, slot, seen, why);
+            }
+            if let Some(sig) = out.and_then(|s| s.sig) {
+                self.taken.insert(slot.old.clone(), sig);
             }
         }
         seen.push((slot.path.clone(), None));
@@ -217,7 +223,7 @@ impl Engine {
         if self.late_saves(env, &mut draft)? {
             self.commit(env, draft)?
         }
-        match self.unfinished(env).map(|p| p.no) {
+        match self.unfinished(env) {
             Some(no) => {
                 self.flush_all(env, None)?;
                 self.give_up(env, no)
@@ -226,10 +232,19 @@ impl Engine {
             None => Ok(()),
         }
     }
+    /// Some time later, when nothing is going on: the old files of the last batch go to history too.
+    pub fn tidy<E: Env>(&mut self, env: &mut E) -> Res<()> {
+        self.checkpoint(env)?;
+        if env.leftovers()?.is_empty() {
+            return Ok(());
+        }
+        self.flush_all(env, None)?;
+        self.give_up(env, env.head().released)
+    }
     /// The batch that is not finished on disk. There is never more than one.
-    pub(crate) fn unfinished<E: Env>(&self, env: &mut E) -> Option<Pack<E::Body>> {
+    pub(crate) fn unfinished<E: Env>(&self, env: &mut E) -> Option<u64> {
         let released = env.head().released;
-        env.packs().into_iter().filter(|p| p.no > released).next_back()
+        env.packs().into_iter().filter(|&no| no > released).max()
     }
     /// The batch is on disk twice. That it is finished needs no flush: finishing it again changes nothing, as long as
     /// its old files are in their slots. So they go to history one checkpoint later, when the number is sure.
@@ -237,23 +252,25 @@ impl Engine {
         let sure = if planted("soon") { no } else { self.sure };
         env.drop_packs(self.sure)?;
         let packs = env.packs();
+        let done = |of: u64| of <= sure || !packs.contains(&of);
         let mut leave = vec![];
         let mut stay = vec![];
-        for at in env.leftovers()? {
-            let of = number(&at);
-            if of > sure && packs.iter().any(|p| p.no == of) {
+        for (at, path) in self.old_files(env)? {
+            if !done(number(&at)) {
                 continue;
             }
-            let path = self.slot_path(env, &at)?;
-            if let (At::Old(..), Some(path)) = (&at, &path) {
-                let open = !planted("claim") && env.in_use(&at)?;
-                if open || !planted("slot") && self.unknown(env, None, &at, path)?.is_some() {
-                    stay.push(of);
-                    continue;
-                }
+            let open = !planted("claim") && env.in_use(&at)?;
+            let late = match &path {
+                Some(path) if !open && !planted("slot") => self.unknown(env, None, &at, path)?.is_some(),
+                _ => false,
+            };
+            if open || late {
+                stay.push(number(&at))
+            } else {
+                leave.push((at, path))
             }
-            leave.push((at, path))
         }
+        let rest: Vec<At> = env.leftovers()?.into_iter().filter(|at| !matches!(at, At::Old(..)) && done(number(at))).collect();
         let mut draft = Draft::new(env);
         draft.head().released = no;
         let was = (self.unsure, self.unflushed);
@@ -265,29 +282,44 @@ impl Engine {
             env.flush()?
         }
         for (at, path) in leave {
-            match at {
-                At::Old(..) => {
-                    env.keep(&at, path.as_ref())?;
-                    self.moved = true
-                }
-                At::Ready(no) if stay.contains(&no) => {}
-                _ => env.remove(&at)?,
+            self.taken.remove(&at);
+            env.keep(&at, path.as_ref())?;
+            self.moved = true
+        }
+        for at in rest {
+            // The list of paths stays as long as an old file needs it.
+            if !matches!(at, At::Ready(no) if stay.contains(&no)) {
+                env.remove(&at)?
             }
         }
         Ok(())
     }
 
-    fn slot_path<E: Env>(&self, env: &mut E, at: &At) -> Res<Option<Path>> {
-        let At::Old(no, i) = at else { return Ok(None) };
-        let i = *i as usize;
-        if let Some(pack) = env.packs().iter().find(|p| p.no == *no) {
-            return Ok(pack.items.get(i).map(|x| x.path.clone()));
+    /// The old files of all batches, with the path they were taken from.
+    fn old_files<E: Env>(&self, env: &mut E) -> Res<Vec<(At, Option<Path>)>> {
+        let mut lists: BTreeMap<u64, Vec<Path>> = BTreeMap::new();
+        let mut files = vec![];
+        for at in env.leftovers()? {
+            let At::Old(no, i) = at else { continue };
+            if !lists.contains_key(&no) {
+                let mut paths = env.ready_paths(no)?;
+                if paths.is_empty() {
+                    paths = env.pack(no).map_or(vec![], |p| p.items.into_iter().map(|i| i.path).collect())
+                }
+                lists.insert(no, paths);
+            }
+            files.push((at, lists[&no].get(i as usize).cloned()))
         }
-        Ok(env.ready_paths(*no)?.get(i).cloned())
+        Ok(files)
     }
     /// The content of an old file, if Syncia never saw it: a program that had the file open while it was taken out
     /// saved into it afterwards. Every version that Syncia took out is in its list.
     pub(crate) fn unknown<E: Env>(&mut self, env: &mut E, draft: Option<&Draft>, old: &At, path: &Path) -> Res<Version> {
+        if let Some(sig) = self.taken.get(old) {
+            if env.stat(old)? == Some(*sig) {
+                return Ok(None); // as it was when it came out
+            }
+        }
         let Some(hash) = env.look(old)?.map(|s| s.hash) else { return Ok(None) };
         let known = env.row(path).agreed == Some(Some(hash))
             || env.had(path, &hash)
@@ -301,8 +333,8 @@ impl Engine {
             return Ok(false);
         }
         let mut any = false;
-        for at in env.leftovers()? {
-            let Some(path) = self.slot_path(env, &at)? else { continue };
+        for (at, path) in self.old_files(env)? {
+            let Some(path) = path else { continue };
             if let Some(hash) = self.unknown(env, Some(draft), &at, &path)? {
                 let mut row = draft.row(env, &path);
                 row.lose(hash);
@@ -317,16 +349,14 @@ impl Engine {
     /// Drops the oldest part of the list of past versions. Not while a power cut could bring back an old file that
     /// the list must explain.
     pub fn forget_oldest<E: Env>(&mut self, env: &mut E) -> Res<bool> {
-        if self.unfinished(env).is_some() || env.past().is_empty() {
+        self.tidy(env)?;
+        if env.past().is_empty() || !env.leftovers()?.is_empty() {
             return Ok(false);
         }
         if self.moved {
-            self.flush_all(env, None)?
+            self.flush_all(env, None)?;
+            self.moved = false
         }
-        if !env.leftovers()?.is_empty() {
-            return Ok(false);
-        }
-        self.moved = false;
         let mut draft = Draft::new(env);
         draft.log(LogOp::DropOldest);
         self.commit(env, draft)?;

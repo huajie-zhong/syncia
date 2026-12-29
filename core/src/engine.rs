@@ -20,6 +20,8 @@ pub struct Engine {
     pub(crate) sure: u64,
     /// After a power cut a file can have lost its content and still look the same from outside.
     pub(crate) wary: bool,
+    /// Old files as they were when they were taken out, so that they need not be read again.
+    pub(crate) taken: BTreeMap<At, Sig>,
 }
 
 /// What this laptop waits for.
@@ -48,14 +50,14 @@ struct Known {
 impl Engine {
     /// After every start of the program, before anything else. Finishes or undoes what was interrupted.
     pub fn start<E: Env>(env: &mut E, me: Side) -> Res<Engine> {
-        let mut engine = Engine { me, session: 0, stage: Stage::Idle, unflushed: false, lazy: false, unsure: true, moved: true, sure: 0, wary: env.crashed() };
+        let mut engine = Engine { me, session: 0, stage: Stage::Idle, unflushed: false, lazy: false, unsure: true, moved: true, sure: 0, wary: env.crashed(), taken: BTreeMap::new() };
         engine.recover(env)?;
         engine.wary = false;
         Ok(engine)
     }
     /// The first start of all.
     pub fn new(me: Side) -> Engine {
-        Engine { me, session: 0, stage: Stage::Idle, unflushed: false, lazy: false, unsure: false, moved: false, sure: 0, wary: false }
+        Engine { me, session: 0, stage: Stage::Idle, unflushed: false, lazy: false, unsure: false, moved: false, sure: 0, wary: false, taken: BTreeMap::new() }
     }
     pub fn idle(&self) -> bool {
         self.stage == Stage::Idle

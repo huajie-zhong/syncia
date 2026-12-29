@@ -10,7 +10,7 @@ use verify::{cases, events::Event::*, sim::*, explore::{explore, Theme}, guide::
     for act in [Act::New, Act::Delete] { for l in 0..2 { for files in if l == 0 { vec![1, 4] } else { vec![0, 1, 2, 3, 4, 5] } { for db in 0..4 { for torn in [false, true] { 'cut: for k in 0..70 {
         if torn && l == 0 { continue }      // the sender's own save was damaged before it was flushed: that must be asked
         let mut w = World::new(""); if torn { w.apply(Power(l, 1, 1, true)); w.apply(Sync([None; 2])) }      // the damage of the second cut can be seen
-        for e in [Save(0, 0, act), Sync([Some((k, Fault::Power { l, files, db, torn })), None]), Sync([None; 2]), Sync([None; 2])].into_iter().enumerate() { w.apply(e.1); if e.0 == 1 && l == 0 && w.d[1].packs().is_empty() && w.d[1].db().point == Some(0) { continue 'cut } }      // the laptop lost power before anything had left it: its own last change is doubted by design
+        for e in [Save(0, 0, act), Sync([Some((k, Fault::Power { l, files, db, torn })), None]), Sync([None; 2]), Sync([None; 2])].into_iter().enumerate() { w.apply(e.1); if e.0 == 1 && l == 0 && w.d[1].packs().is_empty() && text(w.d[0].row(0).here()) != w.d[0].live(0) { continue 'cut } }      // the power also took the record that Syncia had read this change, so it is doubted by design
         n += 1; if w.wrong.is_some() || w.cards() != [false; PATHS] || w.d[0].live(0) != w.d[1].live(0) || (act == Act::Delete) != (w.d[0].live(0) == 0) { bad.push(format!("{act:?} l{l} files {files} db {db} torn {torn} @{k}: {:?}", w.wrong)) }
     } } } } } }
     assert!(bad.is_empty(), "{} of {n}: {:#?}", bad.len(), &bad[..bad.len().min(12)]);

@@ -69,7 +69,8 @@ impl Disk {
     pub fn commit(&mut self, change: syncia_core::Change) { let mut d = self.db().clone(); d.apply(change); self.db.push(Arc::new(d)) }
     pub fn flush_db(&mut self) { let d = self.db.pop().unwrap(); self.db.truncate(1); self.db_before = self.db.pop().unwrap_or(d.clone()); self.db = vec![d] }
     /// Every batch whose space was not given back.
-    pub fn packs(&self) -> Vec<Pack<Blob>> { self.packs.iter().map(|p| (*p.0).clone()).collect() }
+    pub fn packs(&self) -> Vec<u64> { self.packs.iter().map(|p| p.0.no).collect() }
+    pub fn pack(&self, no: u64) -> Option<Pack<Blob>> { self.packs.iter().find(|p| p.0.no == no).map(|p| (*p.0).clone()) }
     pub fn add_pack(&mut self, k: Pack<Blob>) { for (i, x) in k.items.iter().enumerate() { self.slots.push((k.no, i as u32, number(&x.path))) } self.packs.push((Arc::new(k), false)) }
     pub fn flush_packs(&mut self) { self.packs.iter_mut().for_each(|p| p.1 = true) }
     pub fn drop_packs(&mut self, no: u64) { self.packs.retain(|p| p.0.no > no) }
@@ -188,9 +189,9 @@ impl World {
 
     /// Runs one laptop until it has nothing more to do. None: it lost power meanwhile.
     pub fn with<T>(&mut self, l: usize, f: impl FnOnce(&mut Engine, &mut Lap) -> Res<T>) -> Option<T> {
-        syncia_core::plant(self.bug); let mut e = self.engine[l].take()?; let r = f(&mut e, &mut Lap { w: self, l }); if self.up[l] { self.engine[l] = Some(e) } r.ok()
+        syncia_core::plant(self.bug); if !self.up[l] { self.engine[l] = None } let mut e = self.engine[l].take()?; let r = f(&mut e, &mut Lap { w: self, l }); if self.up[l] { self.engine[l] = Some(e) } r.ok()
     }
-    fn boot(&mut self, l: usize) -> Option<()> { syncia_core::plant(self.bug); self.d[l].all = true; let e = Engine::start(&mut Lap { w: self, l }, SIDES[l]).ok()?; self.engine[l] = Some(e); self.up[l] = true; self.crashed[l] = false; self.settled(l); Some(()) }
+    fn boot(&mut self, l: usize) -> Option<()> { syncia_core::plant(self.bug); self.d[l].all = true; self.engine[l] = None; let e = Engine::start(&mut Lap { w: self, l }, SIDES[l]).ok()?; self.engine[l] = Some(e); self.up[l] = true; self.crashed[l] = false; self.settled(l); Some(()) }
     /// One round, from the start of both programs if necessary, until both are idle. None: something ended it.
     pub fn round(&mut self) -> Option<()> {
         for l in 0..2 { if !self.up[l] { self.boot(l)? } } if self.wire[1].is_some() { self.session += 1 } let session = self.session; let mut todo = std::collections::VecDeque::new();
@@ -208,7 +209,7 @@ impl World {
             for m in self.with(to, |e, lap| e.receive_msg(lap, session, m))? { todo.push_back((1 - to, m)) }
             if let (Some(a), Some(x)) = (answer, self.sent.clone()) { if x.1 == a.id && x.0 == to { for (p, got) in a.got { let p = number(&p); if let (syncia_core::Got::Landed, Some(Some(tag))) = (got, x.3.iter().find(|i| i.0 == p).map(|i| i.1)) { self.oracle.promise(1 - to, p, tag) } } } }
         }
-        for l in 0..2 { self.with(l, |e, lap| e.checkpoint(lap))? } self.send(0).ok()
+        let long = self.next % 2 == 0; for l in 0..2 { self.with(l, |e, lap| if long { e.tidy(lap) } else { e.checkpoint(lap) })?; } self.send(0).ok()      // half of the time nothing follows for a while
     }
     /// A person answers a card on laptop l: the version on laptop x stays.
     pub fn choose(&mut self, p: usize, x: usize) -> bool {

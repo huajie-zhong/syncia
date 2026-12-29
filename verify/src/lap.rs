@@ -21,7 +21,8 @@ impl Disk for Lap<'_> {
     fn leftovers(&mut self) -> Res<Vec<At>> { Ok(self.d().leftovers()) }
     #[track_caller] fn flush(&mut self) -> Res<()> { self.w.op(self.l)?; self.d().flush_files(); Ok(()) }
     #[track_caller] fn harden(&mut self) -> Res<()> { self.w.op(self.l)?; if !self.w.has("oneflush") { self.d().harden() } Ok(()) }
-    fn packs(&mut self) -> Vec<Pack<Blob>> { self.d().packs() }
+    fn packs(&mut self) -> Vec<u64> { self.d().packs() }
+    fn pack(&mut self, no: u64) -> Option<Pack<Blob>> { self.d().pack(no) }
     #[track_caller] fn add_pack(&mut self, pack: Pack<Blob>) -> Res<()> { self.w.op(self.l)?; self.d().add_pack(pack); Ok(()) }
     #[track_caller] fn flush_packs(&mut self) -> Res<()> { self.w.op(self.l)?; if !self.w.has("noflush") { self.d().flush_packs() } Ok(()) }
     fn drop_packs(&mut self, no: u64) -> Res<()> { self.d().drop_packs(no); Ok(()) }

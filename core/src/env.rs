@@ -94,8 +94,9 @@ pub trait Disk {
     /// NTFS can lose what was flushed only once. After this, files and records flushed before it are safe from that.
     fn harden(&mut self) -> Res<()>;
 
-    /// Oldest first.
-    fn packs(&mut self) -> Vec<Pack<Self::Body>>;
+    /// The numbers of the batches that are still on disk as a whole.
+    fn packs(&mut self) -> Vec<u64>;
+    fn pack(&mut self, no: u64) -> Option<Pack<Self::Body>>;
     fn add_pack(&mut self, pack: Pack<Self::Body>) -> Res<()>;
     fn flush_packs(&mut self) -> Res<()>;
     /// The space of batches up to `no` may be used again.

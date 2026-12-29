@@ -14,7 +14,7 @@ impl Engine {
             env.flush_packs()?
         }
         let crashed = env.crashed();
-        let pack = self.unfinished(env);
+        let pack = self.unfinished(env).and_then(|no| env.pack(no));
         let mut draft = Draft::new(env);
 
         // Saves that went into an old file, before anything leaves its slot. Not noted yet means that nobody had time
@@ -37,8 +37,11 @@ impl Engine {
         self.walk(env, &mut draft, crashed && !planted("noask"))?;
         for (path, hash) in left {
             let mut row = draft.row(env, &path);
-            row.lose(hash); // the sender was told that this one is safe
-            draft.put(&path, row)
+            // The sender was told that this one is safe. If an ordinary change is here instead, that is all right.
+            if row.doubt {
+                row.lose(hash);
+                draft.put(&path, row)
+            }
         }
         if let (true, Some(pack)) = (planted("forget"), &pack) {
             let mut early = Draft::new(env);
@@ -164,6 +167,9 @@ impl Engine {
     fn doubt<E: Env>(&mut self, env: &E, draft: &mut Draft, path: &Path, before: Version) {
         let mut row = draft.row(env, path);
         let here = row.here();
+        if before == here && !row.doubt {
+            return; // an ordinary change that Syncia had already read before the crash
+        }
         let sent = draft.change.head.offer.as_ref().and_then(|o| {
             let put = o.puts.iter().find(|p| p.path == *path).map(|p| p.new);
             put.or_else(|| {
