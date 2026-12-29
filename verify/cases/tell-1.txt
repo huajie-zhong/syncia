@@ -1,4 +1,4 @@
-# mistake: correct
+# mistake: tell
 # deleted file came back on laptop 1, path 1: content 2
 save 0 1 New
 sync

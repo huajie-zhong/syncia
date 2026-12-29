@@ -1,4 +1,4 @@
-# mistake: correct
+# mistake: offered
 # deleted file came back on laptop 0, path 1: content 2 (Proptest)
 save 1 1 New
 sync @5 cut @5 power 1 0 0 false

@@ -1,0 +1,8 @@
+# mistake: ontop
+# laptop 1, path 0: 0 silently replaced by 4, which was not made from it
+save 0 0 New
+sync @7 power 1 1 1 false
+sync @0 cut
+save 1 0 Delete
+sync @22 power 0 2 1 false @19 save 0 0 New
+save 0 0 New

@@ -31,6 +31,9 @@ pub const ALL: &[(&str, &str)] = &[
     ("absent", "a new file that a power cut took away counts as deleted, because the last comparison said \"agreed: none\" (found by Proptest)"),
     ("settlefirst", "a reconcile starts before earlier landings are flushed, so a power cut takes away a file that the records already call new (found by this search)"),
     ("offered", "recovery lands a file again that was deleted after it had landed, although the deletion was already offered (found by Proptest)"),
+    ("tell", "a deletion that changes no file on the other laptop is not told, so a restore brings the file back (found by this search)"),
+    ("vanished", "a file that power cuts took from both laptops counts as agreed to be gone (found by this search)"),
+    ("ontop", "a save after a power cut hides that an earlier one had stopped the batch (found by this search)"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
 ];
 

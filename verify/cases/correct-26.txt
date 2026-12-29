@@ -1,0 +1,8 @@
+# mistake: correct
+# a landing half undone, and the deletion after it: either outcome is right (Proptest)
+restore 1 0
+save 1 0 New
+sync @10 power 1 0 0 false
+save 0 0 New
+save 0 0 Delete
+sync @17 power 0 3 1 false

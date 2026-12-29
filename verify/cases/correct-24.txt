@@ -1,0 +1,6 @@
+# mistake: correct
+# an answer read after the other laptop had lost power (Proptest)
+save 1 0 Delete
+sync @13 power 0 0 2 false
+restore 0 0
+prune 1

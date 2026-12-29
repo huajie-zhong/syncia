@@ -80,6 +80,8 @@ impl Oracle {
             Some(t) => { let v = self.lift(t.0, l); if v != now { self.side[l].now[p] = v; if own { self.excused[p] = true } } }
             None if self.content(now) == 0 && (removed || aside.is_none()) => {}
             None => { let out = aside.map(|t| if self.content(t.0) >= GARBAGE { now } else { self.lift(t.0, l) }).filter(|&t| self.from(now, t) || self.follows(now, t, l)); let gone = (0..self.all.len() as u16).rev().find(|&v| self.content(v) == 0 && self.all[v as usize].path == p && self.all[v as usize].seen[l]);
+                if let (false, 0, Some(v)) = (removed, self.content(now), out) { if self.content(v) != 0 {      // a landing half undone, and with it perhaps the person's deletion after it: finishing it or leaving the file away are both right
+                    let e = self.add(vec![now], 0, false, l, p); self.all[e as usize].undoes = Some(v); self.all[e as usize].loose = true; self.excused[p] = true; self.side[l].now[p] = e; return None } }
                 if let Some(v) = if removed { gone } else { out.or(gone) } { if v != now { if own || self.all[v as usize].by == Some(l) || self.all[now as usize].by == Some(l) { self.excused[p] = true } self.side[l].now[p] = v } } }
         }
         None
@@ -94,7 +96,7 @@ impl Oracle {
         let v = self.lift(t.0, 1 - l); let (a, b) = (self.content(now), self.content(v));
         if b >= GARBAGE && self.all[v as usize].by == Some(l) { self.side[l].now[p] = v; return Ok(()) }
         if b >= GARBAGE && !self.all[v as usize].joined { return Err(format!("damaged content spread to laptop {l}, path {p}")) }
-        if a < GARBAGE && !self.follows(v, now, l) { return Err(match (a, self.from(now, v)) { (0, true) => format!("deleted file came back on laptop {l}, path {p}: content {b}"), (_, true) => format!("laptop {l}, path {p} was set back from {a} to the older {b}"), _ => format!("laptop {l}, path {p}: {a} silently replaced by {b}, which was not made from it") }) }
+        if a < GARBAGE && !self.follows(v, now, l) && !self.follows(t.0, now, l) { return Err(match (a, self.from(now, v)) { (0, true) => format!("deleted file came back on laptop {l}, path {p}: content {b}"), (_, true) => format!("laptop {l}, path {p} was set back from {a} to the older {b}"), _ => format!("laptop {l}, path {p}: {a} silently replaced by {b}, which was not made from it") }) }
         if a != 0 && !kept(a) { return Err(format!("laptop {l}, path {p}: old version {a} was not kept")) }
         self.carry(l, p, now, v); self.side[l].now[p] = v; self.all[v as usize].seen[l] = true; Ok(())
     }

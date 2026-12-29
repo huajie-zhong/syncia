@@ -5,6 +5,8 @@ pub fn known(name: &str) -> &'static str { if name == "correct" { "" } else { mu
 pub fn replay(dir: &str) -> bool {
     let mut ok = true; let mut n = 0; for f in fs::read_dir(dir).unwrap() { let f = f.unwrap().path(); let s = fs::read_to_string(&f).unwrap(); let e: Vec<Event> = s.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| l.parse().unwrap()).collect(); n += 1;
         if let Some(why) = events::run("", &e) { println!("{}: {why}", f.display()); ok = false }
-        let bug = s.lines().next().unwrap().trim_start_matches("# mistake: "); if bug != "correct" && events::run(known(bug.trim()), &e).is_none() { println!("{}: no longer shows the mistake \"{bug}\"", f.display()); ok = false } }
+        let bug = s.lines().next().unwrap().trim_start_matches("# mistake: "); if bug != "correct" && (-4..=4).all(|by| events::run(known(bug.trim()), &shifted(&e, by)).is_none()) { println!("{}: no longer shows the mistake \"{bug}\"", f.display()); ok = false } }
     println!("{n} kept counterexamples: {}", if ok { "all pass, and each still catches its mistake" } else { "FAILED" }); ok
 }
+/// Operations are counted, so a new step in the protocol moves the place of a fault; the same case a few steps on is still the same case.
+fn shifted(e: &[Event], by: i64) -> Vec<Event> { e.iter().map(|e| match e { Event::Sync(f) => Event::Sync(f.map(|f| f.map(|(k, x)| ((k as i64 + by).max(0) as u32, x)))), e => *e }).collect() }

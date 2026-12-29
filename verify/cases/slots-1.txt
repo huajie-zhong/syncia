@@ -1,4 +1,4 @@
-# mistake: slots
+# mistake: slots+vanished
 # laptop 1, path 1: 2 deleted, nobody deleted that version
 save 0 1 New
 sync
