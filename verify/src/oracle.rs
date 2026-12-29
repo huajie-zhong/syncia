@@ -147,7 +147,7 @@ impl Oracle {
     /// Both are connected, idle, and nothing was interrupted.
     pub fn met(&mut self, p: usize, card: bool, doubt: bool) -> Result<(), String> {
         self.same(p); let (a, b) = (self.side[0].now[p], self.side[1].now[p]); let same = a == b;
-        for l in 0..2 { if let Some(v) = self.side[l].promised[p] { if !card && !self.covers(self.side[l].now[p], v) { return Err(format!("laptop {l}, path {p}: confirmed version {} is gone without a word", self.content(v))) } } }
+        for l in 0..2 { if let Some(v) = self.side[l].promised[p] { if !card && self.content(self.side[l].now[p]) != self.content(v) && !self.covers(self.side[l].now[p], v) { return Err(format!("laptop {l}, path {p}: confirmed version {} is gone without a word", self.content(v))) } } }
         if !card { self.both[p] = false }
         if same { for l in 0..2 { self.open_edit[l][p] = false } if !card && !doubt { self.excused[p] = false } }
         else if card && !self.excused[p] && !self.both[p] && (self.from(a, b) || self.from(b, a)) { return Err(format!("needless question about path {p}: one version was made from the other")) }
