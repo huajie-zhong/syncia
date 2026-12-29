@@ -9,13 +9,13 @@ pub const HOWS: [(&str, How); 4] = [("swarm", How::Swarm), ("aimed", How::Aimed)
 /// An event that can do something in this world: an image that exists, a place inside a synchronization that is reached.
 pub fn aimed(r: &mut Rng, w: &World, allowed: &[usize], paths: usize, calm: bool) -> Event {
     let act = |r: &mut Rng| [Act::New, Act::New, Act::Delete, Act::First][r.below(4)]; let kind = if allowed.is_empty() || r.below(2) == 0 { r.below(2) } else { allowed[r.below(allowed.len())] };
-    let fault = |r: &mut Rng, n: usize, kind: usize| (r.below(n) as u32, match kind { 2 => Fault::Cut, 3 | 4 => Fault::Power { l: r.below(2), files: r.below(5) as u8, db: r.below(4) as u8, torn: r.below(3) == 0 }, _ => Fault::Save { l: r.below(2), p: r.below(paths), act: act(r) } });
+    let fault = |r: &mut Rng, n: usize, kind: usize| (r.below(n) as u32, match kind { 2 => Fault::Cut, 3 | 4 => Fault::Power { l: r.below(2), files: r.below(6) as u8, db: r.below(4) as u8, torn: r.below(3) == 0 }, _ => Fault::Save { l: r.below(2), p: r.below(paths), act: act(r) } });
     match kind {
         0 => Save(r.below(2), r.below(paths), if calm { Act::New } else { act(r) }), 1 => Sync([None; 2]),
         2..=5 => { let mut q = w.clone(); q.watch = false; q.apply(Sync([None; 2])); let n = (q.ops as usize).max(1); let a = fault(r, n, kind); let b = (r.below(3) == 0).then(|| { let k = allowed[r.below(allowed.len())].min(5); fault(r, n, k) }); Sync([Some(a), b]) }
         6 => { let l = r.below(2); match w.images(l) { 0 => Sync([None; 2]), n => Restore(l, r.below(n)) } } 7 => if r.below(2) == 0 { LoseDb(r.below(2)) } else { Prune(r.below(2)) },
         8 => { let c = w.cards(); let open: Vec<usize> = (0..PATHS).filter(|&p| c[p]).collect(); if open.is_empty() { Save(r.below(2), r.below(paths), act(r)) } else { Choose(open[r.below(open.len())], r.below(2)) } }
-        _ => Power(r.below(2), r.below(5) as u8, r.below(4) as u8, r.below(3) == 0),
+        _ => Power(r.below(2), r.below(6) as u8, r.below(4) as u8, r.below(3) == 0),
     }
 }
 fn kinds(r: &mut Rng) -> (Vec<usize>, usize, bool) { (match r.below(4) { 0 | 1 => (0..1 + r.below(2)).map(|_| 2 + r.below(8)).collect(), 2 => (2..10).filter(|_| r.below(2) == 0).collect(), _ => (2..10).collect() }, 1 + r.below(PATHS), r.below(3) == 0) }

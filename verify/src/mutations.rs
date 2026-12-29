@@ -31,6 +31,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("asked", "recovery finishes a file that already has an open question (found by the guided search)"),
     ("unflushed", "after the program ended in the middle of a batch, recovery builds on records and packs that are not on disk yet (found by the guided search)"),
     ("stopped", "after the program alone ended, an unfinished batch is recorded without finishing it (found by cargo-mutants)"),
+    ("oneflush", "a pack is given up after a single flush, which NTFS can still lose (found by real power cuts in a VM; the simulated disk was too kind)"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
 ];
 

@@ -139,10 +139,12 @@ fn swap(w: &mut World, r: usize, id: u32, i: &Item) -> R<bool> {
     Ok(true)                                                                                        // a file created from here on is an edit after the deletion
 }
 
+/// Twice, because NTFS can lose renames that were flushed only once. In the app a few unimportant renames go in between.
+fn flush(w: &mut World, l: usize) -> R<()> { w.op(l)?; w.d[l].flush_files(); if !w.has("oneflush") { w.op(l)?; w.d[l].flush_files() } Ok(()) }
 /// The second flush. A pack is given up only after it.
 fn checkpoint(w: &mut World, l: usize) -> R<()> {
     let Some(last) = w.d[l].packs().last().map(|p| p.id) else { return Ok(()) };
-    if !w.has("early") { w.op(l)?; w.d[l].flush_files() }
+    if !w.has("early") { flush(w, l)? }
     w.op(l)?; let mut db = w.d[l].db().clone(); db.released = last; w.d[l].commit(db); w.op(l)?; w.d[l].flush_db();
     w.op(l)?; w.d[l].forget_packs(last); if w.has("early") { w.op(l)?; w.d[l].flush_files() } w.op(l)?; w.d[l].release(last); Ok(())
 }
@@ -171,7 +173,7 @@ fn recover(w: &mut World, l: usize) -> R<()> {
     } }
     for i in &left { if i.blob.c != 0 { db.rows[i.p].lost = Some(i.blob) } }                            // the sender was told that this one is safe
     if w.has("forget") { w.op(l)?; w.d[l].forget_packs(u32::MAX) }
-    w.op(l)?; w.d[l].flush_files(); w.op(l)?; if let Some(k) = pack { db.released = k.id } w.d[l].commit(db); let blind = w.has("local"); for p in 0..PATHS { noticed(&mut w.d[l], p, blind) } w.op(l)?; w.d[l].flush_db(); w.op(l)?; w.d[l].forget_packs(u32::MAX); w.op(l)?; w.d[l].release(u32::MAX); Ok(())
+    flush(w, l)?; w.op(l)?; if let Some(k) = pack { db.released = k.id } w.d[l].commit(db); let blind = w.has("local"); for p in 0..PATHS { noticed(&mut w.d[l], p, blind) } w.op(l)?; w.d[l].flush_db(); w.op(l)?; w.d[l].forget_packs(u32::MAX); w.op(l)?; w.d[l].release(u32::MAX); Ok(())
 }
 /// One file of an interrupted batch. false: the disk shows something that no swap leaves behind.
 fn finish(w: &mut World, l: usize, id: u32, i: &Item, began: bool, asked: bool) -> R<bool> {
