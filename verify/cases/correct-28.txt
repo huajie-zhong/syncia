@@ -1,0 +1,6 @@
+# mistake: correct
+# laptop 0, path 0 was set back from 1 to the older 2
+save 0 0 New
+power 0 1 1 false
+sync @0 power 1 1 1 false
+sync @10 power 0 0 1 false @0 save 0 0 First

@@ -102,7 +102,7 @@ fn exchange(w: &mut World, s: usize, notes: Vec<Note>, fresh: bool) -> R<()> {
     }
     w.op(r)?; let mut db = w.d[r].db().clone(); if fresh { db.count = 0 } if let Some(m) = &offer.memory { db.merge(m) }
     record(&mut db, r, &offer.notes, &items, id); db.offer = None; w.d[r].commit(db); if items.is_empty() { w.op(r)?; w.d[r].flush_db() }
-    for n in &offer.notes { if let Note::Base(p, _) = n { w.recorded(*p) } }
+    for n in &offer.notes { if let Note::Base(p, _) = n { w.recorded(*p, id) } }
     w.send(r)?; if fresh { let mut db = w.d[s].db().clone(); db.count = 0; w.d[s].commit(db) }
     adopt(w, s, offer)?; for i in &items { if !i.refused && i.blob.c != 0 { w.oracle.promise(r, i.p, i.blob.tag) } } Ok(())
 }
@@ -121,7 +121,7 @@ fn adopt(w: &mut World, s: usize, o: Offer) -> R<()> {
     let mut late = vec![];
     let items: Vec<Item> = o.notes.iter().filter_map(|n| if let Note::Put(i) = n { let no = r.db().rows[i.p].card(); if no { late.push((i.p, r.get(Name::Live(i.p)))) } Some(Item { refused: no, ..*i }) } else { None }).collect();
     record(&mut db, s, &o.notes, &items, o.id); for (p, b) in late { db.rows[p].hold(b) } db.offer = None; let known: Vec<usize> = w.d[s].db().past.iter().map(|x| x.0).collect(); if o.memory.is_some() { db.merge(&r.db().memory(&(0..PATHS).map(|p| r.live(p)).collect::<Vec<_>>(), o.id)) }
-    let taught = r_past(r).any(|p| !known.contains(&p)); w.d[s].commit(db); if taught && !w.has("teach") { w.op(s)?; w.d[s].flush_db() } Ok(())      // a deletion this laptop had never heard of must not be forgotten in a power cut
+    let taught = r_past(r).any(|p| !known.contains(&p)); w.d[s].commit(db); if s == 0 { w.answered(o.id) } if taught && !w.has("teach") { w.op(s)?; w.d[s].flush_db() } Ok(())      // a deletion this laptop had never heard of must not be forgotten in a power cut
 }
 
 fn r_past(d: &Disk) -> impl Iterator<Item = usize> + '_ { d.db().past.iter().map(|x| x.0) }

@@ -92,7 +92,7 @@ What nobody could tell, and what the judge therefore accepts:
 - a file created and deleted within the gap of one swap;
 - a save that was torn by the power cut before it was flushed.
 
-After a restore, lost records or pruning, and in one case of a second power cut during recovery, the judge also accepts questions that were not strictly needed.
+After a restore, lost records or pruning, in one case of a second power cut during recovery, and from the third power cut on, the judge also accepts questions that were not strictly needed.
 
 ## From here to the app
 
