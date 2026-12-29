@@ -1,6 +1,6 @@
 name: verify
 on:
-  push: { paths: ["verify/**", ".github/workflows/verify.yml"] }
+  push: { paths: ["core/**", "verify/**", "Cargo.*", ".github/workflows/verify.yml"] }
   schedule: [{ cron: "0 7 * * 0" }]      # weekly; only runs once this file is on the default branch
   workflow_dispatch: { inputs: { seconds: { description: "Length of the random search", default: "1800" } } }
 defaults: { run: { working-directory: verify } }
@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
-        with: { path: "~/.cargo/registry\nverify/target", key: "verify-${{ hashFiles('verify/Cargo.lock') }}" }
+        with: { path: "~/.cargo/registry\ntarget", key: "verify-${{ hashFiles('Cargo.lock') }}" }
       - run: cargo test --release && cargo run --release -- quick
       - run: sh tla/check.sh
       - uses: actions/upload-artifact@v4
@@ -23,11 +23,13 @@ jobs:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 180
-    strategy: { fail-fast: false, matrix: { part: [search, second, mistakes, tla, code] } }
+    strategy: { fail-fast: false, matrix: { part: [search, sweep, second, mistakes, tla, code] } }
     steps:
       - uses: actions/checkout@v4
       - if: matrix.part == 'search'
         run: cargo run --release -- deep ${{ inputs.seconds || 1800 }}
+      - if: matrix.part == 'sweep'
+        run: cargo run --release -- sweep
       - if: matrix.part == 'second'
         run: cargo run --release --example second -- correct 20000000 $(date +%s)
       - if: matrix.part == 'mistakes'
@@ -35,7 +37,7 @@ jobs:
       - if: matrix.part == 'tla'
         run: sh tla/check.sh large
       - if: matrix.part == 'code'
-        run: cargo install cargo-mutants@27.1.0 --locked && cargo mutants --file src/protocol.rs -j 4 --timeout 60 -- --release || [ $? = 2 ]      # 2: survivors, they are in the report
+        run: cargo install cargo-mutants@27.1.0 --locked && cargo mutants --package syncia-core --test-workspace true -j 4 --timeout 60 -- --release || [ $? = 2 ]      # 2: survivors, they are in the report
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "${{ matrix.part }}", path: "verify/cases\nverify/mutants.out/*.txt" }
+        with: { name: "${{ matrix.part }}", path: "verify/cases\nmutants.out/*.txt\nverify/mutants.out/*.txt" }

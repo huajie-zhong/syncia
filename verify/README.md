@@ -1,36 +1,38 @@
 # Automatic search for counterexamples
 
-A judge that knows the whole history watches the sync protocol run on simulated disks, and several searches try to make it lose something. This is a verification prototype, not the app.
+A judge that knows the whole history watches Syncia's core (`core/`, the code that ships) run on two simulated laptops, and several searches try to make it lose something.
 
-**State on 29 December, night.** The Rust protocol passes everything here, on a simulator as harsh as the measurements on Valeria, with programs that keep files open and messages of old connections; the last 14.7 million guided runs (39 CPU minutes) found nothing. The TLA+ specification knows power cuts, lost flushes and files in use. The benchmark below is from before these changes.
+**State on 29 December, evening.** The core replaced the prototype `protocol.rs`. It passes everything here for ordinary files. The last 2.8 million guided and 1 million random runs found nothing, nor did 1.1 million runs with one fault at every step. Not in the core yet: big files in chunks, git repositories, I/O errors such as a full disk. The tables under *Tools compared*, *Benchmark* and *cargo-mutants* are from the prototype.
 
 ## Use
 
 | Command (in `verify/`) | Time | What it does |
 |---|---|---|
-| `cargo test --release` | 5 s | kept cases, 60,000 random runs, every order of events, both guided searches with a fixed number of runs |
+| `cargo test --release` | 12 s | kept cases, 60,000 random runs, every order of events, one fault at every step, both guided searches with a fixed number of runs |
+| `cargo run --release -- sweep [mistakes]` | 32 s | one fault at every step of a sync, in 33 situations, each continued in 13 ways |
 | `cargo run --release -- quick` | 25 s | the same without the guided searches, but 1 million random runs and more orders |
 | `cargo run --release -- guided snapshot 60` (or `feedback`) | as given | the guided searches on the correct protocol, starting from the kept cases |
 | `cargo run --release -- mutants 12` | 2 min | looks for every planted mistake again, up to 12 s each |
 | `cargo run --release -- bench heldout 8 5` | 15 min | the four searches against each other |
 | `cargo run --release -- effective` | 10 s | how many planned faults really happen |
-| `cargo run --release -- stages <mistake>` | 20 s | how often a mistake is reached, activated, spreads and is noticed |
-| `cargo run --release -- replay cases/count-1.txt count` | instant | shows one counterexample step by step |
-| `cargo mutants --file src/protocol.rs -j 3 -- --release` | 35 min | about 380 automatic changes to the code |
+| `TRACE=1 cargo run --release -- replay "<events>"` (or a file, and a mistake) | instant | shows one counterexample: every step with its line in the core, every message, the records |
+| `cargo run --release -- refit <case files>` | minutes | moves the faults of a kept case when the steps of the core have changed |
+| `cargo mutants --package syncia-core --test-workspace true -j 3 -- --release` | not run yet | automatic changes to the core |
 | `sh tla/check.sh` | 40 s | the TLA+ specification with 2 saves and 2 faults, and five rules switched off that must be missed |
 | `sh tla/check.sh large` | 15 min | 3 saves and 3 faults |
 | `cargo run --release -- deep 28800` | overnight | every order in six themes, then the old random search. A baseline, not a milestone |
 | `cargo run --release --example second -- correct 20000000 <seed>` | 10–15 min | the same protocol, searched by Proptest |
 
-GitHub runs the tests, `quick` and the small specification on every push that touches `verify/`, and the rest weekly or by hand (weekly only once the workflow is on the default branch). The overnight run is meant for a laptop: on GitHub it would use up the free minutes.
+GitHub runs the tests, `quick` and the small specification on every push that touches `core/` or `verify/`, and the rest weekly or by hand (weekly only once the workflow is on the default branch). The overnight run is meant for a laptop: on GitHub it would use up the free minutes.
 
 A finding on the correct protocol is made small, without turning into a different kind of failure, and saved in `cases/`. Every case must pass on the correct protocol and must still catch its mistake, so it is a regression test from then on. Same seed, same runs.
 
 ## Parts
 
 - **`oracle.rs`, the judge.** Every save, deletion and decision is a version with its own number, its parents, and who has seen it, kept for ever. It judges from the visible files alone and never uses checkpoints, records or packs. The protocol carries the version's tag along, but the number is private to the judge.
-- **`sim.rs`, the world.** Two disks with a write cache that can lose what was flushed only once, databases with unflushed commits, a network, people who save at any moment, disk images from any earlier moment. Before each of the ~40 operations of a sync there can be a broken link, a power cut (which part of the cache survived is chosen, writes can be torn), the end of the program alone, or a save.
-- **`protocol.rs`**: the rules of `design/spec/consistency.md` as code.
+- **`sim.rs`, the world.** Two disks with a write cache that can lose what was flushed only once, databases with unflushed commits, a network, people who save at any moment, disk images from any earlier moment. Before each of the 10 to 100 steps of a sync there can be a broken link, a power cut (which part of the cache survived is chosen, writes can be torn), the end of the program alone, or a save.
+- **`lap.rs`**: what the core sees of that world: one laptop, as an implementation of the core's `Disk`, `Store` and `Env`. Each call is a step at which anything may happen.
+- **`sweep.rs`**: one fault at every step.
 - **`guide.rs`**: the guided searches, see below. **`hunt.rs`**: the old random search, unchanged as a baseline, and shrinking. **`explore.rs`**: every order of events, breadth first.
 - **`tla/Syncia.tla`**: agreement, checkpoints, lost answers, decisions, restores and shortened lists for one file. Safety: nothing is replaced by something that was not made from it, unless a person chose so. Liveness: once saves and faults stop, both are equal or a question is open.
 - **`mutations.rs`**: mistakes that can be switched on by name.
@@ -76,9 +78,9 @@ Same protocol, same mistakes, on the same machine (4 cores). "Counter bug": comp
 
 ## Mistakes made on purpose
 
-**51 by hand** (`mutations.rs`). Starting from the kept cases, 44 are found within 8 s each. Many kept cases already come close to their mistake, so this is a regression check, not a measure of the search; the benchmark is that. `SURVIVE` says why the others are missed.
+**60 by hand** (`planted("name")` in the core, a few in the simulator; listed in `mutations.rs`). 52 have a kept case that catches them. The search that starts from the kept cases finds 50 again within 5 s each. Of the other 8, `trust` is harmless; `setback`, `again`, `decided`, `stale`, `asked`, `unflushed` and `quietly` were never found on the core. Either another rule covers them or they need more than was tried, so nothing here proves that those rules are needed.
 
-**383 by cargo-mutants** on the version with late saves, of which 58 do not compile. The quick tests notice 285 of 325, 20 s of guided search per change 10 more. The other 30, read one by one:
+**383 by cargo-mutants** on the prototype, in the version with late saves, of which 58 do not compile. The quick tests notice 285 of 325, 20 s of guided search per change 10 more. The other 30, read one by one:
 
 | Number | What they change | Meaning |
 |---|---|---|
@@ -90,17 +92,6 @@ Same protocol, same mistakes, on the same machine (4 cores). "Counter bug": comp
 | 5 | recovery no longer repairs a damaged or half-landed file by itself, but asks | **a real gap: no test minded a needless question here.** Now `a_cut_alone_asks_nothing` and `a_second_cut_asks_nothing` try 88,000 cuts. They found that the new rule for late saves asked about every file it had just repaired |
 
 In the round before, `stopped` had shown that the simulator could not end the program alone.
-
-| Recovery gap | Search, 20 s | Runs | Reached | Activated | Spread | Noticed |
-|---|---|---|---|---|---|---|
-| `stopped` | random | 614,539 | 100 | 100 | 15 | 0 |
-| | directed | 151,413 | 76,606 | 76,606 | 46,200 | 17,890 |
-| `again` | random | 640,649 | 11,918 | 1,192 | 75 | 0 |
-| | directed | 118,172 | 60,617 | 59,267 | 1,330 | 0 |
-| `aside` | random | 659,684 | 436 | 436 | 90 | 0 |
-| | directed | 132,576 | 68,109 | 68,109 | 82 | 0 |
-
-The five gaps of the protocol before are gone with their code.
 
 ## Fewer rules
 
@@ -154,13 +145,22 @@ What nobody could tell, and what the judge therefore accepts:
 
 After a restore, lost records or pruning, in one case of a second power cut during recovery, and from the third power cut on, the judge also accepts questions that were not strictly needed.
 
-## From here to the app
+## What the core changed
 
-The core of Syncia is a library without threads, clock or direct access to files. It gets four interfaces, and the app and this simulator each implement them:
+The core is a library without threads, clock or direct access to files. The app and this simulator each implement its interfaces `Disk`, `Store` and `Env`; messages are what its functions take and return. One connection is many identical rounds, and each round is exactly what runs here. Outside stay the real `Disk` (the power-cut VMs test that it does what the simulated one promises) and threads, which exist only around the core.
 
-- `Disk`: read, write, rename-if-free, remove, list, flush, identity and times of a file;
-- `Store`: commit and flush the database and the packs;
-- `Link`: send and receive, either may fail;
-- `Clock`: time and random numbers.
+Running the real code found holes that the prototype had or could not show. All need at least two accidents, or one at an unlucky moment, and each is a planted mistake now:
 
-Each call is one operation at which the simulator can cut the power, break the link, or let another program save. So the code that ships is the code that is searched, and `protocol.rs` is replaced by it. Two things stay outside: that the real implementation of `Disk` does what the simulated one promises (the power-cut VMs test that), and threads, which exist only around the core.
+| | What went wrong |
+|---|---|
+| `odd` | the leader guessed the other laptop's record of a file with a question or a doubt |
+| `behind` | recovery wrote a batch on top of records that had lost the batch before |
+| `chosen` | a power cut took the version that a person had decided for, and that counted as a deletion |
+| `waits` | a file in use that had to go back stayed in its slot |
+| `outdated` | an answer to a question stayed, although the file was edited after it |
+| `fleeting` | the cut took the record of a new file's arrival; deleted right after, the file came back or vanished without a word |
+| `number` | after lost records a batch got a number whose leftovers a cut could bring back |
+| `list` | a damaged list of paths was not written again, so a save into an old file had no name |
+| `unask`, again | a late answer cleared a doubt that named another missing version |
+
+About as many findings were errors of the simulator or the judge: an old message with a new connection's number, a deletion that a question had already shown, an answer lost with the power.

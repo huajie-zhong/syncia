@@ -4,7 +4,7 @@ use std::time::Instant;
 use verify::{events::{run, Event}, sim::*};
 fn event() -> impl Strategy<Value = Event> {
     let act = || prop_oneof![Just(Act::New), Just(Act::First), Just(Act::Delete)]; let (l, p) = (|| 0..2usize, || 0..PATHS);
-    let fault = move || (0..45u32, prop_oneof![Just(Fault::Cut), (l(), 0..4u8, 0..4u8, any::<bool>()).prop_map(|(l, files, db, torn)| Fault::Power { l, files, db, torn }), (l(), p(), act()).prop_map(|(l, p, act)| Fault::Save { l, p, act })]);
+    let fault = move || (0..100u32, prop_oneof![Just(Fault::Cut), (l(), 0..4u8, 0..4u8, any::<bool>()).prop_map(|(l, files, db, torn)| Fault::Power { l, files, db, torn }), (l(), p(), act()).prop_map(|(l, p, act)| Fault::Save { l, p, act })]);
     prop_oneof![4 => (l(), p(), act()).prop_map(|(l, p, a)| Event::Save(l, p, a)), 4 => Just(Event::Sync([None; 2])), 2 => (fault(), proptest::option::of(fault())).prop_map(|(a, b)| Event::Sync([Some(a), b])), 1 => (l(), 0..8usize).prop_map(|(l, n)| Event::Restore(l, n)), 1 => l().prop_map(Event::LoseDb), 1 => l().prop_map(Event::Prune), 1 => (p(), l()).prop_map(|(p, l)| Event::Choose(p, l))]
 }
 fn main() {
