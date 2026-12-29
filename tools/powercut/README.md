@@ -4,6 +4,7 @@ Checks that one flush per batch is enough on Windows' file system, before Syncia
 
 - `crash.py` writes batches as the design describes, and checks a disk after a cut.
 - `cut.py` rebuilds the disk as it was at a random moment, from QEMU's record of every write.
+- Variant `big` adds files over 1 MiB, which are flushed as new files instead of going into the pack; `bignoflush` must be found.
 - `rollback.py` checks the recovery without a VM: seconds on Linux, minutes on Windows.
 - `vm.py again` cuts the power a second time, while recovery runs. It found that recovery reused names left by the cut one and stopped.
 - `vm.py` installs and drives the Windows VM. `disks.ps1`, `setup.ps1` and `autounattend.xml` run inside it.
