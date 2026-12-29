@@ -21,6 +21,9 @@ pub struct Judge {
     /// Every line that was in the list once. What it hid counts as new on both laptops afterwards.
     pub lists: Vec<&'static str>,
     pub all: Vec<Version>,
+    /// Versions that no power cut may take: from each laptop, and from both together.
+    safe: [BTreeSet<usize>; 3],
+    broken: Option<String>,
     /// Paths where it is not clear what the person saw, for example in the moment when Syncia replaced the file. Nothing
     /// may be lost there, but Syncia may ask.
     pub vague: BTreeSet<String>,
@@ -56,8 +59,19 @@ impl Judge {
     }
     /// All is quiet, and laptop `l` shows this.
     pub fn quiet(&mut self, l: usize, files: &Files) { self.old = self.all.len(); for (p, t) in files { if let Some(v) = self.find(p, t) { self.shown[l].insert(v); } } }
-    /// After a power cut on `l`: what was there before and after, and what the other laptop has.
-    pub fn power(&mut self, l: usize, before: &Files, after: &Files, own: &BTreeSet<String>, left: &BTreeSet<String>) {
+    /// Both laptops are done, and both say so. Each version that both have shown is safe now: at least on one of them, and what came from the
+    /// other laptop also on this one.
+    pub fn done(&mut self, left: [&BTreeSet<String>; 2]) {
+        for (i, v) in self.all.iter().enumerate() {
+            let Some(t) = &v.text else { continue };
+            if self.shown.iter().all(|s| s.contains(&i)) && left.iter().any(|l| l.contains(t)) { self.safe[2].insert(i); }
+            for l in 0..2 { if v.by != l && self.shown[l].contains(&i) && left[l].contains(t) { self.safe[l].insert(i); } }
+        }
+    }
+    /// After a power cut on `l`: its files before and after, every version that it had before and has now, and what is left
+    /// on both.
+    pub fn power(&mut self, l: usize, before: &Files, after: &Files, was: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
+        for (which, now) in [(l, own), (2, left)] { for &i in &self.safe[which] { let v = &self.all[i]; let t = v.text.as_ref().unwrap(); if !v.over && was.contains(t) && !now.contains(t) && self.broken.is_none() { self.broken = Some(format!("LOST: the power cut on laptop {l} took {t:?} of {}, which was safe {}", v.path, if which == 2 { "on one of them" } else { "there" })) } } }
         self.cut = true;
         let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
         for p in paths { if before.get(p) != after.get(p) { self.vague.insert(p.clone()); } }
@@ -94,6 +108,7 @@ impl Judge {
     }
     /// At the very end, when both laptops had time to finish.
     pub fn check(&self, files: [&Files; 2], left: [&BTreeSet<String>; 2], asked: &BTreeSet<String>) -> Result<(), String> {
+        if let Some(e) = &self.broken { return Err(e.clone()) }
         let all = |t: &String| left.iter().any(|l| l.contains(t));
         for v in self.all.iter().filter(|v| !v.over && !v.gone) { if let Some(t) = &v.text { if !all(t) { return Err(format!("LOST: {t:?}, saved as {} on laptop {}", v.path, v.by)) } } }
         for l in 0..2 { for &i in &self.shown[l] { let v = &self.all[i]; let t = v.text.as_ref().unwrap(); if !self.replaced[l].contains(&i) && !v.gone && !left[l].contains(t) { return Err(format!("LOST: {t:?} was {} on laptop {l}, and is not in its history", v.path)) } } }

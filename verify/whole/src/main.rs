@@ -1,6 +1,6 @@
 //! `whole random SECONDS [SEED]`: random cases on all processors; what it finds goes to the folder for temporary files.
 //! `whole every`: small stories with one fault, at every single call.
-//! `whole find SECONDS`: until the first one, first at random, then `every`.
+//! `whole find SECONDS`: until the first one, first at random, then part of `every` for five times as long.
 //! `whole cases`: all kept ones. `whole case FILE`: one, step by step; with TALK=1 also the messages, with CALLS=1 every call.
 #[path = "../../../app/src/hub.rs"]
 #[allow(dead_code)]
@@ -17,8 +17,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::panic::set_hook(Box::new(|p| if std::env::var("CALLS").is_ok() || p.location().is_none_or(|l| !l.file().contains("local/src")) { println!("{p}") }));
     let bad = match args.iter().map(|s| s.as_str()).collect::<Vec<_>>()[..] {
-        ["find", seconds] => if random(seconds.parse().unwrap(), 7, 1) == 1 { 1 } else { every(1) },
-        ["every"] => every(u32::MAX),
+        ["find", seconds] => { let s = seconds.parse().unwrap(); if random(s, 7, 1) == 1 { 1 } else { every(5 * s, 1) } }
+        ["every"] => every(u64::MAX, u32::MAX),
         ["random", seconds] => random(seconds.parse().unwrap(), 0, u32::MAX),
         ["random", seconds, seed] => random(seconds.parse().unwrap(), seed.parse().unwrap(), u32::MAX),
         ["cases"] => {
@@ -38,12 +38,13 @@ fn random(seconds: u64, first: u64, most: u32) -> i32 {
     let start = Instant::now();
     all(&format!("{first}"), most, |n| (start.elapsed() < Duration::from_secs(seconds)).then(|| search::random((first << 32) + n)))
 }
-fn every(most: u32) -> i32 {
+fn every(seconds: u64, most: u32) -> i32 {
+    let start = Instant::now();
     let cases = search::every();
     println!("{} cases", cases.len());
     let len = cases.len() as u64;
     // Not one story after the other: 7919 is prime, so each comes once.
-    all("every", most, |n| (n < len).then(|| cases[(n * 7919 % len) as usize].clone()))
+    all("every", most, |n| (n < len && start.elapsed().as_secs() < seconds).then(|| cases[(n * 7919 % len) as usize].clone()))
 }
 /// Stops after `most` findings.
 fn all(name: &str, most: u32, case: impl Fn(u64) -> Option<world::Case> + Sync) -> i32 {

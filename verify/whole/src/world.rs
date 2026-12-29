@@ -286,17 +286,17 @@ impl Laptops {
             if let Power { names, blocks, .. } = op {
                 let mut n = now.borrow_mut();
                 n.held.retain(|h| h.0 != l);
-                let (before, after) = computer(l, |c, _| {
-                    let before = own(c);
+                let (was, before, after) = computer(l, |c, _| {
+                    let (was, before) = (everywhere(c), own(c));
                     let states = c.states();
                     let mut i = blocks as u64;
                     c.cut((states - 1) * names.min(8) as usize / 8, || { i = i.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407 + blocks as u64); (i >> 40) % 8 < blocks as u64 });
                     c.off = false;
-                    (before, own(c))
+                    (was, before, own(c))
                 });
                 let left: BTreeSet<String> = (0..2).flat_map(|m| computer(m, |c, _| if m == l { everywhere(c) } else { let mut all = files(c, BESIDE); all.retain(|p, _| p.starts_with("history/") || p.ends_with(".old")); all.into_values().chain([ROOT, AWAY, OTHER].iter().flat_map(|t| files(c, t).into_values())).collect() })).collect();
                 let own = computer(l, |c, _| everywhere(c));
-                n.judge.power(l, &before, &after, &own, &left);
+                n.judge.power(l, &before, &after, &was, &own, &left);
             }
             self.start(now, l);
             return true;
@@ -351,6 +351,7 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
         all.until(now, trace, Duration::from_secs(5), real() + Duration::from_secs(600));
         let mut n = now.borrow_mut();
         for l in 0..2 { let f = computer(l, |c, _| files(c, ROOT)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f); n.judge.unsure[l] = all.said[l].is_some() } }
+        if all.on.iter().all(|p| p.as_ref().is_some_and(|p| p.state().done)) { let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c))); n.judge.done([&left[0], &left[1]]) }
         if n.steps.is_empty() && n.kill.iter().all(|k| k.is_none()) { break }
         n.left = 0;
         n.due();

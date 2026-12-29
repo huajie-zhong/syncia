@@ -1147,9 +1147,13 @@ fn cut_check() {
             bad.extend(safe.held[l].iter().filter(|n| !all.contains(*n)).map(|n| format!("{n} is nowhere on laptop {l} {when}")))
         }
     };
-    lost(&p, "before the start");
+    // Each by itself: it may finish a batch from its own file `packs`, but gets nothing from the other laptop.
+    for l in 0..2 {
+        while p.step(l, &mut u32::MAX.clone(), |_, _| Ok(())).is_err() {}
+    }
+    lost(&p, "after its own start");
     p.sync();
-    lost(&p, "after the start");
+    lost(&p, "after the first sync");
     let asked = p.cards().len();
     for (path, _) in p.cards() {
         if safe.done.contains_key(std::str::from_utf8(path.bytes()).unwrap()) {
