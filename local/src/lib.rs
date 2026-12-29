@@ -47,8 +47,14 @@ impl fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+/// What a person is told if a power cut damaged NTFS itself. Until then this folder is not touched.
+pub const REPAIR: &str = "Windows has to repair this disk first, with `chkdsk /f`";
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
+        // ERROR_FILE_CORRUPT and ERROR_DISK_CORRUPT.
+        if cfg!(windows) && matches!(e.raw_os_error(), Some(1392 | 1393)) {
+            return Error::new(format!("{e}. {REPAIR}"));
+        }
         Error { what: e.to_string(), one_file: files::only_this(&e) }
     }
 }

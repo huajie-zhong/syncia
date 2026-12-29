@@ -49,7 +49,7 @@ pub struct Place {
     pub(crate) beside: std::path::PathBuf,
     packs: Packs,
     pub(crate) records: Records,
-    options: Options,
+    pub(crate) options: Options,
     crashed: bool,
     clock: Clock,
     fine: bool,

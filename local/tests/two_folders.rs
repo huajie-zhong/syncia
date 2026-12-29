@@ -136,6 +136,8 @@ struct Pair {
     options: Options,
     /// Only what the system names is looked at, not every file each time.
     watched: bool,
+    /// A round ends without a checkpoint, as in the seconds after it: only the batch file keeps what arrived.
+    open_end: bool,
     /// Large files that a laptop lacked in the last round.
     wants: Vec<(usize, Want)>,
     /// Blocks that were sent.
@@ -160,7 +162,7 @@ impl Pair {
             Laptop { root, side, on: None, crashed: false }
         });
         // The connections of an earlier run had lower numbers.
-        Pair { _dir: None, laptops, session: if new { 0 } else { 1 << 32 }, options, watched: true, wants: vec![], blocks: 0 }
+        Pair { _dir: None, laptops, session: if new { 0 } else { 1 << 32 }, options, watched: true, open_end: false, wants: vec![], blocks: 0 }
     }
     fn save(&self, l: usize, path: &str, text: &str) {
         let at = self.laptops[l].root.join(path);
@@ -236,7 +238,7 @@ impl Pair {
             let out = self.step(to, left, |e, env| e.receive_msg(env, session, msg))?;
             wire.extend(pack(1 - to, out))
         }
-        for l in 0..2 {
+        for l in if self.open_end { 0..0 } else { 0..2 } {
             self.step(l, left, |e, env| if session % 2 == 0 { e.tidy(env) } else { e.checkpoint(env) })?
         }
         Ok(())
@@ -277,6 +279,9 @@ impl Pair {
 }
 fn check(place: &Place, stopped: bool, left: &mut u32) {
     if let Some(e) = place.error() {
+        if e.to_string().contains(syncia_local::REPAIR) {
+            println!("REPAIR"); // for tools/powercut: the file system itself is damaged
+        }
         assert!(std::env::var("SMALL_DISK").is_ok(), "{e}");
         if std::env::var("SHOW").is_ok() {
             println!("{e}")
@@ -881,13 +886,25 @@ fn large_files() {
     assert!(same(&p, "data", &data));
     assert_eq!(p.blocks, 2);
 
+    // Moved, and copied: nothing is sent.
+    p.blocks = 0;
+    fs::create_dir(p.laptops[1].root.join("d")).unwrap();
+    fs::rename(p.laptops[1].root.join("data"), p.laptops[1].root.join("d/moved")).unwrap();
+    p.sync();
+    assert!(same(&p, "d/moved", &data) && !p.laptops[0].root.join("data").exists());
+    save(&p, 0, "data", &data);
+    fs::remove_file(p.laptops[0].root.join("d/moved")).unwrap();
+    p.sync();
+    assert!(same(&p, "data", &data) && p.files(1).len() == 2);
+    assert_eq!(p.blocks, 0);
+
     // Changed on both.
     let mine = [&data[..], b"mine"].concat();
     save(&p, 0, "data", &mine);
     data[0] ^= 1;
     save(&p, 1, "data", &data);
     p.sync();
-    assert_eq!((p.cards().len(), p.blocks), (2, 2));
+    assert_eq!((p.cards().len(), p.blocks), (2, 0));
     p.choose(0, "data", Keep::Theirs);
     p.sync();
     p.sync();
@@ -1074,6 +1091,7 @@ fn cut_write() {
                 false
             }
             6..9 => {
+                p.open_end = dice.roll(3) > 0;
                 let whole = p.round(&mut (dice.roll(200) as u32)).is_ok();
                 if !whole {
                     p.end()
@@ -1090,6 +1108,7 @@ fn cut_write() {
                 false
             }
             _ => {
+                p.open_end = dice.roll(2) > 0;
                 p.sync();
                 true
             }

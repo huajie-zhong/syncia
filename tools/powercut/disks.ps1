@@ -39,6 +39,13 @@ $jobs = foreach ($d in Get-Disk | Where-Object { $_.Size -lt 1GB }) {
 foreach ($j in $jobs) {
     $j.P.WaitForExit()
     $t = (Get-Content $j.Out -Raw) + ''
+    if ($Variant -like 'syncia*' -and $t -match '(?m)^REPAIR') {
+        # NTFS itself is damaged, and Syncia stopped. After the repair the same check must pass.
+        $path = "C:\cut\$($j.K)"; chkdsk $path /f /x > "$path.chkdsk"
+        $env:CUT_DIR = $path; $env:CUT_ACKED = $plan[$j.K].acked; $env:CUT_ACKS = 'C:\syncia\acks.json'
+        Start-Process C:\syncia\cut.exe -ArgumentList 'cut_check', '--exact', '--ignored', '--nocapture' -RedirectStandardOutput $j.Out -RedirectStandardError "$($j.Out).err" -Wait -WindowStyle Hidden
+        $t = (Get-Content $j.Out -Raw) -replace '(?m)^{"', '{"stopped":1,"'
+    }
     if ($Variant -like 'syncia*') { $t = @($t -split "`n" | Where-Object { $_.StartsWith('{') }) -join '' }
     if (-not $t.Trim()) { $t = ((Get-Content "$($j.Out).err" -Raw) + '') -replace '\s+', ' '; $t = $t.Substring([math]::Max(0, $t.Length - 400)) }
     "RESULT $($j.K) $($t.Trim())"

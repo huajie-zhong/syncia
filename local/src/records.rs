@@ -87,6 +87,10 @@ impl Records {
     pub fn rows(&self) -> Result<Vec<(Path, Row)>> {
         self.files("ORDER BY path", [])
     }
+    /// Files that are larger than this.
+    pub fn larger(&self, size: u64) -> Result<Vec<(Path, Row)>> {
+        self.files("WHERE size > ?", [size as i64])
+    }
     /// Of all files in this folder.
     pub fn below(&self, dir: &[u8]) -> Result<Vec<Path>> {
         let mut s = self.0.prepare_cached("SELECT path FROM files WHERE path > ? AND path < ?")?;

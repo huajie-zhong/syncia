@@ -1,8 +1,10 @@
 //! Large files. A batch only names them. A laptop that lacks one takes it out of the batch, so that nothing else waits,
 //! and fetches it in blocks: only those that differ from its own version of the file, or that did not arrive before the
 //! connection was lost. The other laptop offers the file again in the next round, and then it is here.
+//! A file that is here under another name is copied instead.
 use crate::{files::{Body, Kind, Renamed, Tree}, place::Place, Error, Result};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path as FsPath,
@@ -11,6 +13,8 @@ use std::{
 use syncia_core::{Body as _, Hash, Msg, Pack, Path, Seen};
 
 pub const BLOCK: usize = 256 << 10;
+/// Copying more than this for one batch would keep the other laptop waiting for too long.
+const COPIED: u64 = 1 << 30;
 const KEPT: Duration = Duration::from_secs(7 * 86_400);
 
 #[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
@@ -57,7 +61,7 @@ impl Place {
     /// Takes the large files out of a batch whose content is not here. They are to be fetched.
     pub fn lacking(&mut self, msg: &mut Msg<Body>) -> Result<Vec<Want>> {
         let Msg::Offer(batch) = msg else { return Ok(vec![]) };
-        let mut wants = vec![];
+        let (mut wants, mut twins, mut copied) = (vec![], None, 0);
         let mut kept = vec![];
         for item in std::mem::take(&mut batch.items) {
             if self.hidden(item.path.bytes()) {
@@ -69,12 +73,40 @@ impl Place {
             }
             let want = item.new.as_ref().filter(|b| b.bytes().is_none()).map(|b| Want { path: item.path.clone(), kind: b.kind(), hash: b.hash(), len: b.len() });
             match want {
-                Some(want) if self.needed(&want)? && self.side.stat(want.whole().as_bytes())?.is_none() => wants.push(want),
+                Some(want) if self.needed(&want)? && self.side.stat(want.whole().as_bytes())?.is_none() => {
+                    if twins.is_none() {
+                        let all = self.records.larger(self.options.large)?;
+                        twins = Some(all.into_iter().filter_map(|(path, row)| Some((row.here()?, path))).collect::<HashMap<_, _>>())
+                    }
+                    let twin = twins.as_ref().unwrap().get(&want.hash).filter(|_| copied + want.len <= COPIED);
+                    if let Some(true) = twin.map(|twin| self.copy(twin, &want)).transpose()? {
+                        copied += want.len;
+                        kept.push(item)
+                    } else {
+                        wants.push(want)
+                    }
+                }
                 _ => kept.push(item),
             }
         }
         batch.items = kept;
         Ok(wants)
+    }
+    /// A moved file: its content is still here under the old name. Afterwards it is as if it had been fetched.
+    fn copy(&mut self, twin: &Path, want: &Want) -> Result<bool> {
+        let from = match self.root.read(twin.bytes()) {
+            Ok(Some(file)) if file.sig()?.size == want.len => file,
+            Err(e) if !e.one_file => return Err(e),
+            _ => return Ok(false),
+        };
+        let mut part = self.part(want)?;
+        part.set_len(want.len)?;
+        part.seek(SeekFrom::Start(0))?;
+        for i in 0..want.blocks() {
+            part.write_all(&from.part(i as u64 * BLOCK as u64, BLOCK)?)?
+        }
+        drop(part);
+        self.complete(want)
     }
     /// Not if the file is here already, or if it will be asked about first.
     fn needed(&self, want: &Want) -> Result<bool> {
