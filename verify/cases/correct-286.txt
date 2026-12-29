@@ -1,0 +1,6 @@
+# mistake: correct
+sync @0 save 1 0 New
+save 1 0 New
+sync @19 power 0 4 1 false @18 save 0 0 New
+save 0 0 New
+sync @6 save 0 0 Delete @6 power 0 1 1 false

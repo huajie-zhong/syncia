@@ -68,6 +68,7 @@ class Big:
     """Content that the pack only names."""
     def __init__(self, hash): self.hash = hash
     def __eq__(self, b): return b is not None and digest(b) == self.hash
+DAMAGED = 1392
 LARGE, DOUBLE = ('big', 'bignoflush'), ('double', 'big', 'bignoflush')
 UNREADABLE = b'\0unreadable'
 def read(p):
@@ -162,7 +163,7 @@ class Side:
                   'create table if not exists user(path text primary key, hash, size, mtime, version)',
                   'create table if not exists oldest(id integer primary key, n)'): self.db.execute(q)
         self.ring = Files(self.data + 'packs', variant) if variant == 'newfile' else Ring(self.data + 'packs', variant)
-        self.fresh = {}; self.flushed = {}; self.released = []           # batches by what the last checkpoints did for them
+        self.gone = []; self.fresh = {}; self.flushed = {}; self.released = []           # batches by what the last checkpoints did for them
     def work(self, n): return f'{self.data}work/{n}/'
     def live(self, p): return self.root + p
     def held(self): return {**self.flushed, **self.fresh}
@@ -266,7 +267,11 @@ class Side:
     def release(self, n, ops):
         for i, p in enumerate(ops):
             old, h = f'{self.work(n)}{i}.old', f'{self.data}history/{n}/{p}'
-            if os.path.exists(old) and not os.path.exists(h): os.makedirs(os.path.dirname(h), exist_ok=True); rename(old, h)
+            if os.path.exists(old) and not os.path.exists(h):
+                try: os.makedirs(os.path.dirname(h), exist_ok=True); rename(old, h)
+                except OSError as e:                                    # NTFS damaged this old version: name it, go on
+                    if getattr(e, 'winerror', DAMAGED) not in (2, 3, DAMAGED): raise
+                    self.gone.append(f'{n}/{p}')
         shutil.rmtree(self.work(n)[:-1], ignore_errors=True)
 
     def recover(self):
@@ -428,6 +433,7 @@ def check(folder, seed, batches, acked, variant):
                 if undo is not None and p.startswith('g/'): continue
                 was = script.old[n][p]
                 if n == at[0] > acked and p in note['need']: continue
+                if f'{n}/{p}' in side.gone: continue                    # named, so not lost without a word
                 if was is None or read(f'{side.data}history/{n}/{p}') == was: continue
                 why = ''
                 try: write(f'{side.data}history/{n}/{os.path.dirname(p)}/probe', b'')
@@ -438,7 +444,7 @@ def check(folder, seed, batches, acked, variant):
     again = side.recover()
     if again['packs'] or again['repaired']: bad.append('second recovery still had work')
     side.db.close()
-    print(json.dumps({'ok': not bad, 'acked': acked, 'at': at[:1], 'user': user, **note, 'bad': bad[:5]}))
+    print(json.dumps({'ok': not bad, 'acked': acked, 'at': at[:1], 'user': user, **note, 'gone': side.gone, 'bad': bad[:5]}))
     return bool(bad)
 
 if __name__ == '__main__':

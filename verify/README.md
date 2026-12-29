@@ -2,7 +2,7 @@
 
 A judge that knows the whole history watches the sync protocol run on simulated disks, and several searches try to make it lose something. This is a verification prototype, not the app.
 
-**State on 29 December, night.** The Rust protocol passes everything here, on a simulator as harsh as the measurements on Valeria, with programs that keep files open and messages of old connections; the last 12.7 million guided runs (28 CPU minutes) found nothing. The TLA+ specification knows power cuts, lost flushes and files in use. The benchmark and the table of code changes below are from before these changes.
+**State on 29 December, night.** The Rust protocol passes everything here, on a simulator as harsh as the measurements on Valeria, with programs that keep files open and messages of old connections; the last 14.7 million guided runs (39 CPU minutes) found nothing. The TLA+ specification knows power cuts, lost flushes and files in use. The benchmark below is from before these changes.
 
 ## Use
 
@@ -16,7 +16,7 @@ A judge that knows the whole history watches the sync protocol run on simulated 
 | `cargo run --release -- effective` | 10 s | how many planned faults really happen |
 | `cargo run --release -- stages <mistake>` | 20 s | how often a mistake is reached, activated, spreads and is noticed |
 | `cargo run --release -- replay cases/count-1.txt count` | instant | shows one counterexample step by step |
-| `cargo mutants --file src/protocol.rs -j 3 -- --release` | 25 min | 314 automatic changes to the code |
+| `cargo mutants --file src/protocol.rs -j 3 -- --release` | 35 min | about 380 automatic changes to the code |
 | `sh tla/check.sh` | 40 s | the TLA+ specification with 2 saves and 2 faults, and five rules switched off that must be missed |
 | `sh tla/check.sh large` | 15 min | 3 saves and 3 faults |
 | `cargo run --release -- deep 28800` | overnight | every order in six themes, then the old random search. A baseline, not a milestone |
@@ -76,18 +76,20 @@ Same protocol, same mistakes, on the same machine (4 cores). "Counter bug": comp
 
 ## Mistakes made on purpose
 
-**52 by hand** (`mutations.rs`). Starting from the kept cases, 44 are found within 12 s each. Many kept cases already come close to their mistake, so this is a regression check, not a measure of the search; the benchmark is that. `SURVIVE` says why the others are missed.
+**51 by hand** (`mutations.rs`). Starting from the kept cases, 44 are found within 8 s each. Many kept cases already come close to their mistake, so this is a regression check, not a measure of the search; the benchmark is that. `SURVIVE` says why the others are missed.
 
-**314 by cargo-mutants**, of which 42 do not compile. The 4-second tests catch 243 of 272, 20 s of guided search per change 17 more. The other 12, read one by one:
+**383 by cargo-mutants** on the version with late saves, of which 58 do not compile. The quick tests notice 285 of 325, 20 s of guided search per change 10 more. The other 30, read one by one:
 
 | Number | What they change | Meaning |
 |---|---|---|
-| 4 | code of planted mistakes, or a starting value that the first look repeats | no effect |
-| 4 | what is sent, refused or recorded, where a second check decides the same later | harmless |
-| 1 | an offer is also void when the records do not fit | harmless; then the offer is not used anyway |
-| 1 | `again`: recovery finishes a batch that was already released | harmless: finishing twice changes nothing |
-| 1 | `aside`: a refused file stays in its slot | taken for harmless, **but it is not:** the guided search later found a deleted file that came back that way |
-| 1 | `stopped`: an unfinished batch is recorded without finishing it, if only the program ended | **a real gap: the simulator could not end the program alone.** Now it can, and the searches then found three holes in the protocol |
+| 7 | code of planted mistakes, a counter nothing uses, or what only the judge is told | no effect |
+| 10 | what is refused, recorded or prepared, where a second check decides the same later | harmless |
+| 3 | a flush or a leftover that a rare planted mistake already covers (`unflushed`, `spare`) | rare |
+| 3 | which lost version a card names after a power cut | rare (`setback`) |
+| 2 | shortening the list of versions | harmless: it is only shortened later |
+| 5 | recovery no longer repairs a damaged or half-landed file by itself, but asks | **a real gap: no test minded a needless question here.** Now `a_cut_alone_asks_nothing` and `a_second_cut_asks_nothing` try 88,000 cuts. They found that the new rule for late saves asked about every file it had just repaired |
+
+In the round before, `stopped` had shown that the simulator could not end the program alone.
 
 | Recovery gap | Search, 20 s | Runs | Reached | Activated | Spread | Noticed |
 |---|---|---|---|---|---|---|

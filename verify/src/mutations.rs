@@ -37,19 +37,19 @@ pub const ALL: &[(&str, &str)] = &[
     ("slot", "a save into the old file, by a program that had it open, is not mentioned"),
     ("body", "a file is sent while a program is writing it, without looking whether it still is what was offered"),
     ("session", "a message from an earlier connection is still accepted, after a laptop was frozen"),
-    ("aside", "a save that came out and could not go back, because there is a newer one, stays where recovery looks for unfinished swaps (cargo-mutants, then the guided search)"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
 ];
 
 /// Changes by cargo-mutants in recovery that the tests did not notice at first. `stages gaps` shows how far each gets.
-pub const GAPS: &[&str] = &["stopped", "aside"];
+pub const GAPS: &[&str] = &["stopped"];
 
 /// Not found by the guided searches in 12 s each, and why. `mutants` fails if any other mistake is missed.
 pub const SURVIVE: &[(&str, &str)] = &[
+    ("stale", "rare: found in 16 s; nothing else depends on it"),
     ("reuse", "the check of the base version makes it harmless; reuse+trust is found"),
     ("choice", "the next synchronization makes a checkpoint anyway; choice+trust is found"),
     ("order", "rare: found in 362 s once; cases/order-1.txt keeps it"),
     ("setback", "rare: found in 47 s once"), ("unflushed", "rare: found in 16 s once, before every batch was flushed twice"),
-    ("spare", "rare: cases/spare-*.txt keep it"), ("tell", "rare: cases/tell-*.txt keep it"), ("aside", "rare: cases/aside-1.txt keeps it"),
+    ("spare", "rare: cases/spare-*.txt keep it"), ("tell", "rare: cases/tell-*.txt keep it"),
     ("count", "rare: cases/count-*.txt keep it"), ("vanished", "rare: cases/vanished-*.txt keep it"), ("quietly", "rare: cases/quietly-*.txt keep it"), ("absent", "rare: cases/absent-1.txt keeps it"),
 ];
