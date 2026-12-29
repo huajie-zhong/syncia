@@ -272,6 +272,9 @@ fn tree(top: &File) -> BTreeMap<String, String> {
     while let Some(dir) = left.pop() {
         for e in fs::read_dir(&dir).into_iter().flatten() {
             let at = e.unwrap().path();
+            if at.is_symlink() {
+                continue;
+            }
             if at.is_dir() {
                 left.push(at)
             } else {
@@ -587,6 +590,43 @@ impl Locked {
     fn new(at: &File) -> Option<Self> {
         use std::os::windows::fs::OpenOptionsExt;
         Some(Locked(fs::File::options().read(true).share_mode(0).open(at).unwrap()))
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rights_and_links() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    for large in [false, true] {
+        let mut p = Pair::new(large);
+        let at = |p: &Pair, l: usize, name: &str| p.laptops[l].root.join(name);
+        let mode = |p: &Pair, l: usize, name: &str| fs::metadata(at(p, l, name)).unwrap().permissions().mode() & 0o777;
+        let set = |p: &Pair, l: usize, name: &str, mode: u32| fs::set_permissions(at(p, l, name), fs::Permissions::from_mode(mode)).unwrap();
+        p.save(0, "run.sh", "echo hello");
+        set(&p, 0, "run.sh", 0o755);
+        p.save(1, "secret", "a long password");
+        set(&p, 1, "secret", 0o600);
+        fs::create_dir(at(&p, 0, "d")).unwrap();
+        symlink("../run.sh", at(&p, 0, "d/link")).unwrap();
+        symlink("nowhere", at(&p, 1, "broken")).unwrap();
+        symlink("d", at(&p, 0, "folder")).unwrap();
+        p.sync();
+        assert_eq!(mode(&p, 1, "run.sh"), 0o755);
+        assert_eq!(fs::read_link(at(&p, 1, "d/link")).unwrap(), File::new("../run.sh"));
+        assert_eq!(fs::read_link(at(&p, 0, "broken")).unwrap(), File::new("nowhere"));
+        assert_eq!(fs::read_link(at(&p, 1, "folder")).unwrap(), File::new("d"));
+        // Only the rights change, and the other rights of a file stay as they are on each laptop.
+        set(&p, 1, "run.sh", 0o644);
+        set(&p, 0, "secret", 0o600);
+        p.save(1, "secret", "another long password");
+        fs::remove_file(at(&p, 0, "d/link")).unwrap();
+        fs::write(at(&p, 0, "d/link"), "a file now, and a longer one").unwrap();
+        p.sync();
+        assert_eq!(mode(&p, 0, "run.sh"), 0o644);
+        assert_eq!((mode(&p, 0, "secret"), mode(&p, 1, "secret")), (0o600, 0o600));
+        assert_eq!(p.text(0, "secret").as_deref(), Some("another long password"));
+        assert!(fs::symlink_metadata(at(&p, 1, "d/link")).unwrap().is_file());
+        assert!(p.cards().is_empty())
     }
 }
 

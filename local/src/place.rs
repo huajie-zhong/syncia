@@ -1,6 +1,6 @@
 //! One laptop: the synced folder and what Syncia keeps beside it.
 use crate::{
-    files::{absolute, boot, flush_dir, prepare_program, Body, Clock, Lease, Renamed, Tree},
+    files::{absolute, boot, flush_dir, prepare_program, Body, Clock, Kind, Lease, Renamed, Tree},
     packs::{self, Packs},
     records::Records,
     watch::{Marks, Watch},
@@ -50,7 +50,7 @@ pub struct Place {
     /// Where files went in history.
     kept: HashMap<u64, Vec<u8>>,
     /// Files that could not be read or moved when Syncia last tried.
-    denied: BTreeSet<Path>,
+    pub(crate) denied: BTreeSet<Path>,
     /// The next batch has large files.
     pub(crate) placed: bool,
     /// Set once, and from then on nothing is done any more.
@@ -231,10 +231,12 @@ impl Place {
         let At::Live(path) = at else { return Ok(None) };
         let seen = self.records.row(path)?.seen;
         let now = self.root.stat(path.bytes())?;
-        Ok(match (seen, now) {
-            (Some(Seen { sig: Some(sig), hash }), Some(now)) if sig == now && sig.size > self.options.large => Some(Body::large(hash, sig.size)),
-            _ => None,
-        })
+        let (Some(Seen { sig: Some(sig), hash }), Some(now)) = (seen, now) else { return Ok(None) };
+        if sig != now || sig.size <= self.options.large {
+            return Ok(None);
+        }
+        let kind = self.root.read(path.bytes())?.map(|f| f.kind()).transpose()?;
+        Ok(kind.filter(|k| *k != Kind::Link).map(|kind| Body::large(kind, hash, sig.size)))
     }
     /// One state of the file that really existed. The flag is false if it changed all the time.
     fn steady(&mut self, at: &At) -> Result<Option<(Option<Sig>, Body, bool)>> {
@@ -326,6 +328,13 @@ impl Place {
 
     fn try_rename(&mut self, from: &At, to: &At) -> Result<Moved> {
         let (a, b) = (self.find(from)?.1, self.find(to)?.1);
+        if let At::New(no, i) = from {
+            // The new file gets the rights of the old one.
+            let old = self.find(&At::Old(*no, *i))?.1;
+            if let (Some(mode), Some(kind)) = (self.side.mode(&old)?, self.side.read(&a)?.map(|f| f.kind()).transpose()?) {
+                self.side.set_kind(&a, kind, Some(mode))?
+            }
+        }
         let (before, now) = match self.rename_path(from, &a, to, &b)? {
             Renamed::Yes(before, now) => (before, now),
             Renamed::No => return Ok(Moved::No),
@@ -488,7 +497,7 @@ impl Disk for Place {
     }
     fn write(&mut self, at: &At, body: &Body) -> Res<()> {
         let r = self.find(at).and_then(|(tree, path)| match body.bytes() {
-            Some(bytes) => tree.write(&path, bytes),
+            Some(bytes) => tree.write(&path, bytes, body.kind()),
             None => Ok(()), // it was put there before the batch was written down: `add_pack`
         });
         self.keep_error(r)

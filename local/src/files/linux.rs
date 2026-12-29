@@ -1,5 +1,5 @@
 //! Linux: every folder on the way is opened by itself and must not be a link.
-use super::{split, usable, Renamed};
+use super::{split, usable, Kind, Renamed};
 use crate::{ignore::ignored, Result};
 use rustix::{
     fd::{AsFd, OwnedFd},
@@ -37,7 +37,7 @@ pub fn sig(s: &Stat) -> Sig {
     Sig { size: s.st_size as u64, modified: time(s.st_mtime, s.st_mtime_nsec as i64), changed: time(s.st_ctime, s.st_ctime_nsec as i64), file: s.st_ino }
 }
 fn regular(s: &Stat) -> bool {
-    FileType::from_raw_mode(s.st_mode) == FileType::RegularFile
+    matches!(FileType::from_raw_mode(s.st_mode), FileType::RegularFile | FileType::Symlink)
 }
 
 /// A folder that everything below it is reached from, one name at a time.
@@ -98,17 +98,55 @@ impl Tree {
         let (dir, name) = split(path);
         let Some(dir) = self.dir(dir, false)? else { return Ok(None) };
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let Some(file) = found(openat(&dir, name, flags, Mode::empty()))? else { return Ok(None) };
-        Ok(regular(&fstat(&file)?).then_some(Open(file.into())))
+        let (file, link) = match openat(&dir, name, flags, Mode::empty()) {
+            // The link itself, not what it leads to.
+            Err(Errno::LOOP) => match found(openat(&dir, name, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()))? {
+                Some(file) => match found(readlinkat(&file, "", vec![]))? {
+                    Some(to) => (file, Some(to.into_bytes())),
+                    None => return Ok(None),
+                },
+                None => return Ok(None),
+            },
+            other => match found(other)? {
+                Some(file) => (file, None),
+                None => return Ok(None),
+            },
+        };
+        Ok(regular(&fstat(&file)?).then_some(Open { file: file.into(), link }))
+    }
+    pub fn holds(path: &[u8], _: Kind) -> bool {
+        usable(path)
+    }
+    /// The access rights.
+    pub fn mode(&mut self, path: &[u8]) -> Result<Option<u32>> {
+        Ok(self.read(path)?.filter(|f| f.link.is_none()).map(|f| fstat(&f.file)).transpose()?.map(|s| s.st_mode & 0o7777))
+    }
+    /// `mode`: the rights of the file that this one replaces.
+    pub fn set_kind(&mut self, path: &[u8], kind: Kind, mode: Option<u32>) -> Result<()> {
+        let Some(file) = self.read(path)?.filter(|f| f.link.is_none()) else { return Ok(()) };
+        let now = fstat(&file.file)?.st_mode & 0o7777;
+        let base = mode.unwrap_or(now) & !0o111;
+        // Whoever may read a program may run it.
+        let new = if kind == Kind::Program { base | (base & 0o444) >> 2 } else { base };
+        if new != now {
+            fchmod(&file.file, Mode::from_raw_mode(new))?
+        }
+        Ok(())
     }
     /// A new file, in the place of any that is there. Only for Syncia's own names.
-    pub fn write(&mut self, path: &[u8], bytes: &[u8]) -> Result<()> {
+    pub fn write(&mut self, path: &[u8], bytes: &[u8], kind: Kind) -> Result<()> {
         use std::io::Write;
         let (folder, name) = split(path);
         let Some(dir) = self.dir(folder, true)? else { return Err(Errno::NOTDIR.into()) };
         found(unlinkat(&dir, name, AtFlags::empty()))?;
+        if kind == Kind::Link {
+            symlinkat(bytes, &dir, name)?;
+            self.dirs.insert(folder.to_vec());
+            return Ok(());
+        }
+        let mode = if kind == Kind::Program { 0o777 } else { 0o666 };
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
-        let mut file: std::fs::File = openat(&dir, name, flags, Mode::from_raw_mode(0o666))?.into();
+        let mut file: std::fs::File = openat(&dir, name, flags, Mode::from_raw_mode(mode))?.into();
         file.write_all(bytes)?;
         self.files.insert(path.to_vec());
         self.dirs.insert(folder.to_vec());
@@ -125,7 +163,7 @@ impl Tree {
     /// In the place of any file that is there. Only for Syncia's own names.
     pub fn replace(&mut self, path: &[u8], bytes: &[u8]) -> Result<()> {
         let new = [path, b".new"].concat();
-        self.write(&new, bytes)?;
+        self.write(&new, bytes, Kind::File)?;
         let (folder, name) = split(path);
         if let Some(dir) = self.dir(folder, false)? {
             renameat(&dir, split(&new).1, &dir, name)?
@@ -190,8 +228,8 @@ impl Tree {
             return Ok(syncfs(&self.top)?);
         }
         for path in &files {
-            if let Some(file) = self.read(path)? {
-                fsync(&file.0)?
+            if let Some(file) = self.read(path)?.filter(|f| f.link.is_none()) {
+                fsync(&file.file)?
             }
         }
         for path in &dirs {
@@ -235,8 +273,8 @@ impl Tree {
                 };
                 match kind {
                     FileType::Directory => left.push(full),
-                    FileType::RegularFile => out.push(full),
-                    _ => {} // links and devices: not yet
+                    FileType::RegularFile | FileType::Symlink => out.push(full),
+                    _ => {} // devices and the like
                 }
             }
         }
@@ -245,25 +283,47 @@ impl Tree {
 }
 
 /// A file as it was when it was opened, whatever its name is now.
-pub struct Open(std::fs::File);
+pub struct Open {
+    file: std::fs::File,
+    /// Where it leads, if it is a link.
+    link: Option<Vec<u8>>,
+}
 pub enum Lease<'a> {
     /// Until this is dropped, whoever opens the file for writing has to wait, at most 45 s.
     Held(Held<'a>),
     /// A program has it open for writing, or mapped.
     Refused,
-    /// The file belongs to somebody else, or the file system has no leases.
+    /// A link, or the file belongs to somebody else, or the file system has no leases.
     Unknown,
 }
 pub struct Held<'a>(&'a Open);
 impl Open {
     pub fn sig(&self) -> Result<Sig> {
-        Ok(sig(&fstat(self.0.as_fd())?))
+        Ok(sig(&fstat(self.file.as_fd())?))
+    }
+    pub fn kind(&self) -> Result<Kind> {
+        Ok(match self.link {
+            Some(_) => Kind::Link,
+            None if fstat(self.file.as_fd())?.st_mode & 0o100 != 0 => Kind::Program,
+            None => Kind::File,
+        })
     }
     pub fn some(&self, bytes: &mut [u8], at: u64) -> std::io::Result<usize> {
         use std::os::unix::fs::FileExt;
-        self.0.read_at(bytes, at)
+        match &self.link {
+            Some(to) => {
+                let rest = to.get(at as usize..).unwrap_or_default();
+                let n = rest.len().min(bytes.len());
+                bytes[..n].copy_from_slice(&rest[..n]);
+                Ok(n)
+            }
+            None => self.file.read_at(bytes, at),
+        }
     }
     pub fn lease(&self) -> Result<Lease<'_>> {
+        if self.link.is_some() {
+            return Ok(Lease::Unknown); // cannot be written into
+        }
         match self.set(libc::F_RDLCK) {
             Ok(()) => Ok(Lease::Held(Held(self))),
             Err(e) => match e.raw_os_error() {
@@ -275,7 +335,7 @@ impl Open {
     }
     fn set(&self, lease: i32) -> std::io::Result<()> {
         // SAFETY: only changes the lease of a file that is open.
-        match unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_SETLEASE, lease) } {
+        match unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_SETLEASE, lease) } {
             0 => Ok(()),
             _ => Err(std::io::Error::last_os_error()),
         }
@@ -285,7 +345,7 @@ impl Held<'_> {
     /// Nobody is waiting to write, so nobody can have written.
     pub fn undisturbed(&self) -> bool {
         // SAFETY: only asks.
-        unsafe { libc::fcntl(self.0 .0.as_raw_fd(), libc::F_GETLEASE) == libc::F_RDLCK }
+        unsafe { libc::fcntl(self.0.file.as_raw_fd(), libc::F_GETLEASE) == libc::F_RDLCK }
     }
 }
 impl Drop for Held<'_> {

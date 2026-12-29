@@ -1,6 +1,6 @@
 //! Windows: every file is opened, and its full name then says whether that is the file that was meant. This finds
 //! links, short names (`PROGRA~1`) and names that differ only in case.
-use super::{split, usable, Renamed};
+use super::{split, usable, Kind, Renamed};
 use crate::{ignore::ignored, Error, Result};
 use std::{
     collections::BTreeSet,
@@ -181,8 +181,12 @@ impl Tree {
         let file = patiently(PATIENCE, || self.file(path, GENERIC_READ, SHARE_ALL))?;
         Ok(file.map(|file| Open { file, at: self.full(path) }))
     }
+    /// Links need rights that most people on Windows do not have.
+    pub fn holds(path: &[u8], kind: Kind) -> bool {
+        usable(path) && kind != Kind::Link
+    }
     /// A new file, in the place of any that is there. Only for Syncia's own names.
-    pub fn write(&mut self, path: &[u8], bytes: &[u8]) -> Result<()> {
+    pub fn write(&mut self, path: &[u8], bytes: &[u8], _: Kind) -> Result<()> {
         use io::Write;
         if !self.make(split(path).0)? {
             return Err(Error::new("a file has the name of a folder"));
@@ -197,7 +201,7 @@ impl Tree {
     /// In the place of any file that is there. Only for Syncia's own names.
     pub fn replace(&mut self, path: &[u8], bytes: &[u8]) -> Result<()> {
         let new = [path, b".new"].concat();
-        self.write(&new, bytes)?;
+        self.write(&new, bytes, Kind::File)?;
         let (a, b) = (self.full(&new), self.full(path));
         patiently(PATIENCE, || fs::rename(&a, &b))?;
         self.files.remove(&new);
@@ -215,6 +219,12 @@ impl Tree {
         }
         self.files.remove(path);
         Ok(())
+    }
+    pub fn set_kind(&mut self, _: &[u8], _: Kind, _: Option<u32>) -> Result<()> {
+        Ok(())
+    }
+    pub fn mode(&mut self, _: &[u8]) -> Result<Option<u32>> {
+        Ok(None)
     }
     /// Only if the folder is empty. If somebody looks into it just now, it stays.
     pub fn remove_dir(&mut self, path: &[u8]) -> Result<()> {
@@ -352,6 +362,9 @@ pub struct Held(#[allow(dead_code)] File);
 impl Open {
     pub fn sig(&self) -> Result<Sig> {
         Ok(sig(&self.file)?)
+    }
+    pub fn kind(&self) -> Result<Kind> {
+        Ok(Kind::File)
     }
     pub fn some(&self, bytes: &mut [u8], at: u64) -> std::io::Result<usize> {
         use std::os::windows::fs::FileExt;

@@ -1,7 +1,7 @@
 //! Large files. A batch only names them. A laptop that lacks one takes it out of the batch, so that nothing else waits,
 //! and fetches it in blocks: only those that differ from its own version of the file, or that did not arrive before the
 //! connection was lost. The other laptop offers the file again in the next round, and then it is here.
-use crate::{files::{Body, Renamed}, place::Place, Error, Result};
+use crate::{files::{Body, Kind, Renamed, Tree}, place::Place, Error, Result};
 use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -16,6 +16,7 @@ const KEPT: Duration = Duration::from_secs(7 * 86_400);
 #[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Want {
     pub path: Path,
+    pub kind: Kind,
     pub hash: Hash,
     pub len: u64,
 }
@@ -59,7 +60,11 @@ impl Place {
         let mut wants = vec![];
         let mut kept = vec![];
         for item in std::mem::take(&mut batch.items) {
-            let want = item.new.as_ref().filter(|b| b.bytes().is_none()).map(|b| Want { path: item.path.clone(), hash: b.hash(), len: b.len() });
+            if item.new.as_ref().is_some_and(|b| !Tree::holds(item.path.bytes(), b.kind())) {
+                self.denied.insert(item.path);
+                continue; // this laptop cannot have such a file
+            }
+            let want = item.new.as_ref().filter(|b| b.bytes().is_none()).map(|b| Want { path: item.path.clone(), kind: b.kind(), hash: b.hash(), len: b.len() });
             match want {
                 Some(want) if self.needed(&want)? && self.side.stat(want.whole().as_bytes())?.is_none() => wants.push(want),
                 _ => kept.push(item),
@@ -77,7 +82,7 @@ impl Place {
     pub(crate) fn place_large(&mut self, pack: &Pack<Body>) -> Result<()> {
         for (i, item) in pack.items.iter().enumerate() {
             let Some(body) = item.new.as_ref().filter(|b| b.bytes().is_none() && !item.refused) else { continue };
-            let want = Want { path: item.path.clone(), hash: body.hash(), len: body.len() };
+            let want = Want { path: item.path.clone(), kind: body.kind(), hash: body.hash(), len: body.len() };
             let to = format!("work/{}/{i}.new", pack.no);
             if let Renamed::Yes(..) = self.side.rename(want.whole().as_bytes(), None, to.as_bytes())? {
                 self.placed = true
@@ -149,9 +154,10 @@ impl Place {
     /// Receiver: all blocks came. `false`: they do not make up the file, because it was changed meanwhile.
     pub fn complete(&mut self, want: &Want) -> Result<bool> {
         let Some(file) = self.side.read(want.part().as_bytes())? else { return Ok(false) };
-        let same = file.body(0, || true)?.is_some_and(|b| b.hash() == want.hash);
+        let same = file.body(0, || true)?.is_some_and(|b| want.kind.version(blake3::Hash::from(b.hash().0)) == want.hash);
         drop(file);
         if same {
+            self.side.set_kind(want.part().as_bytes(), want.kind, None)?;
             self.part(want)?.sync_all()?;
             self.side.remove(want.whole().as_bytes())?;
             self.side.rename(want.part().as_bytes(), None, want.whole().as_bytes())?;
