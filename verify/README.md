@@ -45,7 +45,7 @@ Same protocol, same mistakes, on the same machine (4 cores). "Counter bug": comp
 
 ## Mistakes made on purpose
 
-**49 entries by hand** (`mutations.rs`). Of the first 46, were found by a fresh search within 3 million runs each. The other 10:
+**49 entries by hand** (`mutations.rs`). Of the first 46, 36 were found by a fresh search within 3 million runs each. The other 10:
 
 | Not found | Why |
 |---|---|
