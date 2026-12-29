@@ -253,14 +253,24 @@ fn prove(mut stream: TcpStream, config: &Config, port: u16, dialled: bool) -> io
     if theirs[..6] != MAGIC || theirs[6] == side(config.me) {
         return Err(bad("another version, or not the other laptop"));
     }
-    let noise = |e: snow::Error| bad(&e.to_string());
     // Who listens and who dials, and which laptop is which, belong to what is proved: nothing can be sent back.
     let sides = if dialled { [hello[6], theirs[6]] } else { [theirs[6], hello[6]] };
     let prologue = [&MAGIC[..], &sides[..]].concat();
-    let builder = Builder::new(NOISE.parse().map_err(noise)?).prologue(&prologue).map_err(noise)?.psk(0, &config.key).map_err(noise)?;
-    let mut state: HandshakeState = if dialled { builder.build_initiator() } else { builder.build_responder() }.map_err(noise)?;
+    let noise = handshake(&mut stream, &prologue, &config.key, dialled, start + PROOF)?;
+    let peer = SocketAddr::new(stream.peer_addr()?.ip(), u16::from_le_bytes([theirs[7], theirs[8]]));
+    Ok(Proved { peer, stream, noise: Box::new(noise) })
+}
+struct Proved {
+    stream: TcpStream,
+    noise: Box<StatelessTransportState>,
+    peer: SocketAddr,
+}
+pub(crate) fn handshake(stream: &mut TcpStream, prologue: &[u8], key: &Key, first: bool, end: Instant) -> io::Result<StatelessTransportState> {
+    let noise = |e: snow::Error| bad(&e.to_string());
+    let builder = Builder::new(NOISE.parse().map_err(noise)?).prologue(prologue).map_err(noise)?.psk(0, key).map_err(noise)?;
+    let mut state: HandshakeState = if first { builder.build_initiator() } else { builder.build_responder() }.map_err(noise)?;
     let mut buffer = [0; 256];
-    let mut turn = dialled;
+    let mut turn = first;
     while !state.is_handshake_finished() {
         if turn {
             let n = state.write_message(&[], &mut buffer).map_err(noise)?;
@@ -268,23 +278,17 @@ fn prove(mut stream: TcpStream, config: &Config, port: u16, dialled: bool) -> io
             stream.write_all(&buffer[..n])?
         } else {
             let mut n = [0];
-            read_until(&mut stream, &mut n, start + PROOF)?;
+            read_until(stream, &mut n, end)?;
             let mut message = vec![0; n[0] as usize];
-            read_until(&mut stream, &mut message, start + PROOF)?;
+            read_until(stream, &mut message, end)?;
             state.read_message(&message, &mut buffer).map_err(noise)?;
         }
         turn = !turn
     }
     stream.set_read_timeout(None)?;
-    let peer = SocketAddr::new(stream.peer_addr()?.ip(), u16::from_le_bytes([theirs[7], theirs[8]]));
-    Ok(Proved { peer, stream, noise: Box::new(state.into_stateless_transport_mode().map_err(noise)?) })
+    state.into_stateless_transport_mode().map_err(noise)
 }
-struct Proved {
-    stream: TcpStream,
-    noise: Box<StatelessTransportState>,
-    peer: SocketAddr,
-}
-fn read_until(stream: &mut TcpStream, mut bytes: &mut [u8], end: Instant) -> io::Result<()> {
+pub(crate) fn read_until(stream: &mut TcpStream, mut bytes: &mut [u8], end: Instant) -> io::Result<()> {
     while !bytes.is_empty() {
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {

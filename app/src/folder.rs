@@ -32,6 +32,8 @@ pub enum Talk {
     /// A message of the core, and the number of the round on this connection. A higher number starts a new round.
     Round(u32, Msg<Body>),
     State(State),
+    /// A person wants to know now: look at everything that changed, sync, and say how it is then.
+    Look,
     /// Large files: what are the blocks from this one on?
     AskSums(Want, u32),
     /// `None`: that file is not here any more.
@@ -47,6 +49,12 @@ pub struct State {
     /// Changed files that the other laptop does not have, and large files on their way.
     pub open: u32,
     pub questions: u32,
+}
+impl Talk {
+    /// File content, which may take long. Everything else goes first.
+    pub fn bulk(&self) -> bool {
+        matches!(self, Talk::Sums(..) | Talk::Block(..))
+    }
 }
 impl State {
     pub fn done(&self) -> bool {
@@ -159,6 +167,10 @@ impl Folder {
     fn handle(&mut self, now: Time, event: Event) -> Res<()> {
         match event {
             Event::Changed => {
+                let Some((place, _)) = &mut self.on else { return Ok(()) };
+                if !check(place.differs(), &mut self.error)? {
+                    return Ok(());
+                }
                 let since = *self.timers.since.get_or_insert(now);
                 self.timers.look = Some((now + QUIET).min(since + MOST))
             }
@@ -173,8 +185,11 @@ impl Folder {
                 self.fetch.clear()
             }
             Event::Now => {
-                self.timers.look = Some(now);
-                self.again = true;
+                self.look(now);
+                self.theirs = None;
+                if self.link.is_some() {
+                    self.out.push(Talk::Look)
+                }
                 if self.timers.reopen.is_some() {
                     self.timers.reopen = Some(now)
                 }
@@ -273,10 +288,18 @@ impl Folder {
         self.out.extend(hello.into_iter().map(|m| Talk::Round(round, m)));
         Ok(())
     }
+    fn look(&mut self, now: Time) {
+        self.timers.look = Some(now);
+        (self.again, self.said) = (true, None)
+    }
     fn hear(&mut self, now: Time, talk: Talk) -> Res<()> {
-        if let Talk::State(state) = talk {
-            self.theirs = Some(state);
-            return Ok(());
+        match talk {
+            Talk::State(state) => {
+                self.theirs = Some(state);
+                return Ok(());
+            }
+            Talk::Look => return Ok(self.look(now)),
+            _ => {}
         }
         if let Talk::Round(round, _) = &talk {
             // Only a laptop that was started again can be ahead while a round is running here.
@@ -287,7 +310,7 @@ impl Folder {
         }
         let (Some((place, engine)), Some(link)) = (&mut self.on, self.link) else { return Ok(()) };
         match talk {
-            Talk::State(_) => {}
+            Talk::State(_) | Talk::Look => {}
             Talk::Round(round, mut msg) if round == self.round => {
                 for want in check(place.lacking(&mut msg), &mut self.error)? {
                     self.fetch.entry(want.path.clone()).and_modify(|f| if f.want != want { *f = Fetch::new(&want) }).or_insert_with(|| Fetch::new(&want));
@@ -371,6 +394,13 @@ impl Folder {
             self.said = Some(state);
             self.out.push(Talk::State(state))
         }
+    }
+    pub fn linked(&self) -> bool {
+        self.link.is_some()
+    }
+    /// An answer of the other laptop is awaited.
+    pub fn waiting(&self) -> bool {
+        self.running || !self.fetch.is_empty()
     }
     /// Both laptops have the same, as far as both know.
     pub fn done(&self) -> bool {

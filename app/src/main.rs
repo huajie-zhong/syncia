@@ -1,0 +1,199 @@
+use std::{io, net::SocketAddr, process::ExitCode, time::{Duration, Instant}};
+use syncia::{
+    config::{self, Config, FolderConfig, Pair},
+    daemon::{self, Ask, Shown, Status},
+    link::PORT,
+    pair as pairing,
+};
+
+const HELP: &str = "\
+syncia pair                    show a code for the other laptop
+syncia pair <code> [address]   type that code here
+syncia add <name> <folder>     sync this folder with the one of the same name on the other laptop
+syncia remove <name>           stop syncing it; no file is touched
+syncia run                     sync until `syncia stop`
+syncia status [--json]
+syncia now                     sync everything now, and say when it is safe to switch
+syncia answer <number> here|there   which version of a file to keep; the other one goes to history
+syncia stop
+
+`status` and `now` end with 0: safe to switch, 11: syncing, 12: not connected, 13: a question waits for you, 1: error.";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match command(&args.iter().map(|s| s.as_str()).collect::<Vec<_>>()) {
+        Ok(code) => code.into(),
+        Err(e) => {
+            eprintln!("{e}");
+            1.into()
+        }
+    }
+}
+fn error<T>(what: impl Into<String>) -> io::Result<T> {
+    Err(io::Error::other(what.into()))
+}
+
+fn command(args: &[&str]) -> io::Result<u8> {
+    let home = config::home()?;
+    let mut config = Config::load(&home)?;
+    let running = || daemon::ask::<Status>(&home, &Ask::Status);
+    match args {
+        ["run"] | ["run", "--port", _] => {
+            if running()?.is_some() {
+                return error("Syncia is running already");
+            }
+            let port = args.get(2).map(|p| p.parse().map_err(io::Error::other)).transpose()?;
+            daemon::run(&home, port)?
+        }
+        ["pair", rest @ ..] => {
+            if running()?.is_some() {
+                return error("first `syncia stop`");
+            }
+            if config.pair.is_some() && !config.folders.is_empty() {
+                return error("connected with another laptop already. To connect with a new one, remove the folders first");
+            }
+            let (leader, (key, at)) = match rest {
+                [] | ["--port", _] => {
+                    let port = rest.get(1).map(|p| p.parse().map_err(io::Error::other)).transpose()?;
+                    let shown = pairing::Shown::new(port.unwrap_or(PORT))?;
+                    println!("On the other laptop: syncia pair {}", shown.code());
+                    (true, shown.wait()?)
+                }
+                [code, at @ ..] => {
+                    let at = at.first().map(|a| address(a)).transpose()?;
+                    (false, pairing::join(code, at)?)
+                }
+            };
+            config.pair = Some(Pair { leader, key, address: Some(SocketAddr::new(at, PORT)) });
+            config.save(&home)?;
+            println!("Connected with the laptop at {at}.")
+        }
+        ["at", at] => {
+            let Some(pair) = &mut config.pair else { return error("first `syncia pair`") };
+            pair.address = Some(address(at)?);
+            config.save(&home)?
+        }
+        ["add", name, folder] => {
+            let Some(pair) = &config.pair else { return error("first `syncia pair`") };
+            if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || "-_ .".contains(c)) || name.starts_with('.') {
+                return error("a name has letters, digits, spaces, dots, - and _");
+            }
+            let root = std::path::absolute(folder)?;
+            if let Some(old) = config.folders.iter().find(|f| f.name == *name || f.root.starts_with(&root) || root.starts_with(&f.root)) {
+                return error(format!("`{}` is {} already", old.name, old.root.display()));
+            }
+            let Some(parent) = root.parent() else { return error("a whole disk cannot be synced") };
+            let new = FolderConfig { name: name.to_string(), side: parent.join(".syncia").join(name), root };
+            daemon::prepare(&new, &pair.key)?;
+            println!("{} is synced with `{name}` on the other laptop, once it has a folder with this name.", new.root.display());
+            config.folders.push(new);
+            config.save(&home)?;
+            restart(&running()?)
+        }
+        ["remove", name] => {
+            let before = config.folders.len();
+            config.folders.retain(|f| f.name != *name);
+            if config.folders.len() == before {
+                return error(format!("there is no folder `{name}`"));
+            }
+            config.save(&home)?;
+            restart(&running()?)
+        }
+        ["status"] => return Ok(show(&needs(running()?)?)),
+        ["status", "--json"] => {
+            let status = needs(running()?)?;
+            println!("{}", serde_json::to_string_pretty(&status)?);
+            return Ok(code(&status));
+        }
+        ["now"] => {
+            needs(daemon::ask::<()>(&home, &Ask::Now)?)?;
+            let start = Instant::now();
+            loop {
+                let status = needs(running()?)?;
+                // It keeps going as long as something can still happen by itself.
+                let code = code(&status);
+                if code != 11 && (code != 12 || start.elapsed() > Duration::from_secs(10)) || start.elapsed() > Duration::from_secs(600) {
+                    return Ok(show(&status));
+                }
+                std::thread::sleep(Duration::from_millis(100))
+            }
+        }
+        ["answer", number, which @ ("here" | "there")] => {
+            let status = needs(running()?)?;
+            let all: Vec<_> = questions(&status);
+            let Some((folder, question)) = number.parse::<usize>().ok().and_then(|n| all.get(n.checked_sub(1)?)) else { return error("there is no such question: `syncia status`") };
+            if !needs(daemon::ask::<bool>(&home, &Ask::Answer(folder.to_string(), (*question).clone(), *which == "here"))?)? {
+                return error("the file has changed since: `syncia status`");
+            }
+        }
+        ["stop"] => {
+            needs(daemon::ask::<()>(&home, &Ask::Stop)?)?;
+        }
+        _ => println!("{HELP}"),
+    }
+    Ok(0)
+}
+fn address(text: &str) -> io::Result<SocketAddr> {
+    match text.parse::<SocketAddr>() {
+        Ok(at) => Ok(at),
+        Err(_) => text.parse().map(|ip| SocketAddr::new(ip, PORT)).map_err(|_| io::Error::other("an address looks like 192.168.1.20")),
+    }
+}
+fn needs<T>(answer: Option<T>) -> io::Result<T> {
+    answer.ok_or_else(|| io::Error::other("Syncia is not running: `syncia run`"))
+}
+fn restart(running: &Option<Status>) {
+    if running.is_some() {
+        println!("This counts after `syncia stop` and `syncia run`.")
+    }
+}
+fn questions(status: &Status) -> Vec<(&str, &Shown)> {
+    status.folders.iter().flat_map(|f| f.questions.iter().filter(|q| !q.answered).map(|q| (f.name.as_str(), q))).collect()
+}
+fn code(status: &Status) -> u8 {
+    if status.folders.iter().any(|f| f.error.is_some()) {
+        1
+    } else if !questions(status).is_empty() {
+        13
+    } else if !status.connected {
+        12
+    } else if status.folders.iter().all(|f| f.done) {
+        0
+    } else {
+        11
+    }
+}
+fn show(status: &Status) -> u8 {
+    let code = code(status);
+    println!("{}", ["Safe to switch.", "Something is wrong."].get(code as usize).copied().unwrap_or(match code {
+        11 => "Syncing.",
+        12 => "Not connected with the other laptop.",
+        _ => "Waiting for you.",
+    }));
+    for f in &status.folders {
+        let mut line = format!("  {:12} {}", f.name, f.root.display());
+        match (&f.error, f.shared) {
+            (Some(e), _) => line += &format!(": {e}"),
+            (None, false) if status.connected => line += ": the other laptop has no folder with this name",
+            _ => {
+                let (here, there) = (f.here.open, f.there.map_or(0, |t| t.open));
+                if here + there > 0 {
+                    line += &format!(": {} files on their way", here + there)
+                }
+            }
+        }
+        println!("{line}");
+        for path in &f.denied {
+            println!("    cannot be read now: {path}")
+        }
+    }
+    for (n, (folder, q)) in questions(status).into_iter().enumerate() {
+        let what = match (&q.here, &q.there) {
+            (None, _) => "deleted here, changed there",
+            (_, None) => "changed here, deleted there",
+            _ => "changed on both laptops",
+        };
+        println!("{:3}. {folder}: {} was {what}. Keep which? syncia answer {} here|there", n + 1, q.path, n + 1)
+    }
+    code
+}

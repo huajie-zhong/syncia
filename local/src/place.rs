@@ -31,6 +31,8 @@ pub struct Place {
     watch: Option<Watch>,
     /// The next look is at everything.
     all: bool,
+    /// Files that differ from the records and were not looked at yet.
+    pending: BTreeSet<Path>,
     /// Files that changed in the last minutes. Only used on Windows.
     recent: HashMap<Path, std::time::Instant>,
     /// The path of `root`.
@@ -105,7 +107,7 @@ impl Place {
         if root.device()? != side.device()? {
             return Err(Error::new("Syncia's own folder must be on the same file system as the synced one"));
         }
-        Ok(Place { root, side, watch: None, all: false, recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), placed: false, error: RefCell::new(None), _alone: alone })
+        Ok(Place { root, side, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), placed: false, error: RefCell::new(None), _alone: alone })
     }
     /// From now on only what changes is looked at. `told` is called after every change, from another thread.
     pub fn watch(&mut self, told: impl Fn() + Send + 'static) -> Result<()> {
@@ -260,51 +262,64 @@ impl Place {
         }
     }
 
-    /// Everything after a start and after lost events. Otherwise what was named, and for a folder all files that are in
-    /// it or were.
-    fn try_changes(&mut self) -> Result<Changes> {
+    /// Takes what the system named since the last time, for a folder all files that are in it or were, and keeps what
+    /// really differs from the records. Most events are about files that Syncia just put there itself.
+    fn gather(&mut self) -> Result<()> {
         let marks = match &self.watch {
             Some(watch) => watch.take(),
             None => Marks { lost: true, ..Marks::default() },
         };
-        let short = |name: &[u8]| cfg!(windows) && name.windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit());
-        let mut lost = marks.lost || std::mem::take(&mut self.all);
+        self.all |= marks.lost;
+        if self.all {
+            return Ok(());
+        }
         let mut paths = BTreeSet::new();
         for (name, moved) in marks.names {
-            if lost {
-                break;
-            }
             let path = Path::new(&name);
-            if !matches!(self.root.stat(&name), Ok(None)) {
-                paths.insert(path);
-                continue;
-            }
-            // Events may use the short form of a name, which says nothing about a file that is gone.
-            lost |= short(&name) && self.records.row(&path)?.seen.is_none();
-            if moved {
-                paths.extend(self.root.list(&name)?.iter().map(|p| Path::new(p)));
-                paths.extend(self.records.below(&name)?)
+            if matches!(self.root.stat(&name), Ok(None)) {
+                // Events may use the short form of a name, which says nothing about a file that is gone.
+                let short = cfg!(windows) && name.windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit());
+                self.all |= short && self.records.row(&path)?.seen.is_none();
+                if moved {
+                    paths.extend(self.root.list(&name)?.iter().map(|p| Path::new(p)));
+                    paths.extend(self.records.below(&name)?)
+                }
             }
             paths.insert(path);
         }
-        if lost {
+        // NTFS reports what is written through an open file only some time later, but it tells whoever asks.
+        let now = std::time::Instant::now();
+        self.recent.retain(|_, at| now - *at < Duration::from_secs(600));
+        paths.extend(self.recent.keys().cloned());
+        for path in paths {
+            let seen = self.records.row(&path)?.seen;
+            let same = match self.root.stat(path.bytes()) {
+                Ok(Some(sig)) => seen.is_some_and(|s| s.sig == Some(sig)),
+                Ok(None) => seen.is_none(),
+                Err(_) => false,
+            };
+            if !same {
+                if cfg!(windows) {
+                    self.recent.insert(path.clone(), now);
+                }
+                self.pending.insert(path);
+            }
+        }
+        Ok(())
+    }
+    /// Whether there is anything to look at, after the system named something.
+    pub fn differs(&mut self) -> Result<bool> {
+        self.gather()?;
+        Ok(self.all || !self.pending.is_empty())
+    }
+    fn try_changes(&mut self) -> Result<Changes> {
+        self.gather()?;
+        let pending = std::mem::take(&mut self.pending);
+        if std::mem::take(&mut self.all) {
             self.recent.clear();
             return Ok(Changes::All(self.root.list(b"")?.iter().map(|p| Path::new(p)).collect()));
         }
-        if cfg!(windows) {
-            // NTFS reports what is written through an open file only some time later, but it tells whoever asks.
-            let now = std::time::Instant::now();
-            self.recent.retain(|_, at| now - *at < Duration::from_secs(600));
-            paths.extend(self.recent.keys().cloned());
-            for path in &paths {
-                let seen = self.records.row(path)?.seen.and_then(|s| s.sig);
-                // Not what this program put there itself.
-                if seen.is_none() || self.root.stat(path.bytes()).ok().flatten() != seen {
-                    self.recent.insert(path.clone(), now);
-                }
-            }
-        }
-        Ok(Changes::Some(paths.into_iter().collect()))
+        Ok(Changes::Some(pending.into_iter().collect()))
     }
 
     fn try_rename(&mut self, from: &At, to: &At) -> Result<Moved> {

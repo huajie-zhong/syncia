@@ -1,0 +1,74 @@
+//! What Syncia remembers besides the folders: `config.json` in its own folder.
+use crate::link::Key;
+use std::{fs, io, net::SocketAddr, path::{Path, PathBuf}};
+use syncia_core::{Id, Side};
+
+#[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Config {
+    pub pair: Option<Pair>,
+    #[serde(default)]
+    pub folders: Vec<FolderConfig>,
+}
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Pair {
+    /// The laptop that showed the code leads. This decides nothing that a person would notice.
+    pub leader: bool,
+    pub key: Key,
+    /// Where the other laptop was last.
+    pub address: Option<SocketAddr>,
+}
+impl Pair {
+    pub fn side(&self) -> Side {
+        if self.leader { Side::Leader } else { Side::Follower }
+    }
+}
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct FolderConfig {
+    /// The same on both laptops.
+    pub name: String,
+    pub root: PathBuf,
+    pub side: PathBuf,
+}
+impl FolderConfig {
+    /// The first common checkpoint of a folder. Both laptops compute the same.
+    pub fn first(&self, key: &Key) -> Id {
+        let hash = blake3::keyed_hash(key, format!("first {}", self.name).as_bytes());
+        Id(u128::from_be_bytes(hash.as_bytes()[..16].try_into().unwrap()))
+    }
+}
+
+/// Syncia's own folder on this laptop.
+pub fn home() -> io::Result<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let home = if cfg!(windows) { var("LOCALAPPDATA").map(|d| d.join("Syncia")) } else { var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share"))).map(|d| d.join("syncia")) };
+    let home = var("SYNCIA_HOME").or(home).ok_or_else(|| io::Error::other("no home folder"))?;
+    fs::create_dir_all(&home)?;
+    Ok(home)
+}
+impl Config {
+    pub fn load(home: &Path) -> io::Result<Config> {
+        match fs::read(home.join("config.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| io::Error::other(format!("config.json: {e}"))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) => Err(e),
+        }
+    }
+    pub fn save(&self, home: &Path) -> io::Result<()> {
+        private(&home.join("config.json"), &serde_json::to_vec_pretty(self)?)
+    }
+}
+/// Replaces the file as a whole. Only this user may read it.
+pub fn private(at: &Path, bytes: &[u8]) -> io::Result<()> {
+    use io::Write;
+    let new = at.with_extension("new");
+    let _ = fs::remove_file(&new);
+    let mut options = fs::File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&new)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(new, at)
+}
