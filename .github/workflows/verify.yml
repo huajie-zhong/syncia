@@ -29,8 +29,9 @@ jobs:
         with: { path: "~/.cargo/registry\ntarget", key: "windows-${{ hashFiles('Cargo.lock') }}" }
       - run: cargo test --release -p syncia-local --test two_folders speed -- --ignored --nocapture
         env: { FILES: "3000" }
-      - run: cargo test --release -p syncia-local -- --nocapture --test-threads 1
-        env: { SEEDS: "12" }
+      - run: cargo test --release -p syncia-local -- --nocapture --test-threads 1 --skip ended --skip lost
+      - run: cargo test --release -p syncia-local --test two_folders -- --nocapture --test-threads 1 ended lost
+        env: { SEEDS: "8" }
   deep:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest

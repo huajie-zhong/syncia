@@ -520,7 +520,7 @@ impl Disk for Place {
     }
 
     fn room(&self, puts: &[Put]) -> usize {
-        let mut left = self.packs.size() / 2;
+        let mut left = self.packs.size() / 3;
         let size = |put: &Put| {
             let size = put.new.and(self.or_default(self.records.row(&put.path)).seen?.sig).map_or(0, |s| s.size);
             Some(200 + if size > self.options.large { 0 } else { size })

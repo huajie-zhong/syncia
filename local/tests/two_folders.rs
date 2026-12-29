@@ -4,7 +4,8 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     path::{Path as File, PathBuf},
-    time::Duration,
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 use syncia_core::{At, Change, Changes, Disk, Engine, Env, Hash, Head, Id, Keep, Moved, Msg, Pack, Past, Path, Put, Res, Row, Seen, Side, Sig, Stop, Store};
 use syncia_local::{Body, Options, Place, Want, BLOCK};
@@ -27,7 +28,10 @@ macro_rules! steps {
     ($($name:ident($($arg:ident: $of:ty),*) -> $out:ty;)*) => {
         $(fn $name(&mut self, $($arg: $of),*) -> Res<$out> {
             self.step()?;
-            self.place.$name($($arg),*)
+            let start = Instant::now();
+            let out = self.place.$name($($arg),*);
+            spent(stringify!($name), start);
+            out
         })*
     };
 }
@@ -94,6 +98,14 @@ impl Env for Stopping<'_> {
     fn crashed(&self) -> bool {
         self.crashed || self.place.crashed()
     }
+}
+
+/// How long each kind of step took: calls and milliseconds.
+static SPENT: Mutex<BTreeMap<&str, (u32, f64)>> = Mutex::new(BTreeMap::new());
+fn spent(name: &'static str, start: Instant) {
+    let mut all = SPENT.lock().unwrap();
+    let e = all.entry(name).or_default();
+    *e = (e.0 + 1, e.1 + start.elapsed().as_secs_f64() * 1e3)
 }
 
 struct Laptop {
@@ -474,7 +486,7 @@ fn collide(kind: u64, rounds: u64) {
         p.save(0, "f", &format!("{kind}.{i} arrives"));
         let at = p.laptops[1].root.join("f");
         let wait = Duration::from_nanos(dice.roll(slowest.as_nanos() as u64));
-        let began = std::time::Instant::now();
+        let began = Instant::now();
         std::thread::scope(|s| {
             s.spawn(|| {
                 let early = (kind == 2).then(|| fs::File::options().write(true).open(&at).ok()).flatten();
@@ -743,15 +755,23 @@ fn full_disk() {
 fn speed() {
     let n: usize = std::env::var("FILES").map_or(20_000, |s| s.parse().unwrap());
     let mut p = Pair::new(false);
-    p.options.packs = 64 << 20;
+    for l in &p.laptops {
+        fs::remove_dir_all(&l.side).unwrap();
+        Place::open(&l.root, &l.side, Options::default()).unwrap().pair(Id(1)).unwrap() // space for larger batches
+    }
+    p.options = Options::default();
     let text = "x".repeat(6000);
     for i in 0..n {
         p.save(0, &format!("{}/{}/{i}", i % 40, i % 7), &format!("{i}{text}"))
     }
     let mut time = |what: &str, f: &mut dyn FnMut(&mut Pair)| {
-        let (began, cpu) = (std::time::Instant::now(), cpu());
+        SPENT.lock().unwrap().clear();
+        let (began, cpu) = (Instant::now(), cpu());
         f(&mut p);
         println!("{what:34} {:8.1} ms, {:7.1} ms CPU", began.elapsed().as_secs_f64() * 1e3, (self::cpu() - cpu).as_secs_f64() * 1e3)
+        for (name, (calls, ms)) in SPENT.lock().unwrap().iter().filter(|x| x.1 .1 > 5.0) {
+            println!("    {name:14} {calls:8} calls {ms:8.1} ms")
+        }
     };
     let round = &mut |p: &mut Pair| p.round(&mut u32::MAX.clone()).unwrap();
     time(&format!("{n} new files"), round);
