@@ -2,6 +2,8 @@
 
 A judge that knows the whole history watches the sync protocol run on simulated disks, and several searches try to make it lose something. This is a verification prototype, not the app.
 
+**State on 29 December: not clean yet.** The specification passes up to its limit. The Rust protocol still loses against the random searches about once in several million runs, always with two or more faults close together. Findings not judged yet are in `open/`; when they are, they move to `cases/`.
+
 ## Use
 
 | Command (in `verify/`) | Time | What it does |
@@ -43,7 +45,7 @@ Same protocol, same mistakes, on the same machine (4 cores). "Counter bug": comp
 
 ## Mistakes made on purpose
 
-**46 entries by hand** (`mutations.rs`), 36 found by a fresh search within 3 million runs each. The other 10:
+**49 entries by hand** (`mutations.rs`). Of the first 46, were found by a fresh search within 3 million runs each. The other 10:
 
 | Not found | Why |
 |---|---|
@@ -53,7 +55,7 @@ Same protocol, same mistakes, on the same machine (4 cores). "Counter bug": comp
 | `choice`, `choice+trust` | The next sync makes a checkpoint anyway; until then the result is the decision or a card |
 | `putback` | Found once by an earlier version. Since recovery records every durable batch, no way to it is known |
 
-**327 by cargo-mutants**, of which 35 do not compile. The 2-second tests catch 259 of 292, a search of 2 million runs 9 more. The remaining 24:
+**327 by cargo-mutants** (before the last five rules were added), of which 35 do not compile. The 2-second tests catch 259 of 292, a search of 2 million runs 9 more. The remaining 24:
 
 | Number | What they change | Meaning |
 |---|---|---|
