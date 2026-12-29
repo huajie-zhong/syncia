@@ -123,6 +123,11 @@ impl Tree {
         let top = PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&name_of(&handle)?));
         Ok(Tree { top, handle, files: BTreeSet::new() })
     }
+    /// Of this folder and no later one: NTFS counts how often a number was used.
+    pub fn id(&self) -> Result<Vec<u8>> {
+        let id: FILE_ID_INFO = info(&self.handle, FileIdInfo)?;
+        Ok(id.FileId.Identifier.to_vec())
+    }
     pub fn device(&self) -> Result<u64> {
         let id: FILE_ID_INFO = info(&self.handle, FileIdInfo)?;
         Ok(id.VolumeSerialNumber)

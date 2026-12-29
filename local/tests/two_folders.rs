@@ -687,6 +687,42 @@ fn moved_folders() {
 }
 
 /// More than one batch can hold goes in several, in the same round, and the space for batches does not grow.
+/// A folder that is gone, replaced or not mounted: nothing is deleted on the other laptop, and nothing is written there.
+#[test]
+fn folder_gone() {
+    for watched in [false, true] {
+        let mut p = Pair::new(false);
+        p.watched = watched;
+        for i in 0..20 {
+            p.save(0, &format!("d/{i}"), &format!("{i}"))
+        }
+        p.sync();
+        let all = p.files(1);
+        let (root, side, gone) = (p.laptops[0].root.clone(), p.laptops[0].side.clone(), p.laptops[0].root.with_extension("gone"));
+        if cfg!(windows) {
+            fs::remove_dir_all(&root).unwrap() // it cannot be renamed while it is watched
+        } else {
+            fs::rename(&root, &gone).unwrap()
+        }
+        let (place, _) = p.laptops[0].on.as_mut().unwrap();
+        assert!(place.changes().is_err() && place.error().unwrap().to_string().contains("is not there"));
+        p.end();
+        fs::create_dir(&root).unwrap();
+        let e = Place::open(&root, &side, p.options).err().unwrap().to_string();
+        assert!(e.contains("not the folder that was synced before"), "{e}");
+        // Only when a person says so. Then the files come back, or Syncia asks: it cannot know if they were deleted.
+        Place::adopt(&root, &side, p.options).unwrap().pair(Id(1)).unwrap();
+        p.save(0, "d/1", "new");
+        p.sync();
+        assert_eq!(p.files(1), all);
+        for (path, _) in p.cards() {
+            p.choose(0, std::str::from_utf8(path.bytes()).unwrap(), Keep::Theirs)
+        }
+        p.sync();
+        assert_eq!((p.files(0), p.files(1)), (all.clone(), all))
+    }
+}
+
 #[test]
 fn many_batches() {
     let mut p = Pair::new(false);

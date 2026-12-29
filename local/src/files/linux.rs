@@ -53,6 +53,11 @@ impl Tree {
     pub fn open(at: &std::path::Path) -> Result<Self> {
         Ok(Tree { top: open(at, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?, files: BTreeSet::new(), dirs: BTreeSet::new() })
     }
+    /// Of this folder and no later one, even if that gets its number.
+    pub fn id(&self) -> Result<Vec<u8>> {
+        let s = statx(&self.top, "", AtFlags::EMPTY_PATH, StatxFlags::INO | StatxFlags::BTIME)?;
+        Ok([s.stx_ino.to_le_bytes(), s.stx_btime.tv_sec.to_le_bytes(), (s.stx_btime.tv_nsec as u64).to_le_bytes()].concat())
+    }
     pub fn device(&self) -> Result<u64> {
         Ok(fstat(&self.top)?.st_dev)
     }

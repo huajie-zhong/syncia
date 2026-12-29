@@ -323,7 +323,7 @@ pub fn ask<T: serde::de::DeserializeOwned>(home: &File, ask: &Ask) -> io::Result
 /// get their first common checkpoint: if records are lost later, nothing may look like new.
 pub fn prepare(config: &FolderConfig, key: &link::Key) -> io::Result<()> {
     std::fs::create_dir_all(&config.root)?;
-    let mut place = Place::open(&config.root, &config.side, Options::default()).map_err(io::Error::other)?;
+    let mut place = Place::adopt(&config.root, &config.side, Options::default()).map_err(io::Error::other)?;
     if place.head().point.is_none() {
         place.pair(config.first(key)).map_err(io::Error::other)?
     }

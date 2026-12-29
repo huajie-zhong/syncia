@@ -37,8 +37,9 @@ pub struct Place {
     pending: BTreeSet<Path>,
     /// Files that changed in the last minutes. Only used on Windows.
     recent: HashMap<Path, std::time::Instant>,
-    /// The path of `root`.
+    /// The path of `root`, and what was there at the start.
     at: std::path::PathBuf,
+    id: Vec<u8>,
     /// The path of `side`.
     pub(crate) beside: std::path::PathBuf,
     packs: Packs,
@@ -68,6 +69,13 @@ impl Place {
     /// `side` is made if it is not there. If only the database is gone, everything else that Syncia knew goes too:
     /// without records nothing says which batches are finished.
     pub fn open(root: &File, side: &File, options: Options) -> Result<Self> {
+        Self::open_as(root, side, options, false)
+    }
+    /// A person says that this is the folder. If it is not the one from before, what Syncia knew about that one goes.
+    pub fn adopt(root: &File, side: &File, options: Options) -> Result<Self> {
+        Self::open_as(root, side, options, true)
+    }
+    fn open_as(root: &File, side: &File, options: Options, adopt: bool) -> Result<Self> {
         prepare_program();
         fs::create_dir_all(side)?;
         let (root, side) = (absolute(root)?, absolute(side)?);
@@ -77,7 +85,16 @@ impl Place {
         let alone = fs::File::create(side.join("lock"))?;
         alone.try_lock().map_err(|_| Error::new("Syncia is already running for this folder"))?;
         let (at, file) = (side.join("records.db"), side.join("packs"));
-        let records = match Records::open(&at)? {
+        let id = Tree::open(&root)?.id()?;
+        let known = Records::open(&at)?;
+        let another = match &known {
+            Some(records) => records.meta("root")?.is_some_and(|was| was != id),
+            None => false,
+        };
+        if another && !adopt {
+            return Err(Error::new(format!("{} is not the folder that was synced before, so nothing in it is synced or deleted. If it is the right one: `syncia remove` and `syncia add`", root.display())));
+        }
+        let records = match known.filter(|_| !another) {
             Some(records) => records,
             None => {
                 for name in ["records.db", "records.db-wal", "records.db-shm"] {
@@ -91,6 +108,12 @@ impl Place {
                 Records::create(&at)?
             }
         };
+        if records.meta("root")?.is_none() {
+            records.set_meta("root", &id)?;
+            if another {
+                records.set_meta("again", &[])?
+            }
+        }
         let packs = Packs::open(&file)?;
         let running = records.meta("running")?;
         let crashed = match &running {
@@ -109,7 +132,7 @@ impl Place {
         if root.device()? != side.device()? {
             return Err(Error::new("Syncia's own folder must be on the same file system as the synced one"));
         }
-        Ok(Place { root, side, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), placed: false, error: RefCell::new(None), _alone: alone })
+        Ok(Place { root, side, id, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), placed: false, error: RefCell::new(None), _alone: alone })
     }
     /// From now on only what changes is looked at. `told` is called after every change, from another thread.
     pub fn watch(&mut self, told: impl Fn() + Send + 'static) -> Result<()> {
@@ -139,6 +162,9 @@ impl Place {
     pub fn pair(&mut self, id: Id) -> Result<()> {
         if self.records.head()?.point.is_some() {
             return Err(Error::new("this folder is connected already"));
+        }
+        if self.records.meta("again")?.is_some() {
+            return Ok(()); // another folder in the place of one that was synced: what it lacks may have been deleted in it
         }
         let head = Head { point: Some(id), ..self.records.head()? };
         self.records.commit(Change { log: vec![syncia_core::LogOp::Pass(id)], head, ..Change::default() })?;
@@ -322,15 +348,27 @@ impl Place {
     /// Whether there is anything to look at, after the system named something.
     pub fn differs(&mut self) -> Result<bool> {
         self.gather()?;
+        self.still_there()?;
         Ok(self.all || !self.pending.is_empty())
+    }
+    /// A folder that is gone, or not mounted, says nothing about its files.
+    fn still_there(&self) -> Result<()> {
+        match Tree::open(&self.at).and_then(|now| now.id()) {
+            Ok(id) if id == self.id => Ok(()),
+            Ok(_) => Err(Error::new(format!("{} is another folder now", self.at.display()))),
+            Err(e) => Err(Error::new(format!("{} is not there: {e}", self.at.display()))),
+        }
     }
     fn try_changes(&mut self) -> Result<Changes> {
         self.gather()?;
         let pending = std::mem::take(&mut self.pending);
         if std::mem::take(&mut self.all) {
             self.recent.clear();
-            return Ok(Changes::All(self.root.list(b"")?.iter().map(|p| Path::new(p)).collect()));
+            let all = self.root.list(b"")?.iter().map(|p| Path::new(p)).collect();
+            self.still_there()?;
+            return Ok(Changes::All(all));
         }
+        self.still_there()?;
         Ok(Changes::Some(pending.into_iter().collect()))
     }
 
@@ -486,12 +524,18 @@ impl Disk for Place {
         self.keep_error(r)
     }
     fn stat(&mut self, at: &At) -> Res<Option<Sig>> {
-        let r = self.find(at).and_then(|(tree, path)| tree.stat(&path));
+        let mut r = self.find(at).and_then(|(tree, path)| tree.stat(&path));
+        if let (At::Live(_), Ok(None)) = (at, &r) {
+            r = self.still_there().map(|_| None)
+        }
         let unlike = Sig { size: 0, modified: 0, changed: 0, file: 0 };
         self.answer(at, r, |seen| seen.map(|s| s.sig.unwrap_or(unlike)))
     }
     fn look(&mut self, at: &At) -> Res<Option<Seen>> {
-        let r = self.steady(at).map(|x| x.map(|(sig, body, _)| Seen { sig, hash: body.hash() }));
+        let mut r = self.steady(at).map(|x| x.map(|(sig, body, _)| Seen { sig, hash: body.hash() }));
+        if let (At::Live(_), Ok(None)) = (at, &r) {
+            r = self.still_there().map(|_| None)
+        }
         self.readable(at, &r);
         if let (At::Live(path), Ok(Some(Seen { sig: None, .. }))) = (at, &r) {
             self.pending.insert(path.clone()); // a further look is needed, even if no event says so
