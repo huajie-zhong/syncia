@@ -43,11 +43,12 @@ Same protocol, same mistakes, on the same machine (4 cores). "Counter bug": comp
 
 ## Mistakes made on purpose
 
-**44 entries by hand** (`mutations.rs`), 36 found by a fresh search within 3 million runs each. The other 8:
+**46 entries by hand** (`mutations.rs`), 36 found by a fresh search within 3 million runs each. The other 10:
 
 | Not found | Why |
 |---|---|
-| `count`, `open`, `decided` | Real holes that the random search reaches rarely or never. TLC, one in about 20 million runs, and Proptest found them; a kept case catches each now |
+| `count`, `decided`, `teach`, `open+teach` | Real holes that the random search reaches rarely or never. TLC found the first, Proptest the second, runs of 10 to 20 million the others; a kept case catches each now |
+| `open` | A second rule stops the damage: learned deletions are flushed at once |
 | `reuse`, `trust` | A second check stops the damage. With both checks off, `count+trust` and `reuse+trust` are found |
 | `choice`, `choice+trust` | The next sync makes a checkpoint anyway; until then the result is the decision or a card |
 | `putback` | Found once by an earlier version. Since recovery records every durable batch, no way to it is known |

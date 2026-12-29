@@ -1,0 +1,8 @@
+# mistake: absent
+# laptop 1, path 1: 2 deleted, nobody deleted that version (Proptest)
+save 0 1 New
+sync
+restore 1 0
+sync @7 save 1 0 New @7 cut
+restore 1 1
+sync @0 power 0 2 0 false

@@ -20,20 +20,26 @@ pub const ALL: &[(&str, &str)] = &[
     ("unsaid", "a confirmed version that both laptops lost in power cuts is dropped without a word (found by this search)"),
     ("firstout", "recovery looks only at the last batch when a file is missing; an earlier one may have been interrupted (found by this search)"),
     ("putback", "a file put back to the agreed content after something else was offered counts as unchanged (found by this search)"),
-    ("trust", "the receiver replaces its own agreed version, whatever version the batch names"), ("count+trust", ""), ("reuse+trust", ""), ("choice+trust", ""),
+    ("trust", "the receiver replaces its own agreed version, whatever version the batch names"), ("count+trust", ""), ("reuse+trust", ""), ("choice+trust", ""), ("open+teach", ""),
     ("slots", "after the records are lost, a file that an interrupted swap had taken out is not mentioned (found by this search)"),
     ("local", "a new file that was deleted before it was sent leaves no trace, so a restored disk brings it back (found by TLC)"),
     ("doubt", "a file that a power cut set back or damaged is copied as new when records do not fit together (found by this search)"),
     ("merge", "each laptop keeps only its own memory of deleted files when records do not fit, so a second restore brings one back (found by this search)"),
     ("open", "a laptop that never got the answer to its last batch trusts its own memory of deleted files (found by this search)"),
     ("decided", "the laptop whose version lost a decision does not remember that, so it copies the version back after a restore (found by Proptest)"),
+    ("teach", "a deletion learned from the other laptop is not flushed, so a power cut forgets it (found by this search)"),
+    ("absent", "a new file that a power cut took away counts as deleted, because the last comparison said \"agreed: none\" (found by Proptest)"),
+    ("settlefirst", "a reconcile starts before earlier landings are flushed, so a power cut takes away a file that the records already call new (found by this search)"),
+    ("offered", "recovery lands a file again that was deleted after it had landed, although the deletion was already offered (found by Proptest)"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
 ];
 
 /// Not found by a fresh search of 2 million runs, and why. `mutants` fails if any other mistake is missed.
 pub const SURVIVE: &[(&str, &str)] = &[
     ("count", "a real hole that needs about 12 events; TLC finds it in seconds, and cases/count-1.txt keeps it"),
-    ("open", "a real hole, about one in 20 million random runs; cases/open-1.txt keeps it"),
+    ("open", "learned deletions are flushed at once now; without that, cases/open-1.txt shows it"),
+    ("open+teach", "a real hole, about one in 10 million random runs; cases/open-1.txt keeps it"),
+    ("teach", "a real hole, about one in 10 million random runs; cases/teach-1.txt keeps it"),
     ("decided", "a real hole that Proptest finds in seconds, hunt.rs rarely; cases/decided-1.txt keeps it"),
     ("reuse", "the receiver still compares its file with the version the batch names; without that, reuse+trust is found"),
     ("trust", "checkpoints already tell that the agreed versions are equal; without them, count+trust is found"),

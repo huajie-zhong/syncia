@@ -96,14 +96,16 @@ impl Oracle {
         if b >= GARBAGE && !self.all[v as usize].joined { return Err(format!("damaged content spread to laptop {l}, path {p}")) }
         if a < GARBAGE && !self.follows(v, now, l) { return Err(match (a, self.from(now, v)) { (0, true) => format!("deleted file came back on laptop {l}, path {p}: content {b}"), (_, true) => format!("laptop {l}, path {p} was set back from {a} to the older {b}"), _ => format!("laptop {l}, path {p}: {a} silently replaced by {b}, which was not made from it") }) }
         if a != 0 && !kept(a) { return Err(format!("laptop {l}, path {p}: old version {a} was not kept")) }
-        self.side[l].now[p] = v; self.all[v as usize].seen[l] = true; Ok(())
+        self.carry(l, p, now, v); self.side[l].now[p] = v; self.all[v as usize].seen[l] = true; Ok(())
     }
+    /// v rightly takes the place of `now`, in which a person had already replaced the confirmed version: from here on v is the one that must not disappear.
+    fn carry(&mut self, l: usize, p: usize, now: u16, v: u16) { if let Some(x) = self.side[l].promised[p] { if self.covers(now, x) && !self.covers(v, x) { self.side[l].promised[p] = Some(v) } } }
     /// Nothing is being swapped on l: a missing file now means a deletion.
     pub fn missing(&mut self, l: usize, p: usize, kept: impl Fn(u8) -> bool) -> Result<(), String> {
         let now = self.side[l].now[p]; let a = self.content(now); if a == 0 { return Ok(()) }
         let Some(v) = (0..self.all.len() as u16).rev().find(|&v| self.content(v) == 0 && self.all[v as usize].seen[1 - l] && (self.follows(v, now, l) || a >= GARBAGE && self.follows(v, self.all[now as usize].parents[0], l))) else { return if a >= GARBAGE { if let Some(v) = (0..self.all.len() as u16).rev().find(|&v| { let x = &self.all[v as usize]; x.path == p && x.content == 0 && x.seen[1 - l] }) { self.side[l].now[p] = v } Ok(()) } else { Err(format!("laptop {l}, path {p}: {a} deleted, nobody deleted that version")) } };
         if a < GARBAGE && !kept(a) { return Err(format!("laptop {l}, path {p}: deleted version {a} was not kept")) }
-        self.side[l].now[p] = v; self.all[v as usize].seen[l] = true; Ok(())
+        self.carry(l, p, now, v); self.side[l].now[p] = v; self.all[v as usize].seen[l] = true; Ok(())
     }
     /// The sender was told "the other laptop has it".
     pub fn promise(&mut self, l: usize, p: usize, t: Tag) { let (v, now) = (self.lift(t.0, 1 - l), self.side[l].now[p]); self.side[l].promised[p] = Some(if self.content(v) == self.content(now) { now } else { v }) }

@@ -1,0 +1,7 @@
+# mistake: settlefirst
+# laptop 1, path 1: 2 deleted, nobody deleted that version
+save 1 1 New
+sync @11 save 0 1 New
+sync @5 power 0 1 1 false
+restore 0 0
+sync @11 power 1 2 1 false
