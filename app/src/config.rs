@@ -13,6 +13,7 @@ pub struct Config {
 pub struct Pair {
     /// The laptop that showed the code leads. This decides nothing that a person would notice.
     pub leader: bool,
+    #[serde(with = "wrapped")]
     pub key: Key,
     /// Where the other laptop was last.
     pub address: Option<SocketAddr>,
@@ -20,6 +21,19 @@ pub struct Pair {
 impl Pair {
     pub fn side(&self) -> Side {
         if self.leader { Side::Leader } else { Side::Follower }
+    }
+}
+/// On Windows the key is encrypted for this user. Elsewhere only the rights of the file protect it.
+mod wrapped {
+    use crate::{link::Key, setup};
+    use serde::{de::Error as _, ser::Error as _, Deserialize, Deserializer, Serialize, Serializer};
+    pub fn serialize<S: Serializer>(key: &Key, s: S) -> Result<S::Ok, S::Error> {
+        setup::wrap(key).map_err(S::Error::custom)?.serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Key, D::Error> {
+        let bytes = Vec::<u8>::deserialize(d)?;
+        let key = setup::unwrap(&bytes).map_err(|e| D::Error::custom(format!("the key cannot be read, so connect the laptops again with `syncia pair`: {e}")))?;
+        key.try_into().map_err(|_| D::Error::custom("the key is damaged"))
     }
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

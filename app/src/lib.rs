@@ -4,3 +4,4 @@ pub mod daemon;
 pub mod folder;
 pub mod link;
 pub mod pair;
+pub mod setup;

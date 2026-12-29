@@ -70,8 +70,7 @@ class Machine(Laptop):
         shutil.copy(vm.VM + '/vars.fd', self.dir + '/vars.fd'); vm.sh('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', vm.VM + '/windows.qcow2', '-F', 'qcow2', self.dir + '/disk.qcow2')
         self.boot(); self.ssh('attrib -R C:\\syncia\\*.*'); vm.sh('scp', *vm.SSH, '-P', str(2230 + i), exe, HERE + '/agent.py', HERE + '/../compare/compare.py', 'Administrator@127.0.0.1:C:/syncia/')
         if os.path.basename(exe) != 'syncia.exe': raise SystemExit('the program must be named syncia.exe')
-        self.ssh(f"powershell -NoProfile -Command \"$a = Get-NetAdapter | Where-Object MacAddress -eq '52-54-00-09-00-0{i + 1}'; New-NetIPAddress -InterfaceIndex $a.ifIndex -IPAddress {self.address} -PrefixLength 24 | Out-Null; "
-                 f"New-NetFirewallRule -DisplayName syncia -Program C:\\syncia\\syncia.exe -Action Allow | Out-Null\""); self.agent()
+        self.ssh(f"powershell -NoProfile -Command \"$a = Get-NetAdapter | Where-Object MacAddress -eq '52-54-00-09-00-0{i + 1}'; New-NetIPAddress -InterfaceIndex $a.ifIndex -IPAddress {self.address} -PrefixLength 24 | Out-Null\""); self.ssh('C:\\syncia\\syncia.exe setup'); self.agent()
     def boot(self):
         self.q = subprocess.Popen(['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '1536', '-drive', f'if=pflash,format=raw,readonly=on,file={vm.OVMF}', '-drive', f'if=pflash,format=raw,file={self.dir}/vars.fd',
             '-drive', f'if=none,id=sys,file={self.dir}/disk.qcow2,format=qcow2,discard=unmap,cache=none', '-device', 'ide-hd,drive=sys,bus=ide.0,bootindex=1',

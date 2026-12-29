@@ -3,15 +3,16 @@ use syncia::{
     config::{self, Config, FolderConfig, Pair},
     daemon::{self, Ask, Shown, Status},
     link::PORT,
-    pair as pairing,
+    pair as pairing, setup,
 };
 
 const HELP: &str = "\
+syncia setup [undo]            once on Windows: firewall and start at logon
 syncia pair                    show a code for the other laptop
 syncia pair <code> [address]   type that code here
 syncia add <name> <folder>     sync this folder with the one of the same name on the other laptop
 syncia remove <name>           stop syncing it; no file is touched
-syncia run                     sync until `syncia stop`
+syncia start                   sync until `syncia stop`; `syncia run` does it in this console
 syncia status [--json]
 syncia now                     sync everything now, and say when it is safe to switch
 syncia answer <number> here|there   which version of a file to keep; the other one goes to history
@@ -39,12 +40,27 @@ fn command(args: &[&str]) -> io::Result<u8> {
     let running = || daemon::ask::<Status>(&home, &Ask::Status);
     match args {
         ["run"] | ["run", "--port", _] => {
-            if running()?.is_some() {
-                return error("Syncia is running already");
-            }
             let port = args.get(2).map(|p| p.parse().map_err(io::Error::other)).transpose()?;
             daemon::run(&home, port)?
         }
+        ["start"] => {
+            if running()?.is_none() {
+                setup::start()?;
+                let start = Instant::now();
+                while running()?.is_none() {
+                    if start.elapsed() > Duration::from_secs(10) {
+                        return error(daemon::stopped(&home).unwrap_or("Syncia did not start".into()));
+                    }
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+            }
+        }
+        ["setup"] => {
+            setup::setup()?;
+            println!("The other laptop can reach this one, and Syncia starts when you log on.")
+        }
+        ["setup", "undo"] => setup::undo()?,
+        ["setup", what @ ("firewall" | "nofirewall")] => setup::firewall(*what == "firewall")?,
         ["pair", rest @ ..] => {
             if running()?.is_some() {
                 return error("first `syncia stop`");
@@ -54,6 +70,9 @@ fn command(args: &[&str]) -> io::Result<u8> {
             }
             let (leader, (key, at)) = match rest {
                 [] | ["--port", _] => {
+                    if rest.is_empty() && !setup::allowed()? {
+                        return error("first `syncia setup`");
+                    }
                     let port = rest.get(1).map(|p| p.parse().map_err(io::Error::other)).transpose()?;
                     let shown = pairing::Shown::new(port.unwrap_or(PORT))?;
                     println!("On the other laptop: syncia pair {}", shown.code());
@@ -140,11 +159,14 @@ fn address(text: &str) -> io::Result<SocketAddr> {
     }
 }
 fn needs<T>(answer: Option<T>) -> io::Result<T> {
-    answer.ok_or_else(|| io::Error::other("Syncia is not running: `syncia run`"))
+    answer.ok_or_else(|| {
+        let why = config::home().ok().and_then(|home| daemon::stopped(&home)).map_or(String::new(), |why| format!(" It stopped: {why}"));
+        io::Error::other(format!("Syncia is not running: `syncia start`.{why}"))
+    })
 }
 fn restart(running: &Option<Status>) {
     if running.is_some() {
-        println!("This counts after `syncia stop` and `syncia run`.")
+        println!("This counts after `syncia stop` and `syncia start`.")
     }
 }
 /// Files that only one laptop has are one question if there are several: a folder that was deleted, for example.

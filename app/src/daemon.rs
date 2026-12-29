@@ -79,8 +79,23 @@ impl Shown {
     }
 }
 
-/// Runs until somebody asks it to stop.
+/// Runs until somebody asks it to stop. If it cannot, the file `stopped` says why.
 pub fn run(home: &File, port: Option<u16>) -> io::Result<()> {
+    let why = home.join("stopped");
+    let _ = std::fs::remove_file(&why);
+    run_until(home, port).inspect_err(|e| drop(std::fs::write(why, e.to_string())))
+}
+/// Why it is not running, as far as it knew.
+pub fn stopped(home: &File) -> Option<String> {
+    std::fs::read_to_string(home.join("stopped")).ok()
+}
+fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
+    if ask::<Status>(home, &Ask::Status)?.is_some() {
+        return Err(io::Error::other("Syncia is running already"));
+    }
+    if port.is_none() && !crate::setup::allowed()? {
+        return Err(io::Error::other("first `syncia setup`"));
+    }
     let config = Config::load(home)?;
     let pair = config.pair.clone().ok_or_else(|| io::Error::other("not connected with another laptop yet: `syncia pair`"))?;
     let start = Instant::now();

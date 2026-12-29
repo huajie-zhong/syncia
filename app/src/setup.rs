@@ -1,0 +1,138 @@
+//! What Windows needs once: rules in its firewall, before anything listens, or its own question could create rules that
+//! block; and the start at logon. On Linux nothing is needed.
+use std::{io, path::PathBuf};
+
+/// The program with the window, or without one: `synciad` is the same as `syncia run`, and has no console.
+pub fn program(name: &str) -> io::Result<PathBuf> {
+    Ok(std::env::current_exe()?.with_file_name(name).with_extension(std::env::consts::EXE_EXTENSION))
+}
+/// Starts Syncia, so that it goes on without this console.
+pub fn start() -> io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut c = Command::new(program("synciad")?);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    c.spawn().map(drop)
+}
+
+#[cfg(unix)]
+mod system {
+    use super::*;
+    pub fn allowed() -> io::Result<bool> {
+        Ok(true)
+    }
+    pub fn firewall(_: bool) -> io::Result<()> {
+        Ok(())
+    }
+    pub fn setup() -> io::Result<()> {
+        Err(io::Error::other("only Windows needs this"))
+    }
+    pub fn undo() -> io::Result<()> {
+        setup()
+    }
+    pub fn wrap(key: &[u8]) -> io::Result<Vec<u8>> {
+        Ok(key.into())
+    }
+    pub fn unwrap(key: &[u8]) -> io::Result<Vec<u8>> {
+        Ok(key.into())
+    }
+}
+#[cfg(windows)]
+mod system {
+    use super::*;
+    use std::process::Command;
+    use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
+    };
+
+    const RULES: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
+    const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    /// Home and office networks, addresses that laptops give themselves, and those of providers and campus networks.
+    const NEAR: &str = "remoteip=localsubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10";
+
+    fn programs() -> io::Result<[PathBuf; 2]> {
+        Ok([program("syncia")?, program("synciad")?])
+    }
+    /// Both programs may be reached, and no rule says otherwise. Every user may read these rules.
+    pub fn allowed() -> io::Result<bool> {
+        let rules: Vec<String> = LOCAL_MACHINE.open(RULES).and_then(|k| Ok(k.values()?.filter_map(|(_, v)| String::try_from(v).ok()).collect())).map_err(io::Error::other)?;
+        let rules: Vec<String> = rules.into_iter().map(|r| r.to_lowercase()).filter(|r| r.contains("|active=true|") && r.contains("|dir=in|")).collect();
+        Ok(programs()?.iter().all(|at| {
+            let app = format!("|app={}|", at.display()).to_lowercase();
+            let has = |what: &str| rules.iter().any(|r| r.contains(&app) && r.contains(what));
+            has("|protocol=6|") && has("|protocol=17|") && !has("action=block|")
+        }))
+    }
+    /// Only an administrator may do this. `false` takes the rules away.
+    pub fn firewall(on: bool) -> io::Result<()> {
+        for at in programs()? {
+            let program = format!("program={}", at.display());
+            let netsh = |args: &[&str]| Command::new("netsh").args(["advfirewall", "firewall"]).args(args).arg(&program).output();
+            netsh(&["delete", "rule", "name=all"])?; // it fails if there is none
+            for protocol in ["protocol=TCP", "protocol=UDP"].iter().filter(|_| on) {
+                let out = netsh(&["add", "rule", "name=Syncia", "dir=in", "action=allow", "profile=private,public", protocol, NEAR])?;
+                if !out.status.success() {
+                    return Err(io::Error::other(String::from_utf8_lossy(&out.stdout).trim().to_string()));
+                }
+            }
+        }
+        Ok(())
+    }
+    /// The same program again, after Windows has asked the person.
+    fn as_administrator(what: &str) -> io::Result<()> {
+        let at = program("syncia")?.display().to_string().replace('\'', "''");
+        let line = format!("Start-Process -FilePath '{at}' -ArgumentList 'setup','{what}' -Verb RunAs -Wait -WindowStyle Hidden");
+        Command::new("powershell").args(["-NoProfile", "-Command", &line]).status().map(drop)
+    }
+    pub fn setup() -> io::Result<()> {
+        if !allowed()? && (firewall(true).is_err() || !allowed()?) {
+            as_administrator("firewall")?;
+            if !allowed()? {
+                return Err(io::Error::other("Windows' firewall has no rule for Syncia, so the other laptop could not reach this one"));
+            }
+        }
+        let start = format!("\"{}\"", program("synciad")?.display());
+        CURRENT_USER.create(RUN).and_then(|k| k.set_string("Syncia", &start)).map_err(io::Error::other)
+    }
+    pub fn undo() -> io::Result<()> {
+        if let Ok(key) = CURRENT_USER.create(RUN) {
+            let _ = key.remove_value("Syncia"); // it may not be there
+        }
+        if firewall(false).is_err() || allowed()? {
+            as_administrator("nofirewall")?
+        }
+        Ok(())
+    }
+
+    type Crypt = unsafe extern "system" fn(*const CRYPT_INTEGER_BLOB, *mut CRYPT_INTEGER_BLOB) -> i32;
+    fn crypt(bytes: &[u8], f: Crypt) -> io::Result<Vec<u8>> {
+        let from = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr() as _ };
+        let mut to = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+        // SAFETY: both structures live until the call is over, and Windows allocates what it returns.
+        unsafe {
+            if f(&from, &mut to) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let out = std::slice::from_raw_parts(to.pbData, to.cbData as usize).to_vec();
+            LocalFree(to.pbData as _);
+            Ok(out)
+        }
+    }
+    unsafe extern "system" fn protect(from: *const CRYPT_INTEGER_BLOB, to: *mut CRYPT_INTEGER_BLOB) -> i32 {
+        CryptProtectData(from, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, to)
+    }
+    unsafe extern "system" fn unprotect(from: *const CRYPT_INTEGER_BLOB, to: *mut CRYPT_INTEGER_BLOB) -> i32 {
+        CryptUnprotectData(from, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, to)
+    }
+    /// Only this user on this laptop can read it again.
+    pub fn wrap(key: &[u8]) -> io::Result<Vec<u8>> {
+        crypt(key, protect)
+    }
+    pub fn unwrap(key: &[u8]) -> io::Result<Vec<u8>> {
+        crypt(key, unprotect)
+    }
+}
+pub use system::*;
