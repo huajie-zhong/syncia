@@ -115,14 +115,13 @@ pub struct Tree {
     handle: File,
     /// Written or moved since the last flush.
     files: BTreeSet<Vec<u8>>,
-    changed: bool,
 }
 
 impl Tree {
     pub fn open(at: &Path) -> Result<Self> {
         let handle = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(SHARE_ALL).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(at)?;
         let top = PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&name_of(&handle)?));
-        Ok(Tree { top, handle, files: BTreeSet::new(), changed: false })
+        Ok(Tree { top, handle, files: BTreeSet::new() })
     }
     pub fn device(&self) -> Result<u64> {
         let id: FILE_ID_INFO = info(&self.handle, FileIdInfo)?;
@@ -215,7 +214,6 @@ impl Tree {
             _ => {}
         }
         self.files.remove(path);
-        self.changed = true;
         Ok(())
     }
     /// Only if the folder is empty. If somebody looks into it just now, it stays.
@@ -258,15 +256,11 @@ impl Tree {
         Ok(Renamed::Yes)
     }
 
-    /// Everything written, moved or removed since the last time: the files one by one, then the disk's own cache once.
+    /// Everything written or moved since the last time. It leaves the disk's own cache with `flush_disk`.
     pub fn flush(&mut self) -> Result<()> {
-        let files = std::mem::take(&mut self.files);
-        if files.is_empty() && !std::mem::take(&mut self.changed) {
-            return Ok(());
-        }
-        for path in &files {
+        for path in std::mem::take(&mut self.files) {
             // A program may have it open and allow no writing. Its name is in the journal anyway.
-            let file = match self.file(path, FILE_WRITE_DATA | FILE_READ_ATTRIBUTES, SHARE_ALL) {
+            let file = match self.file(&path, FILE_WRITE_DATA | FILE_READ_ATTRIBUTES, SHARE_ALL) {
                 Ok(Some(file)) => file,
                 Ok(None) => continue,
                 Err(e) if only_this(&e) => continue,
@@ -279,11 +273,12 @@ impl Tree {
                 return Err(Error::new(format!("flushing failed: {r:#x}")));
             }
         }
-        self.flush_disk(b"flushed")
+        Ok(())
     }
-    fn flush_disk(&mut self, name: &[u8]) -> Result<()> {
+    /// Also flushes the journal, and with it every name. Only in Syncia's own folder.
+    pub fn flush_disk(&mut self) -> Result<()> {
         use io::Write;
-        let mut file = File::create(self.full(name))?;
+        let mut file = File::create(self.full(b"flushed"))?;
         file.write_all(b"x")?;
         Ok(file.sync_all()?)
     }
@@ -297,7 +292,7 @@ impl Tree {
             patiently(PATIENCE * 5, || fs::rename(&from, &to))?;
             from = to
         }
-        self.flush_disk(b"pad.200")
+        self.flush_disk()
     }
 
     /// Every ordinary file below `path`, in no order.

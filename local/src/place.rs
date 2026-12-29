@@ -146,13 +146,14 @@ impl Place {
                 self.records.row(path).map(|row| before(row.seen))
             }
             (Err(e), _) if e.one_file => Ok(before(None)),
-            (r, At::Live(path)) => {
-                self.denied.remove(path);
-                r
-            }
             (r, _) => r,
         };
         self.keep_error(r.map_err(|e| Error { what: format!("{at:?}: {e}"), ..e }))
+    }
+    fn readable<T>(&mut self, at: &At, r: &Result<T>) {
+        if let (At::Live(path), Ok(_)) = (at, r) {
+            self.denied.remove(path);
+        }
     }
     fn keep_error<T>(&self, r: Result<T>) -> Res<T> {
         let mut error = self.error.borrow_mut();
@@ -171,7 +172,8 @@ impl Place {
 
     fn flush_files(&mut self) -> Result<()> {
         self.root.flush()?;
-        self.side.flush()
+        self.side.flush()?;
+        self.side.flush_disk()
     }
     /// The signature, if any later write would give another one.
     fn settled(&self, sig: Sig) -> Result<Option<Sig>> {
@@ -377,6 +379,7 @@ impl Disk for Place {
     }
     fn look(&mut self, at: &At) -> Res<Option<Seen>> {
         let r = self.steady(at).map(|x| x.map(|(sig, body, _)| Seen { sig, hash: body.hash() }));
+        self.readable(at, &r);
         self.answer(at, r, |seen| seen)
     }
     fn read(&mut self, at: &At) -> Res<Option<Body>> {
@@ -384,6 +387,7 @@ impl Disk for Place {
             Ok(None) => self.steady(at).map(|x| x.filter(|x| x.2).map(|x| x.1)),
             known => known,
         };
+        self.readable(at, &r);
         self.answer(at, r, |_| None)
     }
     fn write(&mut self, at: &At, body: &Body) -> Res<()> {
@@ -403,6 +407,11 @@ impl Disk for Place {
     }
     fn rename(&mut self, from: &At, to: &At) -> Res<Moved> {
         let r = self.try_rename(from, to);
+        if let (At::Live(path), Ok(Moved::Busy)) = (from, &r) {
+            self.denied.insert(path.clone());
+        } else {
+            self.readable(from, &r)
+        }
         self.keep_error(r)
     }
     fn remove(&mut self, at: &At) -> Res<()> {

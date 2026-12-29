@@ -22,14 +22,15 @@ jobs:
   windows:
     if: github.event_name == 'push'
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with: { path: "~/.cargo/registry\ntarget", key: "windows-${{ hashFiles('Cargo.lock') }}" }
-      - run: cargo test --release -p syncia-local -- --nocapture --test-threads 1
       - run: cargo test --release -p syncia-local --test two_folders speed -- --ignored --nocapture
         env: { FILES: "3000" }
+      - run: cargo test --release -p syncia-local -- --nocapture --test-threads 1
+        env: { SEEDS: "12" }
   deep:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest

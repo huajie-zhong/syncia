@@ -202,6 +202,10 @@ impl Tree {
         Ok(())
     }
 
+    /// `flush` did it.
+    pub fn flush_disk(&mut self) -> Result<()> {
+        Ok(())
+    }
     /// ext4 keeps what was flushed once (measured, `tools/powercut`).
     pub fn harden(&mut self) -> Result<()> {
         Ok(())
