@@ -32,6 +32,7 @@ ALL = [
     ("large-in-shut-folder", "simulator", [(LARGE, "            Err(e) if e.one_file => Ok(None),\n            other => other,", "            other => other,")]),
     ("list-in-round", "simulator", [(FOLDER, "if place.open_rows() != self.left || check(place.new_rules(&self.left), &mut self.error)? {", "if place.open_rows() != self.left {")]),
     ("save-in-same-tick", "simulator", [(PLACE, "now.filter(|n| sure && Sig {", "now.filter(|n| (sure || true) && Sig {")]),
+    ("pack-not-flushed", "planted: real power cuts showed it", [(PLACE, "self.keep_error(large.and_then(|_| self.packs.flush()))", "self.keep_error(large)")]),
     ("log-not-safe", "simulator", [(PLACE, "            self.records.flush()?;\n            self.side.harden(pads)?;\n            self.records.shorten()?;", "            self.records.shorten()?;")]),
     ("slow-looks-dead", "simulator", [("app/src/hub.rs", "            open.conn.push(Class::Control, 0, vec![PONG])\n        }\n    }\n    fn proved", "        }\n    }\n    fn proved")]),
 ]

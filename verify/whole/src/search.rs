@@ -73,12 +73,15 @@ fn stories() -> Vec<Vec<(u32, Op)>> {
 }
 /// Every story on every pair of systems, and before every call: the program ends (if the call changes something, as
 /// otherwise the disk is the same as after the one before), the power fails and leaves this or that, or the call fails.
-pub fn every() -> Vec<Case> {
+/// `others`: not a fault then, but a person or program does something on either laptop with the file or folder that the
+/// story is about, or the network goes.
+pub fn every(others: bool) -> Vec<Case> {
     const READS: &[&str] = &["boot", "canonicalize", "clone", "exists", "info", "list", "lock", "metadata", "name", "open", "read", "stat", "watch"];
     let mut out = vec![];
     for steps in stories() { for windows in [[false, false], [true, true], [false, true], [true, false]] {
         let case = Case { windows, steps: steps.clone(), seed: 0 };
         out.push(case.clone());
+        let (p, dir) = steps.iter().rev().find_map(|s| match s.1 { Save { p, .. } | Delete { p, .. } | Open { p, .. } => Some(p), _ => None }).map_or(("a", "d"), |p| (p, if p.contains('/') { "d" } else { p }));
         let Ok(o) = run(&case, false) else { continue };
         let changes: Vec<bool> = o.log.iter().map(|c| !READS.contains(&c.1)).collect();
         for (at, &(l, _)) in o.log.iter().enumerate() {
@@ -86,6 +89,12 @@ pub fn every() -> Vec<Case> {
             let i = o.steps.iter().rposition(|&s| s <= at).map_or(0, |i| i + 1);
             let after = (at - i.checked_sub(1).map_or(0, |i| o.steps[i])) as u32;
             let mut add = |op| { let mut c = case.clone(); if let Some(next) = c.steps.get_mut(i).filter(|s| s.0 != u32::MAX) { next.0 = next.0.saturating_sub(after) } c.steps.insert(i, (after, op)); out.push(c) };
+            if others {
+                // Before calls that only read, the same as before the next one that changes something, but for the reader itself.
+                for l in 0..2 { for op in [Save { l, p, how: How::Over }, Save { l, p, how: How::New }, Delete { l, p }, Move { l, p, to: "c" }, Open { l, p, kind: false }, Shut { l, p: dir }] { add(op) } }
+                for op in [Cut, Hush, Sleep { l, seconds: 100 }] { add(op) }
+                continue
+            }
             add(Fail { l });
             if changes[at] { add(Kill { l }); for names in [0, 4, 8] { for blocks in [0, 8] { add(Power { l, names, blocks }) } } }
         }
