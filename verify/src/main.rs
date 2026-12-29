@@ -1,6 +1,6 @@
 //! verify quick | deep [seconds] | mutants | hunt <mistake|correct> [seed] [runs] | explore <mistake|correct> [theme|each] [depth] [states] | replay <file|events> [mistake] | record <mistake> <seed>
 use std::{fs, time::Instant};
-use verify::{cases::{self, known}, events::Event, explore, hunt, mutations, sim::World};
+use verify::{cases::{self, known}, events::Event, explore, hunt, guide, mutations, sim::World};
 fn text(e: &[Event], sep: &str) -> String { e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(sep) }
 fn keep(e: &[Event], why: &str, bug: &str) -> String { let name = if bug.is_empty() { "correct" } else { bug }; let mut n = 1; let f = loop { let f = format!("cases/{name}-{n}.txt"); if !std::path::Path::new(&f).exists() { break f } n += 1 }; fs::write(&f, format!("# mistake: {name}\n# {why}\n{}\n", text(e, "\n"))).unwrap(); f }
 /// One seed range per thread. Prints and keeps what it finds.
@@ -16,6 +16,15 @@ fn every(bug: &'static str, only: &str, depth: Option<usize>, most: usize) -> bo
         match r { None => println!("{name:16} every order, {:12} nothing up to {d} events, {n} states, {:.1} s", t.0, s.elapsed().as_secs_f32()), Some((e, why)) => { found = true; println!("{name:16} every order, {:12} found, {} events, {n} states, {:.1} s: {why}\n                 {}", t.0, e.len(), s.elapsed().as_secs_f32(), text(&e, ", ")); if bug.is_empty() { println!("                 kept as {}", keep(&e, &why, bug)) } else { return true } } } }
     found
 }
+/// The same mistakes for every search, one thread each, equal time. `list`: tuning, heldout, or names with commas.
+fn bench(list: &str, secs: u64, seeds: u64, threads: u64) -> bool {
+    let bugs: Vec<&'static str> = match list { "tuning" => mutations::ALL.iter().step_by(3).map(|m| m.0).collect(), "heldout" => mutations::ALL.iter().enumerate().filter(|x| x.0 % 3 != 0).map(|m| m.1.0).collect(), l => l.split(',').map(known).collect() };
+    let jobs: Vec<_> = bugs.iter().flat_map(|&b| (0..seeds).flat_map(move |s| guide::HOWS.map(|h| (b, s, h.1)))).collect(); let next = std::sync::atomic::AtomicUsize::new(0); let done = std::sync::Mutex::new(vec![]); let end = std::time::Duration::from_secs(secs);
+    std::thread::scope(|s| for _ in 0..threads { s.spawn(|| loop { let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed); let Some(&(b, seed, h)) = jobs.get(i) else { break }; let (_, t, r) = guide::search(h, b, 1000 + seed, end, 12); done.lock().unwrap().push((b, h, r.map(|_| t.as_secs_f32()))) }); });
+    let done = done.into_inner().unwrap(); println!("{:14} {}", "", guide::HOWS.map(|h| format!("{:>16}", h.0)).join("")); let mut all = [0; 4]; let mut par = [0f32; 4];
+    for b in &bugs { let row: Vec<String> = guide::HOWS.iter().enumerate().map(|(i, h)| { let mut t: Vec<f32> = done.iter().filter(|d| d.0 == *b && d.1 == h.1).map(|d| d.2.unwrap_or(f32::INFINITY)).collect(); t.sort_by(f32::total_cmp); let n = t.iter().filter(|x| x.is_finite()).count(); all[i] += n; par[i] += t.iter().map(|x| x.min(secs as f32)).sum::<f32>(); let m = t[t.len() / 2]; format!("{:>16}", format!("{n}/{} {}", t.len(), if m.is_finite() { format!("{m:.2} s") } else { "-".into() })) }).collect(); println!("{b:14} {}", row.join("")) }
+    println!("{:14} {}", "found", all.map(|n| format!("{:>16}", format!("{n}/{}", bugs.len() as u64 * seeds))).join("")); println!("{:14} {}", "time used", par.map(|t| format!("{:>16}", format!("{t:.0} s"))).join("")); true
+}
 fn main() {
     let a: Vec<String> = std::env::args().collect(); let num = |i: usize| a.get(i).and_then(|x| x.parse::<u64>().ok()); let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
     let ok = match a.get(1).map_or("", |s| s.as_str()) {
@@ -24,6 +33,13 @@ fn main() {
         "mutants" => { let mut left = vec![]; for (m, what) in mutations::ALL { if !(random(m, 1, num(2).unwrap_or(1_500_000), threads) || every(m, "each", None, 1_500_000)) { left.push((m, what)) } } println!("{} of {} mistakes found. Not found: {left:?}", mutations::ALL.len() - left.len(), mutations::ALL.len()); left.iter().all(|m| mutations::SURVIVE.iter().any(|x| x.0 == *m.0)) }
         "hunt" => !random(known(&a[2]), num(3).unwrap_or(1), num(4).unwrap_or(1_000_000), threads),
         "explore" => !every(known(&a[2]), a.get(3).map_or("each", |s| s), num(4).map(|n| n as usize), num(5).unwrap_or(2_000_000) as usize),
+        "effective" => { for (name, aim) in [("swarm", false), ("aimed", true)] { println!("{name:8} {:26} {:>9} {:>9} {:>9}", "", "planned", "happened", "changed"); for (k, n) in guide::effective(aim, 1, num(2).unwrap_or(200_000), 12) { println!("{:8} {k:26} {:9} {:8.0}% {:8.0}%", "", n[0], 100.0 * n[1] as f64 / n[0].max(1) as f64, 100.0 * n[2] as f64 / n[0].max(1) as f64) } } true }
+        "stages" => { let end = std::time::Duration::from_secs(num(3).unwrap_or(10)); let list: Vec<&'static str> = if a[2] == "gaps" { mutations::GAPS.to_vec() } else { vec![known(&a[2])] };
+            for bug in list { let r: Vec<_> = std::thread::scope(|s| [guide::How::Swarm, guide::How::Feedback].map(|h| s.spawn(move || (h, guide::stages(bug, h, 3, end, 12)))).into_iter().map(|h| h.join().unwrap()).collect()); for (h, (n, x)) in r { println!("{bug:14} {:8} {n:9} runs: reached {}, activated {}, spread {}, noticed {}", if h == guide::How::Swarm { "swarm" } else { "directed" }, x[0], x[1], x[2], x[3]) } } true }
+        "bench" => bench(&a[2], num(3).unwrap_or(10), num(4).unwrap_or(5), threads),
+        "guided" => { let end = num(3).unwrap_or(60); let seed = num(4).unwrap_or(1); let how = guide::HOWS.iter().find(|h| h.0 == a[2]).expect("swarm, aimed, feedback or snapshot").1; let t = Instant::now();
+            let r: Vec<_> = std::thread::scope(|s| (0..threads).map(|i| s.spawn(move || guide::search(how, "", seed * 100 + i, std::time::Duration::from_secs(end), 12))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect()); println!("{} runs, {:.0} s", r.iter().map(|x| x.0).sum::<u64>(), t.elapsed().as_secs_f32());
+            for (_, d, x) in &r { if let Some((e, why)) = x { let (s, why) = hunt::small("", e, why); println!("{:.1} s, {} events made {}: {why}\n                 {}\n                 kept as {}", d.as_secs_f32(), e.len(), s.len(), text(&s, ", "), keep(&s, &why, "")) } } r.iter().all(|x| x.2.is_none()) }
         "record" => { let bug = known(&a[2]); let (_, r) = hunt::hunt(bug, num(3).unwrap_or(1), num(4).unwrap_or(3_000_000), 12, &std::sync::atomic::AtomicBool::new(false)); if let Some((_, e, why)) = r { println!("{}", keep(&e, &why, bug)) } true }
         "replay" => { let text = fs::read_to_string(&a[2]).unwrap_or_else(|_| a[2].replace(", ", "\n")); let mut w = World::new(known(a.get(3).map_or("correct", |s| s)));
             for l in text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) { w.apply(l.parse().unwrap()); println!("{l:44} files {:?} cards {:?} {}", [0, 1].map(|l| [0, 1].map(|p| w.d[l].live(p))), w.cards(), w.wrong.clone().unwrap_or_default()) }

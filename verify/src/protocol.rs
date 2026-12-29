@@ -153,14 +153,14 @@ fn recover(w: &mut World, l: usize) -> R<()> {
     if db.point.is_none() && !w.has("slots") { for (id, p) in w.d[l].outs() { if w.d[l].live(p) == 0 { db.rows[p].lost = w.d[l].get(Name::Out(id, p)); } } }      // records lost in the middle of a swap: nobody knows whether the file was being replaced or deleted, so it is shown
     let mut held = vec![]; let mut done = [false; PATHS]; let early = !w.has("late");
     if early { for k in &packs { if w.d[l].get(Name::Ready(k.id)).is_none() {                         // its swaps never began: prepare it again as a whole
-        for i in k.items.iter().filter(|i| !i.refused && i.blob.c != 0) { w.op(l)?; w.d[l].write(Name::New(k.id, i.p), i.blob) }
+        for i in k.items.iter() { if !w.pick("prep-refused", !i.refused && i.blob.c != 0, !i.refused || i.blob.c != 0) { continue } w.op(l)?; w.d[l].write(Name::New(k.id, i.p), i.blob) }
         w.op(l)?; w.d[l].write(Name::Ready(k.id), k.items[0].blob);
     } } }
     for p in 0..PATHS {
         let Some((id, i)) = packs.iter().rev().find_map(|k| k.items.iter().find(|i| i.p == p && !i.refused).map(|i| (k.id, *i))) else { continue };
         let live = w.d[l].live(p); let (new, out) = (Name::New(id, p), Name::Out(id, p)); let taken = w.d[l].get(out).is_some();
         let swapped = if w.has("noprep") { taken } else if i.blob.c != 0 { w.d[l].get(Name::Ready(id)).is_some() && w.d[l].get(new).is_none() } else { taken };
-        let came_out = w.d[l].get(out).map_or(0, |b| b.c); let torn = came_out >= GARBAGE && packs.iter().any(|k| k.items.iter().any(|x| x.p == p && x.blob.c == i.base));      // our own earlier landing, damaged
+        let came_out = w.d[l].get(out).map_or(0, |b| b.c); let own = |other: bool| packs.iter().any(|k| k.items.iter().any(|x| (x.p == p) != other && x.blob.c == i.base)); let torn = came_out >= GARBAGE && own(false); let torn = w.pick("torn-any", torn, came_out < GARBAGE && own(false)); let torn = w.pick("torn-other", torn, came_out >= GARBAGE && own(true));      // our own earlier landing, damaged
         if live == 0 && taken && came_out != i.base && !torn && !w.has("out") { w.op(l)?; w.d[l].rename(out, Name::Live(p), false); held.push((id, p)); continue }      // somebody's save came out, and the power went before it was put back
         let known = packs.iter().any(|k| k.items.iter().any(|x| x.p == p && (x.base == came_out || x.blob.c == came_out)));
         if live != 0 && live != i.blob.c && taken && !known && !torn && !w.has("ontop") { held.push((id, p)); continue }      // somebody's save came out, and after the power cut they saved again: still an edit of the old version
@@ -168,11 +168,11 @@ fn recover(w: &mut World, l: usize) -> R<()> {
         if !w.has("offered") && db.offer.as_ref().is_some_and(|o| o.id > id && o.notes.iter().any(|n| matches!(n, Note::Put(x) if x.p == p && x.base == i.blob.c && x.blob.c == live) || matches!(n, Note::Base(q, c) if *q == p && *c == live && live != i.blob.c))) { done[p] = true; continue }      // it had landed, and what is there now was made from it and already offered
         done[p] = true;
         let ours = packs.iter().any(|k| k.items.iter().any(|x| x.p == p && x.base == live)); 
-        let finish = if live == i.blob.c { false } else if w.has("overwrite") || live >= GARBAGE { true } else if swapped { false } else { if live == 0 { taken || i.base == 0 || w.has("missing") || !w.has("firstout") && packs.iter().any(|k| w.d[l].get(Name::New(k.id, p)).is_some() && (w.d[l].get(Name::Out(k.id, p)).is_some() || k.items.iter().any(|x| x.p == p && x.base == 0))) } else { ours } };
+        let finish = if live == i.blob.c { false } else if w.has("overwrite") || live >= GARBAGE { true } else if swapped { false } else { if live == 0 { w.pick("taken-and", taken || i.base == 0, taken && i.base == 0) || w.has("missing") || !w.has("firstout") && packs.iter().any(|k| w.d[l].get(Name::New(k.id, p)).is_some() && (w.d[l].get(Name::Out(k.id, p)).is_some() || k.items.iter().any(|x| x.p == p && x.base == 0))) } else { ours } };
         if finish {
             let there = |w: &World| w.d[l].get(Name::Live(p)).is_some(); let was = there(w);
             if i.blob.c != 0 && early && w.d[l].get(new).map_or(true, |b| b.c != i.blob.c) { w.op(l)?; w.d[l].write(new, i.blob) }      // from here on it is a swap like any other
-            if was && !there(w) && !w.has("nolook") { held.push((id, p)); continue }                             // deleted while recovery was running
+            if w.pick("gone-late", was && !there(w), false) && !w.has("nolook") { held.push((id, p)); continue }                             // deleted while recovery was running
             if there(w) {
                 w.op(l)?; if !there(w) { held.push((id, p)); continue } let to = if taken || w.has("kept") || !w.d[l].rename(Name::Live(p), out, false) { w.d[l].put_aside(Name::Live(p)) } else { out };
                 w.op(l)?; if w.d[l].get(to).map_or(0, |b| b.c) != live && !w.has("nolook") { w.op(l)?; w.d[l].rename(to, Name::Live(p), false); held.push((id, p)); continue }      // the same last look as in swap()
@@ -180,7 +180,7 @@ fn recover(w: &mut World, l: usize) -> R<()> {
             if i.blob.c != 0 { if !early { w.op(l)?; w.d[l].write(new, i.blob) } w.op(l)?; if !w.d[l].rename(new, Name::Live(p), w.has("nolook")) { held.push((id, p)) } }
         } else if live != i.blob.c && !swapped && !w.has("nobase") { held.push((id, p)) }
     }
-    for &(id, p) in &held { if db.recorded.contains(&id) && !w.has("mute") { let b = packs.iter().find(|k| k.id == id).unwrap().items.iter().find(|i| i.p == p).unwrap().blob; db.rows[p].hold((b.c != 0).then_some(b)) } }
+    for &(id, p) in &held { if db.recorded.contains(&id) && !w.has("mute") { let b = packs.iter().find(|k| k.id == id).unwrap().items.iter().find(|i| i.p == p).unwrap().blob; db.rows[p].hold(w.pick("hold-gone", b.c != 0, b.c == 0).then_some(b)) } }
     for &(id, p) in &held { let b = packs.iter().find(|k| k.id == id).unwrap().items.iter().find(|i| i.p == p).unwrap().blob; if b.c != 0 { db.rows[p].lost = Some(b) } }
     for k in &packs { if !db.recorded.contains(&k.id) { let items: Vec<Item> = k.items.iter().map(|i| Item { refused: i.refused || held.contains(&(k.id, i.p)), ..*i }).collect(); record(&mut db, l, &[], &items, k.id); db.offer = None } }
     if crashed && !w.has("noask") { for p in 0..PATHS {

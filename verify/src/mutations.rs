@@ -36,8 +36,13 @@ pub const ALL: &[(&str, &str)] = &[
     ("tell", "a deletion that changes no file on the other laptop is not told, so a restore brings the file back (found by this search)"),
     ("vanished", "a file that power cuts took from both laptops counts as agreed to be gone (found by this search)"),
     ("ontop", "a save after a power cut hides that an earlier one had stopped the batch (found by this search)"),
+    ("prep-refused", "recovery also prepares refused files and deletions (cargo-mutants)"), ("torn-any", "recovery takes any landed file in the slot for a damaged one (cargo-mutants)"), ("torn-other", "recovery compares a damaged file in the slot with batches of other paths (cargo-mutants)"),
+    ("taken-and", "recovery finishes a missing file only if it was taken out and is new (cargo-mutants)"), ("gone-late", "recovery does not notice a deletion made while it prepares the file (cargo-mutants)"), ("hold-gone", "recovery shows the wrong side on a card for a stopped batch (cargo-mutants)"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
 ];
+
+/// Changes by cargo-mutants in recovery that the tests did not notice.
+pub const GAPS: &[&str] = &["prep-refused", "torn-any", "torn-other", "taken-and", "gone-late", "hold-gone"];
 
 /// Not found by a fresh search of 2 million runs, and why. `mutants` fails if any other mistake is missed.
 pub const SURVIVE: &[(&str, &str)] = &[

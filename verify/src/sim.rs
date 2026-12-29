@@ -8,6 +8,7 @@ pub const START: [u8; PATHS] = [1, 0];
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct Blob { pub c: u8, pub tag: Tag }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)] pub enum Name { Live(usize), New(u32, usize), Out(u32, usize), Kept(u32), Ready(u32) }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)] enum Op { Write(Name, Blob), Move(Name, Name), Remove(Name) }
+thread_local! { pub static PROBE: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") }; pub static REACHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; pub static ACTIVE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
 type Files = BTreeMap<Name, Blob>;
 fn play(f: &mut Files, op: &Op) { match op { Op::Write(n, b) => { f.insert(*n, *b); } Op::Move(a, b) => if let Some(x) = f.remove(a) { f.insert(*b, x); }, Op::Remove(n) => { f.remove(n); } } }
 
@@ -47,14 +48,18 @@ pub type R<T> = Result<T, Stop>;
 pub struct World {
     pub d: [Disk; 2], pub oracle: Oracle, pub up: [bool; 2], pub crashed: [bool; 2], pub next: u32, pub wrong: Option<String>, pub bug: &'static str,
     torn: bool, fresh: u8, past: [Vec<Arc<(Disk, crate::oracle::Side, bool)>>; 2], pub ops: u32, plan: Vec<(u32, Fault)>, cut: bool, pub interrupted: bool, any: Blob, dead: [bool; 2], compared: (usize, Vec<(u16, u16)>), untold: Vec<(u32, usize, u16, u16)>, cuts: u8, at_flush: [(u32, Vec<u16>); 2],
+    /// Only for the guided searches: which places were passed, and which faults hit. Never part of the state.
+    pub watch: bool, pub passed: Vec<u32>, at: u32, pub hit: [u32; 2],
 }
 impl World {
     pub fn new(bug: &'static str) -> Self {
         let (oracle, tags) = Oracle::new(&START); let files: Files = tags.iter().enumerate().filter(|x| START[x.0] != 0).map(|(p, &tag)| (Name::Live(p), Blob { c: 1, tag })).collect();
         let first = oracle.side[0].now.clone(); let any = files[&Name::Live(0)]; let d = Disk { safe: files.clone(), files, log: vec![], db: vec![Db::start(PATHS)], packs: vec![], aside: 0, flushes: 0 };
-        World { d: [d.clone(), d], oracle, up: [true; 2], crashed: [false; 2], next: 1, wrong: None, bug, torn: false, fresh: 2, past: [vec![], vec![]], ops: 0, plan: vec![], cut: false, interrupted: false, any, dead: [false; 2], compared: (0, vec![]), untold: vec![], cuts: 0, at_flush: [(0, first.clone()), (0, first)] }
+        World { d: [d.clone(), d], oracle, up: [true; 2], crashed: [false; 2], next: 1, wrong: None, bug, torn: false, fresh: 2, past: [vec![], vec![]], ops: 0, plan: vec![], cut: false, interrupted: false, any, dead: [false; 2], compared: (0, vec![]), untold: vec![], cuts: 0, at_flush: [(0, first.clone()), (0, first)], watch: false, passed: vec![], at: 0, hit: [0; 2] }
     }
     pub fn has(&self, bug: &str) -> bool { !self.bug.is_empty() && self.bug.split('+').any(|b| b == bug) }
+    /// A planted mistake in one expression. Counts how often the place is reached, and how often the mistake makes a difference there.
+    pub fn pick<T: PartialEq>(&self, name: &str, right: T, wrong: T) -> T { if PROBE.get() == name { REACHED.set(REACHED.get() + 1); if right != wrong { ACTIVE.set(ACTIVE.get() + 1) } } if self.has(name) { wrong } else { right } }
     /// For the message "no file": no tag is meant.
     pub fn blank(&self) -> Blob { self.d.iter().flat_map(|d| d.files.values().chain(d.safe.values())).next().copied().unwrap_or(self.any) }
     pub fn id(&mut self) -> u32 { self.next += 1; self.next - 1 }
@@ -110,17 +115,21 @@ impl World {
     /// Nothing is being swapped on l. A missing file now means a deletion, unless Syncia itself shows the path as undecided.
     pub fn settled(&mut self, l: usize) { self.look(); for p in 0..PATHS { let row = &self.d[l].db().rows[p]; let unsure = row.agreed.is_none() || row.ask || row.card(); if self.d[l].live(p) == 0 && !unsure { let d = &self.d; let torn = self.torn; let r = self.oracle.missing(l, p, |c| d[0].has(c) || d[1].has(c) || torn); self.fail(r) } } }
     /// Before every operation of laptop `me`.
+    #[track_caller]
     pub fn op(&mut self, me: usize) -> R<()> {
         if self.dead[me] { return Err(Stop) }
+        if self.watch { let c = std::panic::Location::caller(); let at = c.line() << 8 ^ c.column(); let step = self.at.wrapping_mul(31) ^ at; self.passed.push(step); self.at = at }
         self.look(); let k = self.ops; self.ops += 1; let now: Vec<Fault> = self.plan.iter().filter(|f| f.0 == k).map(|f| f.1).collect();
-        for f in now { match f {
+        for f in now { if self.watch { let kind = match f { Fault::Cut => 1, Fault::Save { act, .. } => 2 + act as u32, Fault::Power { torn, .. } => 5 + torn as u32 }; let at = self.at; self.passed.push(at.wrapping_mul(131) ^ kind << 28); for t in self.sketch() { self.passed.push((t ^ kind).wrapping_mul(0x9E3779B1) ^ at) } } let before = self.watch.then(|| self.d.clone());
+            match f {
             Fault::Cut => { self.cut = true; self.interrupted = true }
             Fault::Save { l, p, act } => { self.interrupted = true; self.save(l, p, act) }
-            Fault::Power { l, files, db, torn } => { self.power(l, files, db, torn); self.cut = true; self.interrupted = true; if l == me { return Err(Stop) } }
-        } }
+            Fault::Power { l, files, db, torn } => { self.power(l, files, db, torn); self.cut = true; self.interrupted = true; if l == me { self.hit[0] += 1; self.hit[1] += 1; return Err(Stop) } }
+            } self.hit[0] += 1; if before.map_or(true, |b| b != self.d) || f == Fault::Cut { self.hit[1] += 1 } }
         Ok(())
     }
     /// A message from `me`: fails once the link is gone. The laptop finishes what it is doing until then.
+    #[track_caller]
     pub fn send(&mut self, me: usize) -> R<()> { self.op(me)?; if self.cut { Err(Stop) } else { Ok(()) } }
 
     // ---- events between synchronizations
@@ -131,6 +140,20 @@ impl World {
     pub fn lose_db(&mut self, l: usize) { self.d[l].db = vec![Db::empty(PATHS)]; self.d[l].packs.clear(); self.up[l] = false; self.crashed[l] = false; self.oracle.no_promise(l); self.oracle.excuse() }
     pub fn start(&mut self, plan: Vec<(u32, Fault)>) { self.plan = plan; self.ops = 0; self.cut = false; self.interrupted = false; self.dead = [false; 2] }
     pub fn retag(&mut self, l: usize, p: usize, tag: Tag) { let d = &mut self.d[l]; let c = d.live(p); for f in [&mut d.files, &mut d.safe] { if let Some(b) = f.get_mut(&Name::Live(p)) { if b.c == c { b.tag = tag } } } for o in &mut d.log { if let Op::Write(n, b) = o { if *n == Name::Live(p) && b.c == c { b.tag = tag } } } }
+    /// The state without version numbers and history: per laptop, and per laptop and path, only how things relate to each other.
+    pub fn sketch(&self) -> [u32; 2 + 2 * PATHS] {
+        let mut out = [0; 2 + 2 * PATHS]; let mut bits = |at: usize, v: &[(u32, u32)]| { let mut x = 0u32; for &(n, of) in v { debug_assert!(n < of); x = x.wrapping_mul(of).wrapping_add(n) } out[at] = x.wrapping_mul(8) + (at as u32 >= 2) as u32 };
+        for l in 0..2 { let (d, o) = (&self.d[l], &self.d[1 - l]); let (db, other) = (d.db(), o.db()); let last = d.packs.last();
+            let offer = db.offer.as_ref().map_or(0, |x| if Some(x.id) == other.point { 1 } else { 2 });
+            bits(l, &[(self.up[l] as u32, 2), (self.crashed[l] as u32, 2), (d.db_dirty() as u32, 2), (!d.log.is_empty() as u32, 2), (match db.point { None => 0, x if x == other.point => 1, Some(x) if other.chain.contains(&x) => 2, _ => 3 }, 4), (db.chain.iter().any(|c| other.chain.contains(c)) as u32, 2), (offer, 3), (d.packs.len().min(2) as u32, 3), (last.map_or(0, |k| 1 + k.1 as u32 + 2 * db.recorded.contains(&k.0.id) as u32), 5), (last.is_some_and(|k| d.get(Name::Ready(k.0.id)).is_some()) as u32, 2), (db.past.iter().any(|x| other.past.iter().all(|y| (x.0, x.1) != (y.0, y.1))) as u32, 2)]);
+            for p in 0..PATHS { let (r, live, theirs) = (&db.rows[p], d.live(p), o.live(p)); let yes = |b: bool| (b as u32, 2);
+                let item = d.packs.iter().rev().find_map(|k| k.0.items.iter().find(|i| i.p == p).map(|i| (k.0.id, i))); let spot = |n: Option<Name>| yes(n.is_some_and(|n| d.get(n).is_some()));
+                let offered = db.offer.as_ref().and_then(|x| x.notes.iter().find_map(|n| match n { crate::protocol::Note::Base(q, c) if *q == p => Some(1 + (*c == live) as u32), crate::protocol::Note::Put(i) if i.p == p => Some(3 + (i.blob.c == live) as u32), _ => None })).unwrap_or(0);
+                bits(2 + 2 * l + p, &[(if live == 0 { 0 } else if live >= GARBAGE { 1 } else if live == theirs { 2 } else { 3 }, 4), (match r.agreed { None => 0, Some(0) => 1, Some(c) if c == live => 2, _ => 3 }, 4), yes(r.card()), yes(r.ask), yes(r.lost.is_some()), yes(r.loses), yes(r.seen == live), yes(d.safe.get(&Name::Live(p)).map_or(0, |b| b.c) == live), yes(db.past.iter().any(|x| x.0 == p && x.1 == live)),
+                    (item.map_or(0, |(_, i)| if i.refused { 1 } else if i.blob.c == live { 2 } else if i.base == live { 3 } else { 4 }), 5), spot(item.map(|i| Name::New(i.0, p))), spot(item.map(|i| Name::Out(i.0, p))), (offered, 5)]) }
+        }
+        out
+    }
     pub fn key_same(&self, o: &World) -> bool { self.wrong.is_none() && self.d == o.d && self.oracle == o.oracle && self.up == o.up }
     /// Everything that decides what can happen from here on, for finding states visited before.
     pub fn key(&self) -> impl std::hash::Hash + Eq + '_ { (&self.d, &self.oracle, &self.up, &self.crashed, &self.past, &self.wrong, self.torn, &self.untold, self.cuts) }
