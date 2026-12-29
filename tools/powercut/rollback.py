@@ -1,4 +1,4 @@
-"""Fast check of crash.py's recovery without a VM:  rollback.py <first seed> <last seed>
+"""Fast check of crash.py's recovery without a VM:  rollback.py <first seed> <last seed> [variant]
 
 After a power cut NTFS may have forgotten every rename since its last own flush, while the
 packs are whole. This puts the files of an earlier batch next to the packs of a later one,
@@ -9,12 +9,13 @@ import contextlib, io, json, os, random, shutil, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import crash
 
-def one(seed, root, batches=25):
-    script = crash.Script(seed, batches); rng = random.Random(seed); live = root + '/live'; side = crash.Side(live, ''); snaps = {}; undone = []; bad = []; last = 0
+def one(seed, root, variant='', batches=25):
+    script = crash.Script(seed, batches); rng = random.Random(seed); live = root + '/live'; side = crash.Side(live, variant); snaps = {}; undone = []; bad = []; last = 0
     for p in crash.USER + crash.FILES + crash.GROUP: os.makedirs(os.path.dirname(side.live(p)), exist_ok=True)
     side.checkpoint(); end = rng.randint(6, batches); stops = {rng.randint(1, end) for _ in range(3)}
     for n in range(1, end + 1):
         ops, undo = script.batches[n]
+        if variant == 'single' and side.held(): snaps = {}; last = n - 1
         if side.apply(n, ops, undo, undone): undone.append(n)
         if n in stops: side.checkpoint(); snaps = {}; last = n           # what a checkpoint flushed cannot be forgotten
         snaps[n] = f'{root}/{n}'; shutil.copytree(live, snaps[n], ignore=shutil.ignore_patterns('packs'))
@@ -37,7 +38,7 @@ def one(seed, root, batches=25):
             return crash.UNREADABLE if (s.st_dev, s.st_ino) in damaged else plain(p)
         crash.read, crash.write = read, write; out = io.StringIO()
         try:
-            with contextlib.redirect_stdout(out): crash.check(folder, seed, batches, end, '')
+            with contextlib.redirect_stdout(out): crash.check(folder, seed, batches, end, variant)
         finally: crash.read, crash.write = plain, plain_write
         r = json.loads(out.getvalue())
         if not r['ok']: bad.append((seed, n, end, r['bad'][:2]))
@@ -46,7 +47,7 @@ def one(seed, root, batches=25):
 if __name__ == '__main__':
     total = 0; bad = []
     for seed in range(int(sys.argv[1]), int(sys.argv[2]) + 1):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root: n, b = one(seed, root)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root: n, b = one(seed, root, *sys.argv[3:])
         total += n; bad += b
     print(total, 'rollbacks,', len(bad), 'bad')
     for b in bad[:8]: print('  BAD', b)

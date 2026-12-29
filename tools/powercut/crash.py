@@ -21,6 +21,9 @@ Variants plant a bug that the check must find:
   early     release packs without flushing the files
   newfile   write each pack as a new file, as first designed (only NTFS shows this)
   novoid    recover undone landings as if they had finished
+
+`single` is no bug but the simpler rule of 29 December: flush the files of the last batch before the
+next one and give its pack up at once, so recovery never has more than one unfinished batch.
 """
 import hashlib, json, os, random, shutil, socket, sqlite3, struct, sys, time, zlib
 
@@ -173,6 +176,7 @@ class Side:
         rename(source, f)
 
     def apply(self, n, ops, undo, undone):
+        if self.variant == 'single' and self.held(): self.checkpoint()
         void = [v for v in undone if v in self.held()]
         blob = b''; plan = []
         for p, b in ops.items():
@@ -219,7 +223,7 @@ class Side:
                     for f in (self.live(p), f'{self.work(n)}{i}.old'):
                         if os.path.exists(f):
                             with open(f, 'r+b') as h: flush_soft(h)
-        go = self.held() if self.variant == 'early' else self.flushed
+        go = self.held() if self.variant in ('early', 'single') else self.flushed
         oldest = min((n for n in self.held() if n not in go), default=max(self.held(), default=0) + 1)
         self.db.execute('pragma synchronous=full'); self.db.execute('begin')
         self.db.execute('insert or replace into oldest values(1, max(?, coalesce((select n from oldest), 0)))', (oldest,))
@@ -228,7 +232,7 @@ class Side:
             self.ring.used.pop(n, None)
             if self.variant == 'newfile' and os.path.exists(f'{self.ring.path}/{n}'): os.remove(f'{self.ring.path}/{n}')
         for n, ops in go.items(): self.release(n, ops)
-        self.released = list(go); self.flushed = {} if self.variant == 'early' else self.fresh; self.fresh = {}
+        self.released = list(go); self.flushed = {} if self.variant in ('early', 'single') else self.fresh; self.fresh = {}
     def settle(self):
         for _ in range(3): self.checkpoint()
     def release(self, n, ops):
