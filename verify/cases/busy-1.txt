@@ -1,0 +1,4 @@
+# mistake: busy
+# needless question about path 0: one version was made from the other
+save 0 0 New
+sync @0 busy 1 0

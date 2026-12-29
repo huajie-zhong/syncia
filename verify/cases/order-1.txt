@@ -1,8 +1,0 @@
-# mistake: order
-# needless question about path 1: one version was made from the other
-save 1 1 New
-sync
-save 0 0 New
-sync @7 power 1 1 3 false
-sync
-sync @0 save 1 1 New

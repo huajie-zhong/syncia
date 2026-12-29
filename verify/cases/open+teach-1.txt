@@ -1,9 +1,0 @@
-# mistake: open+teach
-# deleted file came back on laptop 0, path 1: content 2
-save 1 1 New
-sync
-save 1 1 Delete
-restore 0 0
-sync
-restore 1 1
-power 0 3 3 false

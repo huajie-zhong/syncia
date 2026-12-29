@@ -8,7 +8,7 @@ impl World {
     pub fn cards(&self) -> [bool; PATHS] { std::array::from_fn(|p| (0..2).any(|l| self.d[l].db().rows[p].card())) }
     fn sync(&mut self, plan: Vec<(u32, Fault)>) {
         self.start(plan); self.running = true; let done = protocol::sync(self).is_ok(); self.running = false; for l in 0..2 { if self.up[l] { self.settled(l) } }
-        if done && !self.interrupted { for p in 0..PATHS { let card = self.cards()[p]; let r = self.oracle.met(p, card, self.d.iter().any(|d| d.db().rows[p].ask)); self.fail(r);
+        if done && !self.interrupted { for p in 0..PATHS { let card = self.cards()[p]; if !card && self.d.iter().all(|d| d.live(p) == 0) { for l in 0..2 { self.oracle.gone_too(l, p) } } let r = self.oracle.met(p, card, self.d.iter().any(|d| d.db().rows[p].ask)); self.fail(r);
             if !card && self.d[0].live(p) != self.d[1].live(p) { self.fail(Err(format!("path {p} differs after a quiet synchronization and nobody says so"))) }
             for l in 0..2 { let row = &self.d[l].db().rows[p]; if row.card() && row.held.map_or(0, |b| b.c) != self.d[1 - l].live(p) { self.fail(Err(format!("the card on laptop {l}, path {p} shows something the other laptop does not have"))) } } } }
     }
@@ -30,7 +30,7 @@ pub fn run(bug: &'static str, events: &[Event]) -> Option<String> { let mut w = 
 
 impl fmt::Display for Event { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { match self {
     Save(l, p, a) => write!(f, "save {l} {p} {a:?}"), Restore(l, n) => write!(f, "restore {l} {n}"), LoseDb(l) => write!(f, "losedb {l}"), Prune(l) => write!(f, "prune {l}"), Choose(p, x) => write!(f, "choose {p} {x}"), Power(l, a, b, t) => write!(f, "power {l} {a} {b} {t}"),
-    Sync(x) => { write!(f, "sync")?; for (k, g) in x.iter().flatten() { match g { Fault::Cut => write!(f, " @{k} cut")?, Fault::Save { l, p, act } => write!(f, " @{k} save {l} {p} {act:?}")?, Fault::Power { l, files, db, torn } => write!(f, " @{k} power {l} {files} {db} {torn}")? } } Ok(()) }
+    Sync(x) => { write!(f, "sync")?; for (k, g) in x.iter().flatten() { match g { Fault::Cut => write!(f, " @{k} cut")?, Fault::Busy { l, p } => write!(f, " @{k} busy {l} {p}")?, Fault::Save { l, p, act } => write!(f, " @{k} save {l} {p} {act:?}")?, Fault::Power { l, files, db, torn } => write!(f, " @{k} power {l} {files} {db} {torn}")? } } Ok(()) }
 } } }
 impl fmt::Debug for Event { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "{self}") } }
 impl FromStr for Event { type Err = String; fn from_str(s: &str) -> Result<Self, String> {
@@ -40,6 +40,6 @@ impl FromStr for Event { type Err = String; fn from_str(s: &str) -> Result<Self,
     fn yes(t: &mut std::str::SplitWhitespace) -> bool { t.next() == Some("true") }
     let t = &mut t; Ok(match name { "save" => Save(n(t)? as usize, n(t)? as usize, act(t)?), "restore" => Restore(n(t)? as usize, n(t)? as usize), "losedb" => LoseDb(n(t)? as usize), "prune" => Prune(n(t)? as usize), "choose" => Choose(n(t)? as usize, n(t)? as usize), "power" => Power(n(t)? as usize, n(t)? as u8, n(t)? as u8, yes(t)),
         "sync" => { let mut x = [None; 2]; let mut i = 0; while let Some(k) = t.next() { let k = k.strip_prefix('@').and_then(|k| k.parse().ok()).ok_or_else(bad)?;
-            let g = match t.next() { Some("cut") => Fault::Cut, Some("save") => Fault::Save { l: n(t)? as usize, p: n(t)? as usize, act: act(t)? }, Some("power") => Fault::Power { l: n(t)? as usize, files: n(t)? as u8, db: n(t)? as u8, torn: yes(t) }, _ => return Err(bad()) }; if i == 2 { return Err(bad()) } x[i] = Some((k, g)); i += 1 } Sync(x) }
+            let g = match t.next() { Some("cut") => Fault::Cut, Some("busy") => Fault::Busy { l: n(t)? as usize, p: n(t)? as usize }, Some("save") => Fault::Save { l: n(t)? as usize, p: n(t)? as usize, act: act(t)? }, Some("power") => Fault::Power { l: n(t)? as usize, files: n(t)? as u8, db: n(t)? as u8, torn: yes(t) }, _ => return Err(bad()) }; if i == 2 { return Err(bad()) } x[i] = Some((k, g)); i += 1 } Sync(x) }
         _ => return Err(bad()) })
 } }

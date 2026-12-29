@@ -1,7 +1,6 @@
 # mistake: vanished
-# laptop 1, path 1: 2 deleted, nobody deleted that version
-save 0 1 New
-sync
-save 0 1 New
-sync @5 power 0 0 1 false @12 save 1 1 New
+# laptop 1, path 0: 1 deleted, nobody deleted that version
+save 0 0 New
+sync @9 power 0 1 1 false @15 save 1 0 New
 sync @0 power 1 2 1 false
+sync @0 power 0 6 1 false

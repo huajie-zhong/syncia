@@ -1,0 +1,10 @@
+# mistake: correct
+# found with the harsher disk
+save 0 1 New
+save 1 1 New
+sync
+choose 1 0
+save 0 1 Delete
+restore 1 1
+power 1 6 1 false
+restore 0 1

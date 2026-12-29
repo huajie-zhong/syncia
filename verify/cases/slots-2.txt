@@ -1,8 +1,0 @@
-# mistake: slots
-# laptop 0, path 1: 2 deleted, nobody deleted that version
-save 0 1 New
-sync @0 save 1 1 New
-choose 1 1
-sync @11 power 0 1 1 false
-restore 1 0
-losedb 0

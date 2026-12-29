@@ -1,4 +1,5 @@
 # mistake: early
-# needless question about path 1: one version was made from the other
-save 0 1 New
-sync @15 power 1 0 1 false
+# needless question about path 0: one version was made from the other
+save 0 0 New
+sync
+sync @0 power 1 5 1 false

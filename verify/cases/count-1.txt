@@ -1,8 +1,12 @@
 # mistake: count
 # deleted file came back on laptop 1, path 1: content 3
-sync @0 save 1 0 New
+save 1 0 New
+sync
+sync
 save 0 1 New
-sync @2 save 0 1 Delete
+sync
+save 1 1 Delete
+sync
 restore 1 0
 sync
-restore 0 2
+restore 0 3

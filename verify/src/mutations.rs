@@ -32,11 +32,15 @@ pub const ALL: &[(&str, &str)] = &[
     ("unflushed", "after the program ended in the middle of a batch, recovery builds on records and packs that are not on disk yet (found by the guided search)"),
     ("stopped", "after the program alone ended, an unfinished batch is recorded without finishing it (found by cargo-mutants)"),
     ("oneflush", "a pack is given up after a single flush, which NTFS can still lose (found by real power cuts in a VM; the simulated disk was too kind)"),
+    ("busy", "a file that another program has open counts as changed on both laptops, so it is asked about instead of tried again"),
+    ("soon", "the slots of a batch are emptied before it is sure that it was given up, so recovery makes a deleted file again (found by the guided search)"),
+    ("sender", "the sender's records are flushed only once, so a power cut can make it forget a deletion (found by the guided search)"),
+    ("quietly", "a deletion learned from a late answer gets no checkpoint, so a restored disk brings the file back (found by the guided search)"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
 ];
 
 /// Changes by cargo-mutants in recovery that the tests did not notice at first. `stages gaps` shows how far each gets.
-pub const GAPS: &[&str] = &["stopped", "again", "aside"];
+pub const GAPS: &[&str] = &["stopped", "aside"];
 
 /// Not found by the guided searches in 12 s each, and why. `mutants` fails if any other mistake is missed.
 pub const SURVIVE: &[(&str, &str)] = &[

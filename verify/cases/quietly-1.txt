@@ -1,0 +1,11 @@
+# mistake: quietly
+# found by the guided search
+save 1 0 New
+sync @9 cut
+save 0 1 New
+sync
+restore 0 2
+save 0 1 Delete
+restore 1 2
+sync
+restore 0 2

@@ -1,7 +1,8 @@
 # mistake: doubt
-# damaged content spread to laptop 1, path 1
-save 0 1 New
-save 0 1 New
+# damaged content spread to laptop 0, path 1
+save 0 0 New
 sync
-power 0 3 1 true
-restore 1 0
+save 1 1 New
+save 1 0 New
+power 1 2 0 true
+restore 0 0

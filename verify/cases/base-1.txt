@@ -1,7 +1,10 @@
 # mistake: base
-# laptop 1, path 0 was set back from 2 to the older 1
-save 0 0 New
-sync @7 power 1 1 1 false
-sync @6 power 1 1 1 false
-losedb 1
-sync @10 power 0 2 1 false
+# laptop 1, path 1: 3 deleted, nobody deleted that version
+save 1 0 New
+sync
+sync
+save 0 1 New
+sync
+restore 0 3
+sync @0 cut
+sync @5 power 0 6 1 false

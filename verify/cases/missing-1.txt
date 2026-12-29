@@ -1,7 +1,8 @@
 # mistake: missing
-# deleted file came back on laptop 0, path 0: content 1
-save 0 0 New
-sync
-sync @2 save 1 0 First
-sync @7 power 0 0 1 false
-save 0 0 Delete
+# deleted file came back on laptop 0, path 1: content 2
+sync @0 save 0 1 First
+save 1 1 New
+sync @9 power 1 1 1 false
+save 0 1 First
+sync @0 power 0 0 1 false
+save 0 1 Delete
