@@ -1,0 +1,5 @@
+# mistake: correct
+save 0 1 First
+save 1 1 First
+sync @2 save 0 1 Delete @2 save 0 1 First
+save 1 1 Delete

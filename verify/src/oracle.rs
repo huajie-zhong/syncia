@@ -132,6 +132,7 @@ impl Oracle {
         let common = self.all[a as usize].undoes.filter(|&z| self.local_undo(a, z, 0) && self.local_undo(b, z, 1));
         let v = if let Some(z) = common { z } else if undone(a, b, 0) { b } else if undone(b, a, 1) { a } else if self.from(a, b) { a } else if self.from(b, a) { b } else { self.add(vec![a, b], self.content(a), true, 0, p) };
         for x in since..self.all.len() { if x as u16 != v && self.all[x].parents.iter().any(|&q| q == a || q == b) && !self.all[x].parents.contains(&v) { self.all[x].parents.push(v) } }
+        for x in since as u16..self.all.len() as u16 { let y = &self.all[x as usize]; if x != v && !y.joined && y.undoes.is_none() && y.content == self.content(v) && self.from(x, v) { self.all[x as usize].undoes = Some(v) } }      // changed and put back while the answer was on its way
         for l in 0..2 { if let Some(x) = self.side[l].promised[p] { if (self.from(a, x) || self.from(b, x)) && !self.from(v, x) { self.side[l].promised[p] = Some(v) } } }      // what a person took back on purpose is not missing
         self.all[v as usize].seen = [true; 2]; for (l, was) in [a, b].into_iter().enumerate() { if self.side[l].now[p] == was { self.side[l].now[p] = v } }
     }
