@@ -3,14 +3,16 @@ use crate::{planted::planted, record::*, types::*};
 use std::collections::HashSet;
 
 fn ask(path: &Path, l: &Line, f: &Line, forget: bool) -> Option<Note> {
-    Some(Note::Ask { path: path.clone(), leader: l.here, follower: f.here, forget })
+    let lost = if planted("unshown") { vec![] } else { l.lost.iter().chain(f.lost.iter().filter(|h| !l.lost.contains(h))).copied().collect() };
+    Some(Note::Ask { path: path.clone(), leader: l.here, follower: f.here, lost, forget })
 }
 fn same(path: &Path, version: Version) -> Option<Note> {
     Some(Note::Same { path: path.clone(), version })
 }
-/// Both show the question, with the versions that are there now.
+/// Both show the question, with the versions that are there now, and the same ones that went to history.
 fn asked(l: &Line, f: &Line) -> bool {
-    l.card == Some(f.here) && f.card == Some(l.here)
+    let known = l.lost.len() == f.lost.len() && l.lost.iter().all(|h| f.lost.contains(h));
+    l.card == Some(f.here) && f.card == Some(l.here) && (known || planted("unshown"))
 }
 /// Confirmed once, and now on neither laptop, because power cuts took it from both.
 fn missed(l: &Line, f: &Line) -> bool {

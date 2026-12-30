@@ -62,6 +62,12 @@ fn main() {
                 for n in (i..runs).step_by(threads as usize) { one(&hunt::random(&mut hunt::Rng::new(seed + n), 12)) } follow::take() })).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());
             let mut lines = std::collections::BTreeMap::new(); let mut n = 0; for (l, k) in all { n += k; for (l, e) in l { let old = lines.entry(l).or_insert_with(|| e.clone()); if e.len() < old.len() { *old = e } } }
             eprintln!("{n} steps, {} different", lines.len()); for (l, e) in lines { println!("{l} # {e}") } true }
+        // hostile <guarantees that are not trusted, with +, or -> [mistake] [choices, all of them] [random runs] [seed]
+        "hostile" => { let off: &'static str = Box::leak(a[2].clone().into_boxed_str()); let bug = known(a.get(3).map_or("correct", |s| s)); let (most, runs, seed) = (num(4).unwrap_or(2) as usize, num(5).unwrap_or(1_000_000), num(6).unwrap_or(1)); let t = Instant::now();
+            if let Some(s) = a.get(7) { let c: Vec<(u32, u32)> = a[8..].iter().map(|x| { let (a, b) = x.split_once(':').unwrap(); (a.parse().unwrap(), b.parse().unwrap()) }).collect(); verify::hostile::show(off, bug, s, c); return }
+            let r: Vec<_> = std::thread::scope(|s| (0..threads).map(|i| s.spawn(move || { let mut n = 0; let r = verify::hostile::every(off, bug, most, i as usize, threads as usize, &mut n).or_else(|| verify::hostile::some(off, bug, seed * 1000 + i, runs / threads, &mut n)); (n, r) })).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());
+            println!("not trusted: {off}; mistake: {}; {} runs, {:.1} s", if bug.is_empty() { "none" } else { bug }, r.iter().map(|x| x.0).sum::<u64>(), t.elapsed().as_secs_f32()); let f = r.into_iter().filter_map(|x| x.1).min_by_key(|f| f.choices.len());
+            if let Some(f) = &f { println!("  {}\n  story {}: {}\n  again: {}", f.why, f.story, f.choices.iter().map(|c| c.2.as_str()).collect::<Vec<_>>().join(", "), f.choices.iter().map(|c| format!("{}:{}", c.0, c.1)).collect::<Vec<_>>().join(" ")) } f.is_none() }
         "find" => { for m in a[2].split(',') { find(known(m), num(3).unwrap_or(20), threads, true); } true }
         "hunt" => !random(known(&a[2]), num(3).unwrap_or(1), num(4).unwrap_or(1_000_000), threads),
         "explore" => !every(known(&a[2]), a.get(3).map_or("each", |s| s), num(4).map(|n| n as usize), num(5).unwrap_or(2_000_000) as usize),

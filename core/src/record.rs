@@ -110,7 +110,7 @@ pub enum Note {
     /// Both have this.
     Same { path: Path, version: Version },
     /// The versions differ, and a person must be asked.
-    Ask { path: Path, leader: Version, follower: Version, forget: bool },
+    Ask { path: Path, leader: Version, follower: Version, lost: Vec<Hash>, forget: bool },
     /// A person was asked: the version of `keep` stays, and `against` is the other one.
     Decided { path: Path, keep: Side, against: Version },
 }
@@ -233,11 +233,14 @@ impl Draft {
                     row.doubt = false;
                     self.put(path, row)
                 }
-                Note::Ask { path, leader, follower, forget } => {
+                Note::Ask { path, leader, follower, lost, forget } => {
                     let mut row = if *forget { self.agree(store, path, None, told) } else { self.row(store, path) };
                     row.card = Some(if me == Side::Leader { *follower } else { *leader });
                     row.doubt = false;
                     row.choice = None;
+                    for &hash in lost {
+                        row.lose(hash)
+                    }
                     self.put(path, row)
                 }
                 Note::Decided { path, keep, against } => {
