@@ -49,6 +49,11 @@ impl Error {
     fn new(what: impl fmt::Display) -> Self {
         Error { what: what.to_string(), one_file: false }
     }
+    /// The name leads to another place, so nobody can say whether the file is still there. Never a deletion.
+    #[cfg(all(unix, not(feature = "ntfs")))]
+    fn elsewhere() -> Self {
+        Error { what: "its folder is somewhere else".into(), one_file: true }
+    }
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {

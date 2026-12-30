@@ -4,7 +4,7 @@ use crate::{ignore::ignored, os::{self, fs::File, rustix::{
     fd::{AsRawFd, OwnedFd},
     fs::*,
     io::Errno,
-}}, Result};
+}}, Error, Result};
 use std::{collections::BTreeSet, path::PathBuf};
 use syncia_core::Sig;
 
@@ -39,9 +39,27 @@ fn regular(s: &Stat) -> bool {
     matches!(FileType::from_raw_mode(s.st_mode), FileType::RegularFile | FileType::Symlink)
 }
 
+/// A link that leads out of the synced folder. Within it the files are synced where they are.
+/// `above`: the folder that the link is in.
+fn leaves(dir: &OwnedFd, name: &[u8], above: &[u8]) -> Result<bool> {
+    let to = match openat(dir, name, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(link) if FileType::from_raw_mode(fstat(&link)?.st_mode) == FileType::Symlink => readlinkat(&link, "", vec![])?.into_bytes(),
+        Ok(_) | Err(Errno::NOENT) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let mut deep = above.split(|&b| b == b'/').filter(|n| !n.is_empty()).count() as i32;
+    let mut out = to.starts_with(b"/");
+    for name in to.split(|&b| b == b'/') {
+        deep += match name { b"" | b"." => 0, b".." => -1, _ => 1 };
+        out |= deep < 0
+    }
+    Ok(out)
+}
+
 /// A folder that everything below it is reached from, one name at a time.
 pub struct Tree {
     top: OwnedFd,
+    device: u64,
     /// Written, and folders that got or lost a name, since the last flush.
     files: BTreeSet<Vec<u8>>,
     dirs: BTreeSet<Vec<u8>>,
@@ -52,7 +70,8 @@ const DIR: OFlags = OFlags::DIRECTORY.union(OFlags::NOFOLLOW).union(OFlags::CLOE
 
 impl Tree {
     pub fn open(at: &std::path::Path) -> Result<Self> {
-        Ok(Tree { top: open(at, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?, files: BTreeSet::new(), dirs: BTreeSet::new(), unread: BTreeSet::new() })
+        let top = open(at, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+        Ok(Tree { device: fstat(&top)?.st_dev, top, files: BTreeSet::new(), dirs: BTreeSet::new(), unread: BTreeSet::new() })
     }
     /// Two names that differ only in case are two files here.
     pub fn twin(&self, _: &[u8]) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
@@ -76,9 +95,10 @@ impl Tree {
         Ok([s.stx_ino.to_le_bytes(), s.stx_btime.tv_sec.to_le_bytes(), (s.stx_btime.tv_nsec as u64).to_le_bytes()].concat())
     }
     pub fn device(&self) -> Result<u64> {
-        Ok(fstat(&self.top)?.st_dev)
+        Ok(self.device)
     }
-    /// `make`: missing folders are made. `None`: there is no such folder, or a file has the name of one.
+    /// `make`: missing folders are made. `None`: there is no such folder, or a file has the name of one. A folder on another
+    /// disk, or behind a link that leads out of this tree, is an error.
     fn dir(&mut self, path: &[u8], make: bool) -> Result<Option<OwnedFd>> {
         if !path.is_empty() && !usable(path) {
             return Ok(None);
@@ -97,9 +117,12 @@ impl Tree {
                 }
                 other => other,
             };
-            match found(next)? {
-                Some(next) => dir = next,
-                None => return Ok(None),
+            match next {
+                Ok(next) if fstat(&next)?.st_dev == self.device => dir = next,
+                Ok(_) => return Err(Error::elsewhere()),
+                Err(Errno::NOTDIR | Errno::LOOP) if leaves(&dir, name, &path[..done])? => return Err(Error::elsewhere()),
+                Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => return Ok(None),
+                Err(e) => return Err(e.into()),
             }
             done += name.len() + (done > 0) as usize
         }
@@ -225,7 +248,7 @@ impl Tree {
                 Err(Errno::EXIST | Errno::NOENT) => return Ok(Renamed::No),
                 Err(e) => return Err(e.into()),
             };
-            Ok(Renamed::Yes(before, stat(&b, to_name)?))
+            Ok(Renamed::Yes(before, stat(&b, to_name).unwrap_or(None))) // it has moved, whatever became of it since
         };
         let within = other.is_none();
         let mut other = other;

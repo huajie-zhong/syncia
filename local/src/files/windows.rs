@@ -55,18 +55,20 @@ fn code(e: &io::Error) -> u32 {
     e.raw_os_error().unwrap_or(0) as u32
 }
 fn missing(e: &io::Error) -> bool {
-    matches!(code(e), ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_DIRECTORY | ERROR_INVALID_NAME | ERROR_CANT_ACCESS_FILE)
+    matches!(code(e), ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_DIRECTORY | ERROR_INVALID_NAME)
 }
 /// Somebody has it open or owns it, or it is just being deleted.
 pub fn only_this(e: &io::Error) -> bool {
-    matches!(code(e), ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_ACCESS_DENIED | ERROR_DELETE_PENDING | ERROR_USER_MAPPED_FILE)
+    ELSEWHERE.contains(&code(e)) || matches!(code(e), ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_ACCESS_DENIED | ERROR_DELETE_PENDING | ERROR_USER_MAPPED_FILE)
 }
+/// A link on the way cannot be followed.
+const ELSEWHERE: [u32; 2] = [ERROR_CANT_ACCESS_FILE, ERROR_CANT_RESOLVE_FILENAME];
 /// Tries again for a while if somebody holds the file.
 fn patiently<T>(patience: Duration, mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let start = Instant::now();
     loop {
         match f() {
-            Err(e) if only_this(&e) && start.elapsed() < patience => thread::sleep(Duration::from_millis(3)),
+            Err(e) if only_this(&e) && !ELSEWHERE.contains(&code(&e)) && start.elapsed() < patience => thread::sleep(Duration::from_millis(3)),
             other => return other,
         }
     }
@@ -89,10 +91,19 @@ fn sig(file: &File) -> io::Result<Sig> {
     let id = u64::from_le_bytes(id.FileId.Identifier[..8].try_into().unwrap());
     Ok(Sig { size: size.EndOfFile as u64, modified: times.LastWriteTime, changed: times.ChangeTime, file: id })
 }
+/// `false`: a folder. Links, and files that OneDrive keeps elsewhere, are neither.
 fn regular(file: &File) -> io::Result<bool> {
     let tag: FILE_ATTRIBUTE_TAG_INFO = info(file, FileAttributeTagInfo)?;
-    // Files that OneDrive keeps elsewhere have a tag too, and are not ordinary either.
-    Ok(tag.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+    match tag.FileAttributes {
+        a if a & FILE_ATTRIBUTE_REPARSE_POINT != 0 => Err(elsewhere()),
+        a => Ok(a & FILE_ATTRIBUTE_DIRECTORY == 0),
+    }
+}
+fn elsewhere() -> io::Error {
+    io::Error::from_raw_os_error(ERROR_CANT_ACCESS_FILE as i32)
+}
+fn same_name(a: &[u16], b: &[u16]) -> bool {
+    a == b || String::from_utf16_lossy(a).to_lowercase() == String::from_utf16_lossy(b).to_lowercase()
 }
 /// Its name now, without links in it.
 fn name_of(file: &File) -> io::Result<Vec<u16>> {
@@ -157,13 +168,35 @@ impl Tree {
             return Ok(None);
         }
         let at = self.full(path);
-        let file = OpenOptions::new().access_mode(access).share_mode(share).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(&at);
-        // It can also be deleted right after it was opened.
-        match file.and_then(|file| Ok((regular(&file)? && name_of(&file)? == wide(&at)).then_some(file))) {
-            Ok(file) => Ok(file),
-            Err(e) if missing(&e) => Ok(None),
-            Err(e) => Err(e),
+        for _ in 0..3 {
+            let file = OpenOptions::new().access_mode(access).share_mode(share).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(&at);
+            match file.and_then(|file| Ok((regular(&file)?, name_of(&file)?, file))) {
+                Ok((true, name, file)) if name == wide(&at) => return Ok(Some(file)),
+                Ok((_, name, _)) if same_name(&name, &wide(&at)) => return Ok(None), // a folder, or in another case
+                Ok(_) => {} // a link on the way, a short name, or it was replaced right after it was opened
+                Err(e) if missing(&e) => break,
+                Err(e) => return Err(e),
+            }
         }
+        self.reached(split(path).0).map(|_| None)
+    }
+    /// Whether a name in this folder says anything: not if a link on the way leads elsewhere.
+    fn reached(&self, mut path: &[u8]) -> io::Result<()> {
+        while !path.is_empty() {
+            let at = self.full(path);
+            let open = |link| OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(SHARE_ALL).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | link).open(&at);
+            match open(0).and_then(|dir| name_of(&dir)) {
+                Ok(name) if same_name(&name, &wide(&at)) => return Ok(()),
+                Ok(_) => {} // elsewhere, or a short name, or it is just being moved
+                Err(e) if missing(&e) => {}
+                Err(e) => return Err(e),
+            }
+            match open(FILE_FLAG_OPEN_REPARSE_POINT).and_then(|link| regular(&link)) {
+                Err(e) if !missing(&e) => return Err(e),
+                _ => path = split(path).0,
+            }
+        }
+        Ok(())
     }
     /// Makes the folders that are missing. `false`: something else has the name of one.
     fn make(&self, path: &[u8]) -> Result<bool> {
@@ -322,7 +355,7 @@ impl Tree {
         self.files.remove(from);
         let tree = if within { self } else { other.unwrap() };
         tree.files.insert(to.to_vec());
-        Ok(Renamed::Yes(before, tree.stat(to)?))
+        Ok(Renamed::Yes(before, tree.stat(to).unwrap_or(None))) // it has moved, whatever became of it since
     }
 
     /// Everything written or moved since the last time. It leaves the disk's own cache with `flush_disk`.
@@ -368,8 +401,10 @@ impl Tree {
     pub fn list(&mut self, path: &[u8], skip: impl Fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>> {
         let mut out = vec![];
         let mut left = vec![path.to_vec()];
+        // `read_dir` would follow a link.
+        let mut first = self.reached(path);
         while let Some(path) = left.pop() {
-            let entries = match fs::read_dir(self.full(&path)) {
+            let entries = match std::mem::replace(&mut first, Ok(())).and_then(|_| fs::read_dir(self.full(&path))) {
                 Ok(entries) => entries,
                 Err(e) if missing(&e) => continue,
                 Err(e) if only_this(&e) => {
