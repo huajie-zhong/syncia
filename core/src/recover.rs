@@ -85,11 +85,16 @@ impl Engine {
                 }
                 continue;
             }
-            let done = item.refused || !go || self.finish(env, item, &slot, began, asked, came[i])?;
-            if let (false, Some(hash)) = (done, slot.new) {
+            let swap = if item.refused || !go { Swap::Done } else { self.finish(env, item, &slot, began, asked, came[i])? };
+            let got = match swap {
+                Swap::Done if !item.refused => Got::Landed,
+                Swap::Busy if !recorded && !planted("stuck") => Got::Later, // the other laptop has heard nothing yet
+                _ => Got::Changed(slot.new),
+            };
+            if let (Got::Changed(_), false, Some(hash)) = (&got, item.refused, slot.new) {
                 left.push((item.path.clone(), hash))
             }
-            results.push((item.path.clone(), slot.new, if done && !item.refused { Got::Landed } else { Got::Changed(slot.new) }))
+            results.push((item.path.clone(), slot.new, got))
         }
         // If the records are older than the batch, it cannot be written on top of them. The files are compared then.
         if !recorded && (env.head().point == pack.after || planted("behind")) {
@@ -104,8 +109,8 @@ impl Engine {
         Ok(left)
     }
 
-    /// One file of an interrupted batch. `false`: the disk shows something that no swap leaves behind.
-    fn finish<E: Env>(&mut self, env: &mut E, item: &PackItem<E::Body>, slot: &Slot, began: bool, asked: bool, came: bool) -> Res<bool> {
+    /// One file of an interrupted batch. `Edited`: the disk shows something that no swap leaves behind.
+    fn finish<E: Env>(&mut self, env: &mut E, item: &PackItem<E::Body>, slot: &Slot, began: bool, asked: bool, came: bool) -> Res<Swap> {
         let hash = |seen: Option<Seen>| seen.map(|s| s.hash);
         let mut here = hash(env.look(&slot.live)?);
         let old = hash(env.look(&slot.old)?);
@@ -113,27 +118,27 @@ impl Engine {
             if came {
                 env.rename(&slot.old, &slot.live)?; // somebody's save came out, and the power went before it was put back
             }
-            return Ok(false);
+            return Ok(Swap::Edited);
         }
         let fresh = env.stat(&slot.fresh)?.is_some();
         if here == slot.new && fresh && !asked && !planted("spare") {
             env.remove(&slot.fresh)?
         }
         if here == slot.new || asked {
-            return Ok(true); // a file with an open question is not touched
+            return Ok(Swap::Done); // a file with an open question is not touched
         }
         if let (true, false, Some(new)) = (began, fresh, &item.new) {
             // The new file had left its slot. What is here now is that file, damaged, or something that came later.
             let damaged = here.is_some() && env.damaged(&slot.live, new)?;
             if !damaged && !planted("noprep") {
-                return Ok(false);
+                return Ok(Swap::Edited);
             }
             if damaged {
                 let aside = env.keep(&slot.live, Some(slot.path))?;
                 if let Some(aside) = aside {
                     if hash(env.look(&aside)?) != here || env.in_use(&aside)? {
                         env.rename(&aside, &slot.live)?;
-                        return Ok(false);
+                        return Ok(Swap::Edited);
                     }
                 }
                 here = None
@@ -141,7 +146,7 @@ impl Engine {
         }
         let old = hash(env.look(&slot.old)?);
         if here.is_some() && old.is_some() {
-            return Ok(false);
+            return Ok(Swap::Edited);
         }
         if let Some(new) = &item.new {
             if hash(env.look(&slot.fresh)?) != slot.new {
@@ -149,12 +154,21 @@ impl Engine {
             }
         }
         if here.is_some() {
-            return Ok(matches!(self.swap(env, slot, &mut vec![])?, Swap::Done));
+            return self.swap(env, slot, &mut vec![]);
         }
         if old.is_none() && slot.base.is_some() && !planted("missing") {
-            return Ok(false); // deleted after the power cut
+            return Ok(Swap::Edited); // deleted after the power cut
         }
-        Ok(matches!(env.rename(&slot.fresh, &slot.live)?, Moved::Done(_)))
+        match env.rename(&slot.fresh, &slot.live)? {
+            Moved::Done(_) => Ok(Swap::Done),
+            Moved::No => Ok(Swap::Edited),
+            Moved::Busy => {
+                if old.is_some() {
+                    env.rename(&slot.old, &slot.live)?;
+                }
+                Ok(if hash(env.look(&slot.live)?) == slot.base { Swap::Busy } else { Swap::Edited })
+            }
+        }
     }
 
     /// Looks at every file once. After a crash, whatever the records do not explain is doubted.
