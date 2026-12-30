@@ -69,6 +69,8 @@ jobs:
     if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 20
+    # Not Git Bash: it turns on the right to make backups for all that it starts, and that opens files that are in use.
+    defaults: { run: { working-directory: verify, shell: pwsh } }
     strategy:
       fail-fast: false
       matrix:
@@ -76,7 +78,8 @@ jobs:
           - run: cargo test --release -p syncia -- --nocapture && cargo test --release -p syncia --test setup -- --nocapture --ignored
           - run: cargo test --release -p syncia-local --test two_folders speed -- --ignored --nocapture && cargo test --release -p syncia-local --lib -- --nocapture
           - run: cargo test --release -p syncia-local --test two_folders -- --nocapture --test-threads 1 --skip ended --skip lost
-          - run: cargo test --release -p syncia-local --test two_folders -- --nocapture --test-threads 1 ended lost
+          - run: cargo test --release -p syncia-local --test two_folders -- --nocapture --test-threads 1 ended
+          - run: cargo test --release -p syncia-local --test two_folders -- --nocapture --test-threads 1 lost
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -88,11 +91,12 @@ jobs:
     if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 10
+    defaults: { run: { working-directory: verify, shell: pwsh } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with: { path: "~/.cargo/registry\ntarget", key: "record-${{ hashFiles('Cargo.lock') }}" }
-      - run: cargo run --release -p same -- 60 $N windows.txt
+      - run: cargo run --release -p same -- 60 ${{ github.run_number }} windows.txt
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: verify/windows.txt, retention-days: 3 }
   same:
