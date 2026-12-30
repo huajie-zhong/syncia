@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shown = |path: &str, here: bool, there: bool| Shown { path: path.into(), here: here.then(|| "aa".into()), there: there.then(|| "bb".into()), lost: 0, answered: false };
     let show = |s: &Status| window::show(&ui, &view::view(Ok(s), |_| "14:02".into()), None);
 
-    let mut s = Status { connected: true, same: None, folders: vec![folder("notes"), folder("website")] };
+    let mut s = Status { connected: true, same: None, other: None, folders: vec![folder("notes"), folder("website")] };
     show(&s);
     save("safe")?;
     s.folders[0].done = false;

@@ -217,7 +217,7 @@ mod tests {
                 (true, true) => vec![],
             };
             for connected in [false, true] {
-                let v = at(&Status { connected, same: Some(5), folders: folders.clone() });
+                let v = at(&Status { connected, same: Some(5), other: None, folders: folders.clone() });
                 let truth = connected && !folders.is_empty() && f.done && f.error.is_none();
                 assert_eq!(v.look == Look::Safe, truth, "{folders:?}");
                 assert_eq!(v.headline.starts_with("Safe"), truth);
@@ -233,7 +233,7 @@ mod tests {
     #[test]
     fn texts() {
         let mut f = folder("Coding");
-        let mut s = Status { connected: false, same: Some(7), folders: vec![f.clone()] };
+        let mut s = Status { connected: false, same: Some(7), other: None, folders: vec![f.clone()] };
         assert_eq!(at(&s).detail, "Both laptops had the same files until about <7>. What was done on the other one since then isn't here.");
         s.connected = true;
         s.folders[0].denied = vec!["db".into()];
