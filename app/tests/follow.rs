@@ -60,7 +60,9 @@ fn follow() {
     let s = daemon::ask::<Status>(&home, &Ask::Status).unwrap().unwrap();
     assert_eq!(s.other, Some(config::name()));
     assert_eq!(config::other(&home), s.other);
-    let files: Vec<daemon::File> = daemon::ask(&home, &Ask::Recent("F".into(), 5)).unwrap().unwrap();
+    let recent = |only: Option<&str>| daemon::ask::<Vec<daemon::File>>(&home, &Ask::Recent("F".into(), 5, only.map(Into::into))).unwrap().unwrap();
+    let files = recent(None);
+    assert!(recent(Some("a")) == files && recent(Some("b")).is_empty());
     assert_eq!(files.iter().map(|f| (&*f.folder, &*f.path, f.size)).collect::<Vec<_>>(), [("a", "f", 1)]);
     drop(two);
     let s = until("away", &|s| !s.connected);

@@ -33,7 +33,7 @@ pub use files::{Body, Kind};
 #[cfg(not(feature = "sim"))]
 pub use fits::fits;
 pub use large::{Sum, Want, BLOCK};
-pub use look::{Recent, Saved};
+pub use look::{Recent, Saved, TEXT};
 pub use place::{absent, Options, Place};
 pub use records::Records;
 #[doc(hidden)] // for `verify/same`

@@ -261,7 +261,7 @@ fn connect(ui: &MainWindow, app: &Arc<App>) {
         };
         let (Some(f), Some(old)) = (f, old) else { return };
         let again = a.clone();
-        a.work("Restoring", move |_| old::restore(&f.root, &f.side, &old).map(|_| old.path), move |ui, path| {
+        a.work("Restoring", move |_| old::restore(&f.root, &f.side, &old).map(|d| d.path), move |ui, path| {
             ui.set_old_done(format!("{path} is restored.").into());
             again.find(ui.get_old_with().into())
         })

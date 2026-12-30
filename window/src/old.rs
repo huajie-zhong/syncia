@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
     time::SystemTime,
 };
+use syncia::compare::{self, Compared, Saved};
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Old {
@@ -44,6 +45,34 @@ fn sorted(dir: &Path) -> Vec<PathBuf> {
     all.sort();
     all
 }
+/// One old version of a file, beside what is there now.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Version {
+    pub old: Old,
+    /// When it was saved, in seconds since 1970.
+    pub time: i64,
+    /// `here` is the old version, `there` the one now.
+    pub compared: Compared,
+}
+/// All that is known of one file, the version that was saved last first, and at most `most`.
+pub fn versions(root: &Path, side: &Path, path: &str, most: usize) -> Vec<Version> {
+    let now: Option<Saved> = compare::read(&root.join(path)).ok();
+    let mut found = vec![];
+    for day in sorted(&side.join("history")).into_iter().rev() {
+        let Some(name) = day.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let first = day.join(path);
+        let Some((dir, file)) = first.parent().zip(first.file_name().map(|f| f.to_string_lossy().into_owned())) else { continue };
+        for at in sorted(dir) {
+            let Some(this) = at.file_name().map(|f| f.to_string_lossy().into_owned()) else { continue };
+            let Some(meta) = at.symlink_metadata().ok().filter(|m| m.is_file() && (this == file || plain(&this) == file)) else { continue };
+            let time = meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |t| t.as_secs() as i64);
+            found.push((time, Old { day: name.clone(), path: path.into(), at, size: meta.len() }))
+        }
+    }
+    found.sort_by(|a, b| (b.0, &b.1.at).cmp(&(a.0, &a.1.at)));
+    found.truncate(most);
+    found.into_iter().map(|(time, old)| Version { time, compared: compare::compare(compare::read(&old.at).ok(), now.clone()), old }).collect()
+}
 /// The second version of a file on one day is `name~2`.
 fn plain(path: &str) -> String {
     match path.rsplit_once('~') {
@@ -52,8 +81,33 @@ fn plain(path: &str) -> String {
     }
 }
 
-/// Returns where it is now.
-pub fn restore(root: &Path, side: &Path, old: &Old) -> io::Result<PathBuf> {
+/// What a restore did, so that it can be undone.
+pub struct Done {
+    pub path: String,
+    to: PathBuf,
+    /// Where the version is that was there before. `None`: there was no file.
+    kept: Option<PathBuf>,
+    now: Option<Seen>,
+}
+/// Everything is as it was before the restore. If the file was changed since then, that version goes to the old ones too.
+pub fn undo(root: &Path, side: &Path, done: &Done) -> io::Result<()> {
+    if let Some(at) = &done.kept {
+        let old = Old { day: String::new(), path: done.path.clone(), at: at.clone(), size: 0 };
+        return restore(root, side, &old).map(drop);
+    }
+    if seen(&done.to)? != done.now {
+        return Err(io::Error::other(format!("{} was changed since then, so it stays", done.path)));
+    }
+    if done.now.is_none() {
+        return Ok(());
+    }
+    keep(&done.to, side, &done.path)?;
+    if seen(&done.to)? != done.now {
+        return Err(io::Error::other(format!("{} is being changed, so it stays", done.path)));
+    }
+    fs::remove_file(&done.to)
+}
+pub fn restore(root: &Path, side: &Path, old: &Old) -> io::Result<Done> {
     // A folder that is gone or not mounted must not come back with one file in it.
     if !root.is_dir() {
         return Err(io::Error::other(format!("{} is not there", root.display())));
@@ -69,9 +123,10 @@ pub fn restore(root: &Path, side: &Path, old: &Old) -> io::Result<PathBuf> {
     let new = side.join(format!("restore-{}", std::process::id()));
     let done = put(&old.at, &new, &to, side, &old.path);
     let _ = fs::remove_file(&new);
-    done.map(|_| to)
+    let kept = done?;
+    Ok(Done { path: old.path.clone(), now: seen(&to)?, to, kept })
 }
-fn put(old: &Path, new: &Path, to: &Path, side: &Path, path: &str) -> io::Result<()> {
+fn put(old: &Path, new: &Path, to: &Path, side: &Path, path: &str) -> io::Result<Option<PathBuf>> {
     let _ = fs::remove_file(new);
     copy(old, new)?;
     for _ in 0..5 {
@@ -79,15 +134,15 @@ fn put(old: &Path, new: &Path, to: &Path, side: &Path, path: &str) -> io::Result
             // Only if the name is still free.
             match fs::hard_link(new, to) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                r => return r,
+                r => return r.map(|_| None),
             }
         };
         if !before.2 {
             return Err(io::Error::other(format!("{} is not a file now", to.display())));
         }
-        keep(to, side, path)?;
+        let kept = keep(to, side, path)?;
         if seen(to)? == Some(before) {
-            return fs::rename(new, to);
+            return fs::rename(new, to).map(|_| Some(kept));
         }
     }
     Err(io::Error::other(format!("{} is being changed all the time", to.display())))
@@ -100,15 +155,21 @@ fn seen(at: &Path) -> io::Result<Option<Seen>> {
         Err(e) => Err(e),
     }
 }
-/// A copy of what is there now goes to today's old versions.
-fn keep(at: &Path, side: &Path, path: &str) -> io::Result<()> {
+/// A copy of what is there now goes to today's old versions. It says where.
+fn keep(at: &Path, side: &Path, path: &str) -> io::Result<PathBuf> {
     let day = side.join("history").join(chrono::Utc::now().format("%Y-%m-%d").to_string());
     for n in 1..10_000 {
         let to = day.join(if n == 1 { path.into() } else { format!("{path}~{n}") });
         match to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| copy(at, &to)) {
             // The name is taken, or a file has the name of a folder that is needed.
             Err(e) if matches!(e.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory) => {}
-            r => return r,
+            Ok(()) => {
+                // When a person saved it, and not when it was replaced. Without that it is still a good copy.
+                let time = at.metadata().and_then(|m| m.modified());
+                let _ = time.and_then(|t| fs::File::options().write(true).open(&to)?.set_modified(t));
+                return Ok(to);
+            }
+            Err(e) => return Err(e),
         }
     }
     Err(io::Error::other("no free name in the old versions"))
@@ -162,5 +223,44 @@ mod tests {
         assert!(restore(&root, &side, &all[0]).is_err());
         fs::remove_dir_all(&root).unwrap();
         assert!(restore(&root, &side, &all[0]).is_err() && !root.exists())
+    }
+    #[test]
+    fn versions_and_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, side) = (dir.path().join("a"), dir.path().join(".syncia/a"));
+        let time = |n: u64| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(n);
+        let write = |at: &Path, text: &str, n: u64| {
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, text).unwrap();
+            fs::File::options().write(true).open(at).unwrap().set_modified(time(n)).unwrap();
+        };
+        let (f, day) = (root.join("d/f"), side.join("history/2020-01-02/d"));
+        write(&f, "same\nnow\n", 5000);
+        // The second name of a day can be the older version. The other files are not versions of this one.
+        write(&day.join("f"), "same\nold\nolder\n", 3000);
+        write(&day.join("f~2"), "same\nnow\n", 2000);
+        write(&side.join("history/2020-01-01/d/f"), "\0", 1000);
+        for other in ["f2", "f~x", "g/f", "f~1"] {
+            write(&day.join(other), "no", 9000)
+        }
+        let find = || versions(&root, &side, "d/f", 10);
+        let all = find();
+        assert_eq!(all.iter().map(|v| (v.time, v.compared.differ())).collect::<Vec<_>>(), [(3000, Some(2)), (2000, Some(0)), (1000, None)]);
+        assert_eq!(versions(&root, &side, "d/f", 1).len(), 1);
+        let read = || fs::read_to_string(&f).ok();
+        let done = restore(&root, &side, &all[0].old).unwrap();
+        assert_eq!(read().as_deref(), Some("same\nold\nolder\n"));
+        assert_eq!(find()[0].time, 5000, "it was saved then, not when it was replaced");
+        undo(&root, &side, &done).unwrap();
+        assert_eq!(read().as_deref(), Some("same\nnow\n"));
+        // A deleted file: undone, it is gone again, but not if somebody has worked on it.
+        fs::remove_file(&f).unwrap();
+        let done = restore(&root, &side, &all[0].old).unwrap();
+        undo(&root, &side, &done).unwrap();
+        assert_eq!(read(), None);
+        let done = restore(&root, &side, &all[0].old).unwrap();
+        fs::write(&f, "work").unwrap();
+        assert!(undo(&root, &side, &done).is_err());
+        assert_eq!(read().as_deref(), Some("work"));
     }
 }

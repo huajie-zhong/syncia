@@ -1,6 +1,6 @@
 //! Two versions of one file, for the person who has to choose: when each was saved, and what is only in it.
-use std::collections::HashMap;
-use syncia_local::Saved;
+use std::{collections::HashMap, fs, io::{self, Read}, path::Path, time::UNIX_EPOCH};
+pub use syncia_local::{Saved, TEXT};
 
 #[derive(Clone, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Compared {
@@ -19,6 +19,24 @@ pub struct Side {
     pub first: Option<String>,
 }
 
+impl Compared {
+    /// So many lines are not the same.
+    pub fn differ(&self) -> Option<usize> {
+        Some(self.here.as_ref()?.lines?.max(self.there.as_ref()?.lines?))
+    }
+}
+/// A file on this disk.
+pub fn read(at: &Path) -> io::Result<Saved> {
+    let file = fs::File::open(at)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other(format!("{} is not a file", at.display())));
+    }
+    let time = meta.modified()?.duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64);
+    let mut bytes = vec![];
+    let whole = meta.len() <= TEXT && file.take(TEXT + 1).read_to_end(&mut bytes)? as u64 <= TEXT;
+    Ok(Saved { time, size: meta.len(), bytes: whole.then_some(bytes) })
+}
 pub fn compare(here: Option<Saved>, there: Option<Saved>) -> Compared {
     let sides = [&here, &there].map(|s| s.as_ref().map(|s| Side { time: s.time, size: s.size, ..Side::default() }));
     let texts = [&here, &there].map(|s| std::str::from_utf8(s.as_ref()?.bytes.as_ref()?).ok().filter(|t| !t.contains('\0')));
@@ -59,6 +77,7 @@ mod tests {
         let c = compare(saved(b"a\nretry: 8\nb\n"), saved(b"a\r\n\n  retry: 3\nb\nb"));
         let (here, there) = (c.here.unwrap(), c.there.unwrap());
         assert_eq!((here.lines, here.first.as_deref()), (Some(1), Some("retry: 8")));
+        assert_eq!(compare(saved(b"a\nb"), saved(b"a\nc\nd")).differ(), Some(2));
         assert_eq!((there.lines, there.first.as_deref()), (Some(3), Some("retry: 3")));
         // Not text, too large, or not there: only what is known.
         for other in [saved(b"\0"), saved(b"\xff"), Some(Saved { time: 2, size: 1 << 30, bytes: None }), None] {

@@ -74,8 +74,8 @@ pub enum Ask {
     Answer(String, Vec<Shown>, bool),
     /// Folder and question: what is in the two versions? Waits for the other laptop, but not for long.
     Compare(String, Shown),
-    /// The files that were saved last: with this in their path, and at most so many.
-    Recent(String, usize),
+    /// The files that were saved last: with this in their path, at most so many, and only in this folder, if one is named.
+    Recent(String, usize, Option<String>),
     Stop,
 }
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -356,9 +356,9 @@ fn control(known: &Arc<Known>) -> io::Result<()> {
                     })?;
                     return Ok(true);
                 }
-                Ask::Recent(find, most) => {
+                Ask::Recent(find, most, only) => {
                     let find = find.to_lowercase();
-                    let mut files: Vec<File> = rooms.iter().flat_map(|room| {
+                    let mut files: Vec<File> = rooms.iter().filter(|r| only.as_ref().is_none_or(|o| *o == r.config.name)).flat_map(|room| {
                         let (folder, find) = (room.config.name.clone(), find.clone());
                         let files = ask_room(room, move |f| f.recent(&find, most)).unwrap_or_default();
                         files.into_iter().map(move |r| File { folder: folder.clone(), path: String::from_utf8_lossy(r.path.bytes()).into(), time: r.time, size: r.size })

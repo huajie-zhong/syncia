@@ -4,7 +4,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 use syncia_core::{Hash, Path};
 
 /// Text up to this size is shown.
-const TEXT: u64 = 256 << 10;
+pub const TEXT: u64 = 256 << 10;
 
 #[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Saved {
