@@ -13,6 +13,10 @@ pub enum Name<'a> {
     Past(&'a mut Vec<(Path, Hash)>),
     /// All checkpoints that one laptop tells the other.
     Points(&'a mut Vec<Id>),
+    /// Files that one laptop has something to say about.
+    Odd(&'a mut Vec<Path>),
+    /// The last change that was sent: is it a deletion, and its path.
+    Last(&'a mut Option<(bool, Path)>),
 }
 pub type Each<'a> = &'a mut dyn FnMut(Name);
 pub trait Names {
@@ -67,12 +71,18 @@ names! {
     Put: base new;
     Offer: id notes puts;
     Open: id puts;
-    Hello: point open;
     Status: lines memory;
     Batch<B>: offer items memory;
     Item<B>: base new;
     Answer: id got memory;
     PackItem<B>: base new;
+}
+impl Names for Hello {
+    fn names(&mut self, f: Each) {
+        self.point.names(f);
+        self.open.names(f);
+        f(Name::Odd(&mut self.odd))
+    }
 }
 impl Names for Memory {
     fn names(&mut self, f: Each) {
@@ -155,8 +165,11 @@ impl Names for MemDb {
 }
 impl Names for Engine {
     fn names(&mut self, f: Each) {
-        if let Stage::Hello(hello) = &mut self.stage {
-            hello.names(f)
+        match &mut self.stage {
+            Stage::Hello(hello) => hello.names(f),
+            Stage::Late(_, odd) => f(Name::Odd(odd)),
+            Stage::Puts(last) => f(Name::Last(last)),
+            _ => {}
         }
         f(Name::Batch(&mut self.sure));
         if self.taken.is_empty() {
