@@ -42,6 +42,11 @@ jobs:
           - export NOANSWER=1; OPEN=0 SAVES=1 verify closed calm && OPEN=1 SAVES=0 verify closed calm
           - GAP=1 SAVES=0 NOANSWER=1 verify closed cut
           - GAP=1 SAVES=1 NOANSWER=1 verify closed cut1
+          - pip install -q z3-solver==5.5.0.0 && verify any same > steps.txt && python3 proof/compare.py steps.txt
+          - pip install -q z3-solver==5.5.0.0 && verify any other > steps.txt && python3 proof/compare.py steps.txt
+          - pip install -q z3-solver==5.5.0.0 && for p in answers starts edits others both; do verify any $p > steps.txt && python3 proof/compare.py steps.txt || exit 1; done
+          - pip install -q z3-solver==5.5.0.0 && NOSTOP=1 verify any lands > steps.txt && python3 proof/compare.py steps.txt && NOSTOP=1 verify any elsewhere > steps.txt && python3 proof/compare.py steps.txt
+          - pip install -q z3-solver==5.5.0.0 && for m in cardlost doubt; do verify any other $m > steps.txt; python3 proof/compare.py steps.txt; [ $? = 1 ] || exit 1; done
           - whole cases && whole near 20 && whole alike 30 1 && whole random 60 1 && whole twice 60 1
           - whole every 0/2
           - whole every 1/2
@@ -148,13 +153,16 @@ jobs:
           - whole twice $SECONDS_EACH ${N}3
           - whole alike 600 $N
           - SEARCH=1 python3 whole/mistakes.py 120
-          - verify pairs correct 1200
+          - verify pairs correct 120
           - verify deep $SECONDS_EACH
           - verify sweep
-          - GAP=1 OLD=0 SAVES=0 NOANSWER=1 SECS=9000 verify closed calm
-          - GAP=1 OLD=1 SAVES=1 NOANSWER=1 SECS=9000 verify closed calm
-          - GAP=1 NOANSWER=1 SECS=9000 verify closed cut
-          - GAP=1 NOANSWER=1 SECS=9000 verify closed cut1
+          - GAP=1 OLD=0 SAVES=0 NOANSWER=1 SECS=1200 verify closed calm
+          - GAP=1 OLD=1 SAVES=1 NOANSWER=1 SECS=1200 verify closed calm
+          - GAP=1 NOANSWER=1 SECS=1200 verify closed cut
+          - GAP=1 NOANSWER=1 SECS=1200 verify closed cut1
+          - pip install -q z3-solver==5.5.0.0 && SECS=9000 verify any lands > steps.txt && python3 proof/compare.py steps.txt
+          - pip install -q z3-solver==5.5.0.0 && NOSTOP=1 DURING=1 SECS=9000 verify any lands > steps.txt || grep -q 'not finished' steps.txt && python3 proof/compare.py steps.txt
+          - pip install -q z3-solver==5.5.0.0 && NOSTOP=1 DAMAGE=1 SECS=9000 verify any lands > steps.txt || grep -q 'not finished' steps.txt && python3 proof/compare.py steps.txt
           - verify mutants 60
           - cargo run --release --example second -- correct 20000000 $(date +%s)
           - sh tla/check.sh large

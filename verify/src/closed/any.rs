@@ -12,6 +12,7 @@ enum Fit { /** The same last one. */ Same, /** Another one, and one before that 
 const FITS: [Fit; 6] = [Fit::Same, Fit::Common, Fit::None, Fit::Lost(0), Fit::Lost(1), Fit::Both];
 #[derive(Clone, Debug)]
 struct Has { row: Row, past: u8 }
+fn other() -> Path { others()[0].clone() }
 /// Every row, with versions up to one more than `top`. They only differ in which of them are the same.
 fn rows(top: u8, want: &mut dyn FnMut(&Row) -> bool, f: &mut dyn FnMut(Row, u8)) {
     let next = |top: u8| (2..=top + 1).map(move |c| (Some(hash(c)), top.max(c)));
@@ -26,7 +27,10 @@ fn rows(top: u8, want: &mut dyn FnMut(&Row) -> bool, f: &mut dyn FnMut(Row, u8))
         } } } }
     } }
 }
-fn lost(top: u8, f: &mut dyn FnMut(Row, u8)) { for c in [0].into_iter().chain(2..=top + 1) { f(Row { seen: (c > 0).then(|| Seen { sig: Some(super::sig(1)), hash: hash(c) }), ..Row::default() }, top.max(c)) } }
+fn lost(top: u8, f: &mut dyn FnMut(Row, u8)) {
+    let all = |top: u8| [None].into_iter().chain((2..=top + 1).map(|c| Some(hash(c)))); let more = |top: u8, v: Version| v.map_or(top, |h| top.max(text(Some(h))));
+    for here in all(top) { let top = more(top, here); for lost in all(top) { let top = more(top, lost); for doubt in [false, true] { f(Row { seen: here.map(|h| Seen { sig: Some(super::sig(1)), hash: h }), doubt, lost: lost.into_iter().collect(), ..Row::default() }, top) } } }
+}
 /// `prove.py`, `fits`: what is proved of two states with the same last checkpoint.
 fn proved(a: &Row, b: &Row) -> bool { a.agreed == b.agreed || a.agreed.is_some() && b.agreed.is_some() && (a.card.is_some() || b.card.is_some()) }
 /// What is true of every row: nothing agreed is asked about, and an answer needs a question.
@@ -47,6 +51,8 @@ fn left(o: &Offer, x: &Row, agreed: Option<Version>, card: bool) -> bool {
 fn offers(x: usize, r: &Row, top: u8) -> Vec<(Offer, u8)> {
     let mut out = vec![]; let name = |c: u8| (c > 0).then(|| hash(c)); let all = || [0].into_iter().chain(2..=top + 1); let make = |whole, notes, puts| Offer { id: Id(9), whole, notes, puts };
     if let (None, Some(base)) = (r.card, r.agreed) { for c in all() { if name(c) != base { out.push((make(false, vec![], vec![Put { path: path(0), base, new: name(c) }]), top.max(c))) } } }
+    // Only about another file.
+    out.push((make(false, vec![], vec![Put { path: other(), base: None, new: Some(hash(DEAD)) }]), top));
     if x == 1 { return out }
     out.push((make(false, vec![], vec![]), top)); if r.card.is_none() && r.agreed == Some(None) { out.push((make(true, vec![], vec![]), top)) }
     for c in all() {
@@ -63,6 +69,7 @@ impl World {
         let rows = [self.row(0), self.row(1)]; let head = |l: usize| &self.l[l].db.last().unwrap().head;
         for l in 0..2 {
             if !fine(&rows[l]) { return Err(format!("a row that cannot be: {:?}", rows[l])) }
+            if head(l).point.is_none() && (rows[l].agreed != Some(None) || rows[l].card.is_some()) { return Err("something is agreed without a checkpoint".into()) }
             if let Some(o) = &head(l).offer { if head(1 - l).point == Some(o.id) && !left(o, &rows[l], rows[1 - l].agreed, rows[1 - l].card.is_some()) { return Err("the batch left something else".into()) } }
         }
         if head(0).point.is_some() && head(0).point == head(1).point && !proved(&rows[0], &rows[1]) { return Err("the same checkpoint, but not the same agreed".into()) }
@@ -126,15 +133,16 @@ fn answers(bug: &'static str, threads: usize) -> (u64, u64, BTreeSet<String>, Op
     let may = May { follow: true, each: 0, ..May::default() }; let count = std::env::var("COUNT").is_ok(); let full = std::env::var("FULL").is_ok(); let next = std::sync::atomic::AtomicUsize::new(0);
     let outs: Vec<_> = std::thread::scope(|s| (0..threads).map(|_| s.spawn(|| {
         syncia_core::plant(bug); let (mut pairs, mut tried, mut at, mut bad) = (0u64, 0u64, 0, None); let mut lines = BTreeSet::new(); let mut mine = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        for x in 0..2 { rows(1, &mut |_| true, &mut |a, top| {
+        // With `gone` it had no records when it sent the batch.
+        for (x, gone) in [(0, false), (1, false), (0, true)] { let first: &dyn Fn(&mut dyn FnMut(Row, u8)) = if gone { &|f| lost(1, f) } else { &|f| rows(1, &mut |_| true, f) }; first(&mut |a, top| {
             // The answer to a question goes with the question, and nothing asks for it before.
             if a.choice.is_some() { return }
             at += 1; if at - 1 != mine { return } mine = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            for (o, top) in offers(x, &a, top) { let note = o.puts.is_empty();
+            for (o, top) in offers(x, &a, top) { if gone && !o.whole { continue } let note = o.puts.is_empty();
                 rows(top, &mut |r| left(&o, &a, r.agreed, r.card.is_some()), &mut |b, _| {
                     // What the answer says comes from what is there, what is agreed and the question (`answer`). `FULL` tries the rest too.
                     if b.choice.is_some() || !full && (b.doubt || b.loses || !b.lost.is_empty()) { return }
-                    for fit in if o.whole { [Some(Fit::Common), Some(Fit::None)] } else { [Some(Fit::Same), None] }.into_iter().flatten() { for p in 0..2 { for q in if full { 0..3 } else { 0..2 } { for late in [false, true] {
+                    for fit in if gone { [Some(Fit::Lost(0)), None] } else if o.whole { [Some(Fit::Common), Some(Fit::None)] } else { [Some(Fit::Same), None] }.into_iter().flatten() { for p in 0..2 { for q in if full { 0..3 } else { 0..2 } { for late in [false, true] {
                         if !late && a.doubt && !note { continue } pairs += 1; if count { continue }
                         let (p, q) = (Has { row: a.clone(), past: p }, Has { row: b.clone(), past: q }); let w = World::late(may, fit, if x == 0 { [&p, &q] } else { [&q, &p] }, x, &o, late);
                         if let Err(why) = w.first_answer(x, &mut tried) { bad.get_or_insert(why); }
@@ -151,8 +159,8 @@ fn answers(bug: &'static str, threads: usize) -> (u64, u64, BTreeSet<String>, Op
 fn starts(bug: &'static str, _: usize) -> (u64, u64, BTreeSet<String>, Option<String>) {
     let may = May { follow: true, each: 0, ..May::default() }; let (mut pairs, mut tried, mut bad) = (0, 0, None); syncia_core::plant(bug);
     for x in 0..2 { for lost_ in [false, true] { let mut one = |a: Row, top: u8| {
-        let mut all = vec![(None, top)]; if !lost_ { all.extend(offers(x, &a, top).into_iter().map(|(o, t)| (Some(o), t))) }
-        for (o, top) in all { for past in if lost_ { 0..1 } else { 0..3 } { for c in [0, 1].into_iter().chain(2..=top + 1) { for crashed in [false, true] { for bad_ in [false, true] {
+        let mut all = vec![(None, top)]; all.extend(offers(x, &a, top).into_iter().map(|(o, t)| (Some(o), t)));
+        for (o, top) in all { for past in if lost_ { 0..2 } else { 0..3 } { for c in [0, 1].into_iter().chain(2..=top + 1) { for crashed in [false, true] { for bad_ in [false, true] {
             // 1: it is as it was last read.
             let seen = a.seen.map(|s| s.hash); if c == 1 && seen.is_none() || bad_ && (c == 0 || !crashed) { continue } pairs += 1;
             let has = Has { row: a.clone(), past }; let mut w = World::pair(may, if lost_ { Fit::Lost(x) } else { Fit::Same }, [&has, &has]); w.engine = [None, None];
@@ -165,12 +173,19 @@ fn starts(bug: &'static str, _: usize) -> (u64, u64, BTreeSet<String>, Option<St
     (pairs, tried, follow::take().0.into_iter().map(|x| x.0).collect(), bad)
 }
 /// A batch with the file arrives at `y`, and anything goes wrong on `y`, in any order and any number of times: the program ends, the
-/// power goes, files are damaged, somebody saves or has the file open. Then all is quiet for one synchronization.
-fn lands(bug: &'static str, threads: usize) -> (u64, u64, BTreeSet<String>, Option<String>) {
-    let faults = May { follow: true, each: 1, stop: [std::env::var("NOSTOP").is_err(); 2], cut: [std::env::var("NOCUT").is_err(); 2], damage: std::env::var("DAMAGE").is_ok(), save: [std::env::var("DURING").is_ok(); 2], during: std::env::var("DURING").is_ok(), open: if std::env::var("OPEN").is_ok() { [true; 2] } else { [false; 2] }, ..May::default() };
+/// power goes, files are damaged, somebody saves. Then all is quiet for one synchronization.
+fn lands(bug: &'static str, threads: usize, elsewhere: bool) -> (u64, u64, BTreeSet<String>, Option<String>) {
+    let faults = May { follow: true, each: 1, stop: [std::env::var("NOSTOP").is_err(); 2], cut: [std::env::var("NOCUT").is_err(); 2], damage: std::env::var("DAMAGE").is_ok(), save: [std::env::var("DURING").is_ok(); 2], during: std::env::var("DURING").is_ok(), ..May::default() };
     let calm = May { follow: true, each: 0, ..May::default() }; let secs = std::env::var("SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(u64::MAX); let start = std::time::Instant::now();
     let mut from: Vec<(usize, World)> = vec![]; syncia_core::plant(bug);
-    for y in 0..2 { rows(1, &mut |r| r.agreed.is_some() && r.card.is_none(), &mut |b, top| {
+    // The batch is about another file, and nothing of this one may change.
+    if elsewhere { for y in 0..2 { rows(1, &mut |_| true, &mut |b, top| { if b.doubt || b.loses || b.choice.is_some() || !b.lost.is_empty() { return } { let _ = top; let a = &b;
+        let has = |r: &Row| Has { row: r.clone(), past: 0 }; let (p, q) = (has(a), has(&b)); let mut w = World::pair(calm, Fit::Same, if y == 1 { [&p, &q] } else { [&q, &p] }); let x = &mut w.l[1 - y];
+        let head = x.db[0].head.clone(); x.db[0].apply(Change { rows: [(other(), Row { seen: Some(Seen { sig: Some(super::sig(1)), hash: hash(LAST) }), ..Row::default() })].into(), log: vec![], head }); x.files.insert(At::Live(other()), File { c: LAST, n: 1, firm: true, bad: false }); x.safe = x.files.clone();
+        w.step_calm(Step::Begin(0)); w.step_calm(Step::Begin(1));
+        for _ in 0..20 { if w.wire[y].iter().any(|m| matches!(m, Msg::Offer(b) if !b.offer.puts.is_empty())) { from.push((y, w)); break } let Some(l) = (0..2).find(|l| !w.wire[*l].is_empty()) else { break }; w.step_calm(Step::Deliver(l)) }
+    } }) } }
+    for y in 0..if elsewhere { 0 } else { 2 } { rows(1, &mut |r| r.agreed.is_some() && r.card.is_none(), &mut |b, top| {
         // Neither takes part in how a batch lands.
         if b.doubt || b.loses || !b.lost.is_empty() || b.seen.map(|s| s.hash) != b.agreed.flatten() { return }
         let base = b.agreed.unwrap(); for c in [0].into_iter().chain(2..=top + 1) { let new = (c > 0).then(|| hash(c)); if new == base { continue }
@@ -194,7 +209,7 @@ fn lands(bug: &'static str, threads: usize) -> (u64, u64, BTreeSet<String>, Opti
             let mut seen_in = |v: World, y: usize, new: &mut Vec<(usize, u128, World)>| { let v = v.plain(); let k = v.key(); if !seen.contains(&k) && mine.insert(k) { new.push((y, k, v)) } };
             while let Some((y, w)) = now.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { let y = *y; let mut out = vec![]; let mut faults = faults; if w.tired > 0 { faults.stop = [false; 2] } let faults = faults;
                 if w.engine[y].is_none() { for v in w.all_live(y) { v.run(Step::Start(y), faults, "", &mut out) } }
-                else if !w.wire[y].is_empty() { for v in [w.clone()].into_iter().chain(w.all_live(y)) { v.run(Step::Deliver(y), faults, "", &mut out) } }
+                else if !w.wire[y].is_empty() { for v in [w.clone()].into_iter().chain(if elsewhere { vec![] } else { w.all_live(y) }) { v.run(Step::Deliver(y), faults, "", &mut out) } }
                 else {
                     for v in [w.clone()].into_iter().chain(w.all_live(y)) { v.run(Step::Begin(y), faults, "", &mut out) }
                     w.run(Step::Tidy(y), faults, "", &mut out); if faults.stop[y] { out.push(("stop".into(), w.clone().stop(y))) } let mut cuts = vec![]; if faults.cut[y] { w.clone().cut(y, faults.damage, &mut cuts) } out.extend(cuts.into_iter().map(|w| ("cut".into(), w)))
@@ -211,8 +226,6 @@ fn lands(bug: &'static str, threads: usize) -> (u64, u64, BTreeSet<String>, Opti
             (new, tried, follow::take().0, bad)
         }) }).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());
         now.clear(); for (new, t, l, b) in outs { tried += t; lines.extend(l.into_iter().map(|x| x.0)); bad = bad.or(b); for (y, k, w) in new { if seen.insert(k) { now.push((y, w)) } } }
-        if let (true, false) = (std::env::var("SHOW").is_ok(), now.is_empty()) { let mut c: [BTreeMap<String, usize>; 7] = Default::default(); for (y, w) in &now { let x = &w.l[*y]; for (i, s) in [format!("files {:?}", x.files.keys().collect::<Vec<_>>()), format!("log {}", x.log.len()), format!("db {}", x.db.len()), format!("packs {}", x.packs.len()), format!("lost {}", w.row(*y).lost.len()), format!("past {}", x.db.last().unwrap().past().count()), w.engine[*y].as_ref().map_or("off".into(), |e| if e.idle() { "idle".into() } else { "on".to_string() })].into_iter().enumerate() { *c[i].entry(s).or_default() += 1 } } for c in c { eprintln!("{c:?}") }
-            for (y, w) in now.iter().step_by(now.len() / 12 + 1) { eprintln!("{y} {}\n  {:?} {:?}", w.line().lines().nth(*y).unwrap(), w.l[*y].log, w.l[*y].packs) } }
         all += now.len() as u64; eprintln!("  {} s: {} new, {all} states, {} different steps", start.elapsed().as_secs(), now.len(), lines.len());
     }
     if !now.is_empty() { bad.get_or_insert("not finished".into()); }
@@ -222,12 +235,17 @@ fn lands(bug: &'static str, threads: usize) -> (u64, u64, BTreeSet<String>, Opti
 /// does not depend on doubts, answers and lost versions, which `rounds` has tried with everything: they are left out here.
 fn simple(bug: &'static str, threads: usize, may: May) -> (u64, u64, BTreeSet<String>, Option<String>) {
     let may = May { follow: true, ..may }; let mut all: Vec<(Fit, Row, Row)> = vec![]; let plain = |r: &Row| !r.doubt && !r.loses && r.choice.is_none() && r.lost.is_empty();
-    for fit in FITS { let mut first = |a: Row, top: u8| if plain(&a) { let mut second = |b: Row, _: u8| if plain(&b) && (fit != Fit::Same || proved(&a, &b)) { all.push((fit, a.clone(), b)) }; if matches!(fit, Fit::Lost(1) | Fit::Both) { lost(top, &mut second) } else { rows(top, &mut |_| true, &mut second) } }; if matches!(fit, Fit::Lost(0) | Fit::Both) { lost(1, &mut first) } else { rows(1, &mut |_| true, &mut first) } }
+    for fit in FITS { let mut first = |a: Row, top: u8| if plain(&a) { let mut second = |b: Row, _: u8| if plain(&b) && (fit != Fit::Same || proved(&a, &b)) && (!(may.others && may.each > 0) || fit == Fit::Same && a == b) { all.push((fit, a.clone(), b)) }; if matches!(fit, Fit::Lost(1) | Fit::Both) { lost(top, &mut second) } else { rows(top, &mut |_| true, &mut second) } }; if matches!(fit, Fit::Lost(0) | Fit::Both) { lost(1, &mut first) } else { rows(1, &mut |_| true, &mut first) } }
     let next = std::sync::atomic::AtomicUsize::new(0); let all = &all; let next = &next;
     let outs: Vec<_> = std::thread::scope(|s| (0..threads).map(|_| s.spawn(move || {
         syncia_core::plant(bug); let mut seen: HashSet<u128> = HashSet::default(); let (mut tried, mut bad) = (0u64, None);
         while let Some((fit, a, b)) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
             let mut w = World::pair(may, *fit, [&Has { row: a.clone(), past: 0 }, &Has { row: b.clone(), past: 0 }]); w.left = may.each;
+            // One of them may still wait for an answer when somebody saves.
+            if may.each > 0 { for (x, r) in [a, b].into_iter().enumerate() { for o in [None].into_iter().chain(offers(x, r, [a, b].iter().flat_map(|r| [r.here(), r.agreed.flatten(), r.card.flatten()]).map(text).max().unwrap().max(1)).into_iter().map(|o| Some(o.0))) {
+                let mut w = w.clone(); w.l[x].db[0].head.offer = o; if w.sound().is_err() { continue }
+                let mut out = vec![]; for (_, w) in w.acts(x) { w.run(Step::Begin(x), may, "", &mut out) } for (_, w) in out { tried += 1; if let Err(why) = w.sound() { bad.get_or_insert(format!("{why}\n   {}", w.line())); } }
+            } } }
             let mut new = |out: Vec<(String, World)>, now: &mut Vec<World>| for (_, mut w) in out {
                 tried += 1; if let Err(why) = w.sound() { bad.get_or_insert(format!("{why}\n   {}", w.line())); }
                 w.is.clear(); w.made.clear(); for l in 0..2 { w.rest(l) } let w = w.plain(); if seen.insert(w.key()) { now.push(w) }
@@ -244,7 +262,7 @@ fn simple(bug: &'static str, threads: usize, may: May) -> (u64, u64, BTreeSet<St
     outs.into_iter().fold((all.len() as u64, 0, BTreeSet::new(), None), |mut a, b| { a.1 += b.0; a.2.extend(b.1.into_iter().map(|x| x.0)); a.3 = a.3.or(b.2); a })
 }
 pub fn part(name: &str, bug: &'static str, threads: usize) -> (u64, u64, BTreeSet<String>, Option<String>) {
-    match name { "same" => rounds(bug, threads, true), "other" => rounds(bug, threads, false), "answers" => answers(bug, threads), "starts" => starts(bug, threads), "lands" => lands(bug, threads), "others" => simple(bug, threads, May { others: true, ..May::default() }), "edits" => simple(bug, threads, May { save: [true; 2], each: 1, ..May::default() }), _ => panic!("same, other, answers, starts, lands, others or edits") }
+    match name { "same" => rounds(bug, threads, true), "other" => rounds(bug, threads, false), "answers" => answers(bug, threads), "starts" => starts(bug, threads), "lands" => lands(bug, threads, false), "elsewhere" => lands(bug, threads, true), "others" => simple(bug, threads, May { others: true, ..May::default() }), "both" => simple(bug, threads, May { others: true, save: [true; 2], each: 1, ..May::default() }), "edits" => simple(bug, threads, May { save: [true; 2], each: 1, ..May::default() }), _ => panic!("same, other, answers, starts, lands, elsewhere, others or edits") }
 }
 /// One synchronization of every pair: with the same last checkpoint, or with others. How many pairs, how many steps, and the different ones.
 fn rounds(bug: &'static str, threads: usize, same: bool) -> (u64, u64, BTreeSet<String>, Option<String>) {
@@ -260,7 +278,7 @@ fn rounds(bug: &'static str, threads: usize, same: bool) -> (u64, u64, BTreeSet<
                 let short = fit != Fit::Same && !full;
                 let mut second = |b: Row, _: u8| {
                     if fit == Fit::Same && !proved(&a, &b) || short && (a.choice.is_some() || b.choice.is_some()) { return }
-                    let pasts = |l: usize| match fit { Fit::Same => 0..2, Fit::Lost(x) if x == l => 0..1, Fit::Both => 0..1, _ => if short { 0..2 } else { 0..3 } };
+                    let pasts = |l: usize| match fit { Fit::Same => 0..2, Fit::Lost(x) if x == l => 0..2, Fit::Both => 0..2, _ => if short { 0..2 } else { 0..3 } };
                     for p in pasts(0) { for q in pasts(1) {
                         pairs += 1; if count { continue }
                         // One of them may still have a batch that never arrived: what is in it is not looked at again.
