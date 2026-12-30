@@ -2,7 +2,7 @@
 pub const ALL: &[(&str, &str)] = &[
     ("blind", "does not notice that records do not fit together"),
     ("reuse", "offers a batch again under the same number"), ("nodup", "a batch whose answer was lost is not recognised"),
-    ("pending", "ignores a deletion that was not sent yet"), ("content", "looks for deleted contents instead of deleted paths"), ("copy", "always copies a file only one laptop has"), ("pruned", "trusts a shortened list"), ("unlearned", "a batch finished after a power cut forgets what the other laptop remembers"), ("openprune", "shortens the list while an answer is open"), ("autodelete", "deletes without asking"),
+    ("pending", "ignores a deletion that was not sent yet"), ("content", "looks for deleted contents instead of deleted paths"), ("copy", "always copies a file only one laptop has"), ("pruned", "trusts a shortened list"), ("unlearned", "a batch finished after a power cut forgets what the other laptop remembers"), ("unequal", "does not tell of an agreed file that is gone, though a power cut may have made the two agree on different versions"), ("openprune", "shortens the list while an answer is open"), ("autodelete", "deletes without asking"),
     ("nocheck", "replaces without looking at the file"), ("gap", "an ordinary rename, which replaces a file created in the gap"),
     ("noflush", "confirms before the pack is on disk"), ("early", "gives packs up before the second flush"), ("forget", "recovery gives packs up before flushing"),
     ("noprep", "recovery cannot tell a refused swap from a finished one"),
@@ -45,6 +45,8 @@ pub const ALL: &[(&str, &str)] = &[
     ("list", "a list of paths that a power cut damaged is not written again, so a save into an old file has no name (found by this search)"),
     ("outdated", "an answer stays although the file was changed after it (found by this search)"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
+    ("promised", "after a power cut a file in use is offered again, although the lost record may have said that it had landed (found by the world that may do anything)"),
+    ("unshown", "an answer counts although a save has gone to history since the question was shown (found by the world that may do anything)"),
 ];
 
 /// Not found by the guided searches in 12 s each, and why. `mutants` fails if any other mistake is missed.
@@ -55,7 +57,8 @@ pub const SURVIVE: &[(&str, &str)] = &[
     ("vanished", "rare: found in 31 s; cases/vanished-1.txt keeps it"), ("missing", "rare: cases/missing-1.txt keeps it"), ("behind", "rare: cases/behind-1.txt keeps it"), ("chosen", "rare: cases/chosen-1.txt keeps it"), ("base", "rare: cases/base-1.txt keeps it"), ("forget", "rare: cases/forget-1.txt keeps it"), ("sender", "rare: cases/sender-1.txt keeps it"), ("reuse+trust", "rare: cases/reuse+trust-1.txt keeps it"),
     ("fleeting", "rare: cases/fleeting-1.txt keeps it"), ("number", "rare: cases/number-1.txt keeps it"),
     ("list", "rare: cases/list-1.txt keeps it"),
-    ("outdated", "rare: cases/outdated-1.txt keeps it"),
+    ("outdated", "harmless now: both laptops must show the same question before an answer counts (`unshown`)"),
+    ("unshown", "found by `hostile` in 20 to 40 s: this simulator lets a program save into an old file too rarely"), ("promised", "found by `hostile` once in about 5 million runs"),
     // Never found on the core so far, by 30 s of guided search and by every single fault. Either another rule covers them, or they need more.
     ("setback", ""), ("again", ""), ("asked", ""), ("stale", ""), ("unflushed", ""), ("decided", ""), ("quietly", ""),
 ];

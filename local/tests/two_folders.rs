@@ -839,6 +839,23 @@ fn most_files_deleted() {
     }
 }
 
+/// A small folder that becomes quite empty: a question too, but not if anything is left, or if there was next to nothing.
+#[test]
+fn everything_deleted() {
+    for (files, left, asked) in [(60, 0, true), (10, 0, true), (60, 1, false), (9, 0, false)] {
+        let mut p = Pair::new(false);
+        for i in 0..files {
+            p.save(0, &format!("d/{i}"), &format!("{i}"))
+        }
+        p.sync();
+        for i in left..files {
+            p.delete(0, &format!("d/{i}"))
+        }
+        p.sync();
+        assert_eq!((p.files(1).len(), p.cards().len() / 2), if asked { (files, files) } else { (left, 0) }, "{files} files, {left} left")
+    }
+}
+
 #[test]
 fn many_batches() {
     let mut p = Pair::new(false);

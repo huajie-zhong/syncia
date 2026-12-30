@@ -9,7 +9,7 @@ impl World {
     fn sync(&mut self, plan: Vec<(u32, Fault)>) {
         self.start(plan); self.running = true; let was = [0, 1].map(|l| self.d[l].db().head.point); let done = self.round().is_some(); let interrupted = self.interrupted; self.steps = self.ops; self.running = false; self.start(vec![]); for l in 0..2 { if self.up[l] { self.settled(l) } }
         for p in 0..PATHS { for l in 0..2 { if self.d[l].carded(p) && self.d[l].live(p) == 0 { self.oracle.says_gone(l, p) } } }
-        if done && !interrupted { let told = (0..2).all(|l| self.d[l].db().head.point != was[l]); if told { let r = self.same_memory(); self.fail(r) } for p in 0..PATHS { let card = self.cards()[p]; if !card && self.d.iter().all(|d| d.live(p) == 0) { for l in 0..2 { self.oracle.gone_too(l, p) } } let r = self.oracle.met(p, card, self.d.iter().any(|d| d.row(p).doubt), told); self.fail(r);
+        if done && !interrupted { let told = (0..2).all(|l| self.d[l].db().head.point != was[l]); if told { let r = self.same_memory(); self.fail(r) } for p in 0..PATHS { let card = self.cards()[p]; if !card && self.d.iter().all(|d| d.live(p) == 0) { for l in 0..2 { self.oracle.gone_too(l, p) } } let r = self.oracle.met(p, card, self.d.iter().any(|d| d.row(p).doubt), told, |l, c| self.d[l].notes(p, c)); self.fail(r);
             if !card && self.d[0].live(p) != self.d[1].live(p) && !self.d.iter().any(|d| d.held(p)) {      // a file that a program still has open waits
                 self.fail(Err(format!("path {p} differs after a quiet synchronization and nobody says so"))) }
             for l in 0..2 { if self.d[l].row(p).card.is_some_and(|c| text(c) != self.d[1 - l].live(p)) { self.fail(Err(format!("the card on laptop {l}, path {p} shows something the other laptop does not have"))) } } } }
@@ -21,11 +21,18 @@ impl World {
         Ok(())
     }
     pub fn apply(&mut self, e: Event) {
-        if self.wrong.is_some() { return } self.remember();
+        if self.wrong.is_some() { return } self.remember(); let was = [0, 1].map(|l| { let db = self.d[l].db(); db.points().chain(db.head.offer.as_ref().map(|o| o.id)).collect::<Vec<_>>() });
         match e {
-            Save(l, p, a) => self.save(l, p, a), Sync(f) => self.sync(f.into_iter().flatten().collect()), Restore(l, n) => self.restore(l, n), LoseDb(l) => self.lose_db(l), Prune(l) => { self.pruned = true; self.with(l, |e, lap| e.forget_oldest(lap)); } Power(l, f, d, t) => self.power(l, f, d, t),
+            Save(l, p, a) => self.save(l, p, a), Sync(f) => self.sync(f.into_iter().flatten().collect()), Restore(l, n) => { self.pruned = true; self.restore(l, n) } LoseDb(l) => self.lose_db(l), Prune(l) => { self.pruned = true; self.with(l, |e, lap| e.forget(lap)); } Power(l, f, d, t) => self.power(l, f, d, t),
             Choose(p, x) => if !(self.d[x].live(p) >= crate::oracle::GARBAGE && self.d[1 - x].live(p) < crate::oracle::GARBAGE) && self.choose(p, x) { self.oracle.answered(p); for l in 0..2 { if self.d[l].live(p) == 0 { self.oracle.accepts_gone(l, p) } } if self.d[0].live(p) == self.d[1].live(p) && self.oracle.now(p).0 == self.oracle.now(p).1 { return } let c = self.d[x].live(p); let t = self.oracle.choose(p, x, c); self.retag(x, p, t) }
         }
+        for l in 0..2 { let know: Vec<(usize, u16, u8)> = (0..PATHS).flat_map(|p| self.oracle.deletions(l, p).map(move |(d, c)| (p, d, c))).collect(); let d = &mut self.d[l]; d.learned.retain(|x| know.contains(&(x.0, x.1, x.2))); for k in know { if !d.learned.iter().any(|x| x.1 == k.1) { d.learned.push((k.0, k.1, k.2, was[l].clone())) } } }
+        if e == Sync([None; 2]) && self.up == [true; 2] { let r = self.complete(); self.fail(r) }
+    }
+    /// The list of past versions is complete since each checkpoint in it. An old image that passed the same checkpoint relies on that when it still has a file which was deleted since.
+    fn complete(&self) -> Result<(), String> {
+        for l in 0..2 { let d = &self.d[l]; let db = d.db(); for (p, _, c, before) in &d.learned { let r = d.row(*p); if r.card.is_none() && r.agreed.map(text) != Some(*c) && !r.lost.iter().any(|&h| text(Some(h)) == *c) && !db.past().any(|x| number(&x.path) == *p && text(Some(x.hash)) == *c) && before.iter().any(|&x| db.points().any(|y| y == x)) { return Err(format!("laptop {l} knows that {c} of path {p} was deleted, but its list since that checkpoint does not say so")) } } }
+        Ok(())
     }
     /// People stop, faults stop: everything must come to an end, with equal files after all questions are answered.
     pub fn finish(&self) -> Option<String> {

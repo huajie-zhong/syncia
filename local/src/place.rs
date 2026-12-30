@@ -87,8 +87,10 @@ impl Place {
     }
     fn open_as(root: &File, side: &File, options: Options, adopt: bool) -> Result<Self> {
         prepare_program();
+        // First, so that nothing is made in the place of a drive that is not there.
+        let root = absolute(root).map_err(|e| Error::new(format!("{} is not there: {e}", root.display())))?;
         fs::create_dir_all(side)?;
-        let (root, side) = (absolute(root)?, absolute(side)?);
+        let side = absolute(side)?;
         if side.starts_with(&root) || root.starts_with(&side) {
             return Err(Error::new("Syncia's own folder must be beside the synced one"));
         }
@@ -301,7 +303,7 @@ impl Place {
     }
     /// The signature, if any later write would give another one.
     fn settled(&self, sig: Sig) -> Result<Option<Sig>> {
-        Ok((self.fine || self.clock.after(sig.modified.max(sig.changed))?).then_some(sig))
+        Ok((self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig))
     }
 
     /// The tree and the name below it.
@@ -776,8 +778,14 @@ impl Disk for Place {
         self.packs.numbers()
     }
     fn pack(&mut self, no: u64) -> Option<Pack<Body>> {
-        let r = self.packs.get(no).and_then(|b| b.map(|b| Ok(postcard::from_bytes(&b)?)).transpose());
-        self.or_default(r)
+        let r = self.packs.get(no).and_then(|b| b.map(|b| Ok(postcard::from_bytes::<Pack<Body>>(&b)?)).transpose());
+        let pack = self.or_default(r);
+        // An earlier run may have put these in place and ended before it flushed them.
+        for (i, item) in pack.iter().flat_map(|p| p.items.iter().enumerate()) {
+            self.root.also(item.path.bytes());
+            self.side.also(format!("work/{no}/{i}.old").as_bytes())
+        }
+        pack
     }
     fn add_pack(&mut self, pack: Pack<Body>) -> Res<()> {
         let r = self.place_large(&pack).and_then(|_| self.packs.add(pack.no, &postcard::to_stdvec(&pack)?));

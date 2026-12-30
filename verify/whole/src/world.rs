@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use syncia_core::Keep;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum How { Over, New, Large }
+pub enum How { Over, New, Large, /** with a time in the future, as from an archive or a camera */ Dated }
 /// Of a file or folder.
 pub type Name = &'static str;
 /// Something that happens. `l`: the laptop.
@@ -49,6 +49,8 @@ pub enum Op {
     Address { l: usize },
     /// The lid is closed for so many seconds.
     Sleep { l: usize, seconds: u32 },
+    /// The clock is set, by so many seconds.
+    Clock { l: usize, seconds: i64 },
     /// Nobody does anything for so many seconds.
     Pause { seconds: u32 },
     Overflow { l: usize },
@@ -161,6 +163,7 @@ impl Now {
                     let r = c.set_len(id, 0, now).and_then(|_| c.write_at(id, 0, bytes.as_bytes(), now));
                     c.close(id);
                     r?;
+                    if how == How::Dated { c.date(node, START + 8 * 3_600_000_000_000, now) }
                     if how == How::New { if let Err(e) = c.rename((d, &new), (d, name.as_bytes()), true, now) { let _ = c.remove(d, &new, false, now); return Err(e) } }
                     Ok(())
                 })?;
@@ -225,6 +228,7 @@ impl Now {
             Mute => { let mut w = self.net.wires.borrow_mut(); w.mute = !w.mute }
             Wall { l } => { let mut w = self.net.wires.borrow_mut(); if w.wall[1 - l] { return Err(Code::Exists) } w.wall[l] = true }
             Address { l } => self.net.wires.borrow_mut().moved(l),
+            Clock { l, seconds } => computer(l, |c, _| c.wrong += seconds * 1_000_000_000),
             Pause { seconds } => self.rest = seconds,
             Sleep { l, seconds } => { if self.asleep[l].is_some() { return Err(Code::Exists) } self.asleep[l] = Some(real() + Duration::from_secs(seconds as u64)); self.net.wires.borrow_mut().awake[l] = false }
             Overflow { l } => computer(l, |c, _| { let w = c.windows; for r in c.reports.values_mut() { r.overflow(w) } }),
@@ -306,6 +310,7 @@ impl Laptops {
                     (was, before, own(c))
                 });
                 let (own, left) = left_on(l);
+                if trace { computer(l, |c, _| println!("    after the cut: {:?} {:?}", files(c, ROOT), files(c, BESIDE))) }
                 n.judge.power(l, &before, &after, &own, &left);
                 self.cut[l].get_or_insert(was);
             }
@@ -316,7 +321,7 @@ impl Laptops {
             { let mut n = now.borrow_mut(); if n.asleep[l].is_some_and(|t| t <= real()) { n.asleep[l] = None; n.net.wires.borrow_mut().awake[l] = true } if n.asleep[l].is_some() { continue } }
             kernel::run_background(l);
             if self.on[l].is_none() { self.start(now, l); return true }
-            if self.on[l].as_ref().is_some_and(|p| p.open()) { if let Some(was) = self.cut[l].take() { let (own, left) = left_on(l); now.borrow_mut().judge.repaired(l, &was, &own, &left) } }
+            if self.on[l].as_ref().is_some_and(|p| p.open()) { if let Some(was) = self.cut[l].take() { let (own, left) = left_on(l); if trace { println!("    after the repair: {own:?}") } now.borrow_mut().judge.repaired(l, &was, &own, &left) } }
         }
         for l in 0..2 { if std::mem::take(&mut self.failed[l]) { now.borrow_mut().judge.stops(l) } }
         let awake = { let mut n = now.borrow_mut(); let some = n.net.flow(real(), [clock(0), clock(1)]); if some { return true } [0, 1].map(|l| n.asleep[l].is_none()) };

@@ -30,3 +30,10 @@ use verify::{cases, events::Event::*, sim::*, explore::{explore, Theme}, guide::
     } } } } } }
     assert!(bad.is_empty(), "{} of {n}: {:#?}", bad.len(), &bad[..bad.len().min(12)]);
 }
+/// Nothing is lost and nothing comes back in a world that may do anything but break the list; and each entry is needed.
+#[test] fn hostile() {
+    use verify::hostile::*; let mut n = 0;
+    if let Some(f) = every("", "", 1, 0, 1, &mut n).or_else(|| some("", "", 1, 300_000, &mut n)) { panic!("{}: story {}, {:?}", f.why, f.story, f.choices) }
+    // The other ones need more than two accidents at once: `verify hostile <name>` finds them in 20 s.
+    for off in ["no-replace", "flushed-twice", "records-whole", "absent", "changed", "read-true", "damage", "crash-known", "message-true"] { assert!(every(off, "", 1, 0, 1, &mut n).or_else(|| some(off, "", 3, 200_000, &mut n)).is_some(), "{off} is not needed?") }
+}

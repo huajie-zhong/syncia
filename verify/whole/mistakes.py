@@ -11,7 +11,8 @@ ALL = [
     ("folder-gone", "by accident: the deletion of the whole folder was sent", [(PLACE, "            Ok(id) if id == self.id => Ok(()),", "            _ => Ok(()),")]),
     ("one-shut-folder", "by accident: a file that cannot be read stops the whole folder", [(PLACE, "            (Err(e), At::Live(path)) if e.one_file => {", "            (Err(e), At::Live(path)) if false && e.one_file => {")]),
     # Not here: a report of Windows that comes late (`drain` for `drain_all`). It is only acted on later, and all ends well.
-    ("same-time", "by accident: two saves within one tick of the clock", [(PLACE, "(self.fine || self.clock.after(sig.modified.max(sig.changed))?).then_some(sig)", "Some(sig)")]),
+    ("same-time", "by accident: two saves within one tick of the clock", [(PLACE, "(self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig)", "Some(sig)")]),
+    ("future-date", "two real Windows machines after a wrong clock: a file with a date in the future is never done", [(PLACE, "(self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig)", "(self.fine || sig.modified.max(sig.changed) < self.clock.now()?).then_some(sig)")]),
     ("not-watched-again", "by accident: a folder that can be read again is not looked at", [(PLACE, "marks.names.extend(std::mem::take(&mut self.root.unread).into_iter().map(|name| (name, true)));", "")]),
     ("list-too-early", "by accident: lines that leave the list while changes wait", [(PLACE, "self.stale || self.rules.len() > 1 && looked &&", "self.stale || self.rules.len() > 1 ||")]),
     ("flush-nothing", "simulator", [("local/src/records.rs", "randomblob(16)", "1")]),
@@ -27,6 +28,7 @@ ALL = [
     ("rounds-while-in-use", "simulator", [(FOLDER, "!place.untold(None).is_empty() || place.open_rows() != self.left;", "news(place) || place.open_rows() != self.left;")]),
     ("unread-after-cut", "simulator", [(PLACE, "if let (true, At::Live(path), Err(e)) = (self.crashed, at, &r)", "if let (true, At::Live(path), Err(e)) = (false, at, &r)")]),
     ("closed-then-cut", "simulator", [(PLACE, "            self.root.also(path.bytes())\n", "            let _ = path;\n")]),
+    ("killed-then-cut", "simulator, a random run on GitHub: `every` had no second fault yet", [(PLACE, "            self.root.also(item.path.bytes());\n            self.side.also(format!(\"work/{no}/{i}.old\").as_bytes())\n", "            let _ = (i, item);\n")]),
     ("both-delete", "simulator", [("core/src/land.rs", "if now.is_none() && slot.new.is_none() { Swap::Done }", "if false { Swap::Done }")]),
     ("deleted-while-shut", "simulator", [(PLACE, "                Ok(None) if row.seen.is_none() => {}\n", "                Ok(None) => {}\n                #[allow(unreachable_patterns)]\n")]),
     ("large-in-shut-folder", "simulator", [(LARGE, "            Err(e) if e.one_file => Ok(None),\n            other => other,", "            other => other,")]),

@@ -26,6 +26,10 @@ pub struct Judge {
     broken: Option<String>,
     /// Versions that a power cut seems to have taken.
     sought: Vec<usize>,
+    /// What people replaced on this laptop itself: nobody promised to keep that.
+    own_over: [BTreeSet<usize>; 2],
+    /// The power went, and Syncia has not repaired it yet: a person who saves now may do that on top of damage.
+    down: [bool; 2],
     /// Paths where it is not clear what the person saw, for example in the moment when Syncia replaced the file. Nothing
     /// may be lost there, but Syncia may ask.
     pub vague: BTreeSet<String>,
@@ -47,6 +51,7 @@ impl Judge {
     /// A person on laptop `l` saves, or deletes, where they see `saw`.
     pub fn act(&mut self, l: usize, path: &str, saw: Option<&str>, text: Option<&str>) {
         if self.unsure[l] { self.vague.insert(path.into()); }
+        for (i, v) in self.all.iter().enumerate() { if v.path == path && v.text.is_some() && (self.down[l] || v.text.as_deref() == saw) { self.own_over[l].insert(i); } }
         match saw {
             Some(old) => match self.find(path, old) { Some(v) => { for i in 0..self.all.len() { if self.all[i].path == path && self.all[i].text == self.all[v].text { self.all[i].over = true; self.replaced[l].insert(i); } } } None => { self.vague.insert(path.into()); } },
             None => {
@@ -69,12 +74,13 @@ impl Judge {
         for (i, v) in self.all.iter().enumerate() {
             let Some(t) = &v.text else { continue };
             if self.shown.iter().all(|s| s.contains(&i)) && left.iter().any(|l| l.contains(t)) { self.safe[2].insert(i); }
-            for l in 0..2 { if v.by != l && self.shown[l].contains(&i) && left[l].contains(t) { self.safe[l].insert(i); } }
+            for l in 0..2 { if !self.all.iter().any(|x| x.by == l && x.text == v.text) && self.shown[l].contains(&i) && left[l].contains(t) { self.safe[l].insert(i); } }
         }
     }
     /// After a power cut on `l`: its files before and after, every version that it has now, and what is left on both.
     pub fn power(&mut self, l: usize, before: &Files, after: &Files, own: &BTreeSet<String>, left: &BTreeSet<String>) {
         self.cut = true;
+        self.down[l] = true;
         let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
         for p in paths { if before.get(p) != after.get(p) { self.vague.insert(p.clone()); } }
         for &i in &self.shown[l] { let v = &self.all[i]; if !own.contains(v.text.as_ref().unwrap()) || after.get(&v.path) != v.text.as_ref() { self.replaced[l].insert(i); } }
@@ -93,8 +99,9 @@ impl Judge {
     /// Syncia is open again on `l`, but had nothing from the other laptop yet. What a cut had left only in its own records is back now.
     /// `was`: every version that was there before the cut.
     pub fn repaired(&mut self, l: usize, was: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
+        self.down[l] = false;
         for i in std::mem::take(&mut self.sought) { if left.contains(self.all[i].text.as_ref().unwrap()) { self.all[i].gone = false } else { self.sought.push(i) } }
-        for (which, now) in [(l, own), (2, left)] { for &i in &self.safe[which] { let v = &self.all[i]; let t = v.text.as_ref().unwrap(); if !v.over && was.contains(t) && !now.contains(t) && self.broken.is_none() { self.broken = Some(format!("LOST: the power cut on laptop {l} took {t:?} of {}, which was safe {}", v.path, if which == 2 { "on one of them" } else { "there" })) } } }
+        for (which, now) in [(l, own), (2, left)] { for &i in &self.safe[which] { let v = &self.all[i]; let t = v.text.as_ref().unwrap(); if (if which == 2 { !v.over } else { !self.own_over[l].contains(&i) }) && was.contains(t) && !now.contains(t) && self.broken.is_none() { self.broken = Some(format!("LOST: the power cut on laptop {l} took {t:?} of {}, which was safe {}", v.path, if which == 2 { "on one of them" } else { "there" })) } } }
     }
     /// The other laptop changed it at the same time. If a person moves it in the moment when that arrives, it may count as before or after.
     pub fn racing(&self, l: usize, path: &str) -> bool { self.all.iter().enumerate().any(|(i, v)| v.path == path && v.by != l && !self.shown[l].contains(&i) && (i >= self.old || !v.over)) }

@@ -54,9 +54,14 @@ impl Tree {
     pub fn open(at: &std::path::Path) -> Result<Self> {
         Ok(Tree { top: open(at, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?, files: BTreeSet::new(), dirs: BTreeSet::new(), unread: BTreeSet::new() })
     }
-    /// The next `flush` includes this file.
+    /// The next `flush` includes this file, and its name.
     pub fn also(&mut self, path: &[u8]) {
         self.files.insert(path.to_vec());
+        let mut at = path;
+        while !at.is_empty() {
+            at = split(at).0;
+            self.dirs.insert(at.to_vec());
+        }
     }
     /// Of this folder and no later one, even if that gets its number.
     pub fn id(&self) -> Result<Vec<u8>> {
@@ -396,9 +401,13 @@ impl Clock {
         self.last.set(sig(&fstat(&self.file)?).changed);
         Ok(self.last.get())
     }
-    /// It is later than `time`. Asks the file system only if the last answer does not say so already.
-    pub fn after(&self, time: i64) -> Result<bool> {
-        Ok(time < self.last.get() || time < self.now()?)
+    /// A file that is changed from now on gets another time than this. Asks the file system only if the last answer does
+    /// not say so already. A time far in the future comes from an archive, or the clock was wrong.
+    pub fn apart(&self, time: i64) -> Result<bool> {
+        Ok(time < self.last.get() || {
+            let now = self.now()?;
+            time < now || time > now + Self::LONG
+        })
     }
     /// Two changes never get the same time, if somebody looked in between: Linux 6.13 and later.
     pub fn fine(&self) -> Result<bool> {

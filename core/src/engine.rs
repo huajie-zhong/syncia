@@ -201,7 +201,8 @@ impl Engine {
             let lines = mine.iter().map(|(path, l)| (path, l, theirs.get(path)));
             let gone = missing(lines, &notes);
             let all = || env.rows().iter().filter(|r| matches!(r.1.agreed, Some(Some(_)))).count();
-            if gone.len() >= env.many() && gone.len() * 2 >= all() {
+            let n = gone.len();
+            if n >= env.many() && n * 2 >= all() || n >= env.few() && n == all() {
                 notes.extend(gone)
             }
         }
@@ -307,7 +308,7 @@ impl Engine {
         // An agreed file that is gone or changed is about to be in the list. After a power cut the other laptop may
         // have agreed on something else, so it must hear of this too.
         past.extend(env.open_rows().into_iter().filter_map(|(path, r)| match r.agreed {
-            Some(Some(old)) if r.here() != Some(old) => Some((path, old)),
+            Some(Some(old)) if r.here() != Some(old) && (whole || !planted("unequal")) => Some((path, old)),
             _ => None,
         }));
         let points = if whole { Points::All(env.points()) } else { Points::From(env.first_point()) };

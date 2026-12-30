@@ -94,7 +94,8 @@ pub trait Disk {
     fn damaged(&mut self, at: &At, body: &Self::Body) -> Res<bool>;
     /// `New`, `Old` and `Ready` of all batches.
     fn leftovers(&mut self) -> Res<Vec<At>>;
-    /// Everything written, moved or removed so far, except records and packs.
+    /// Everything written, moved or removed so far, except records and packs. Also what an earlier run did for a batch that
+    /// is not finished.
     fn flush(&mut self) -> Res<()>;
     /// NTFS can lose what was flushed only once. After this, files and records flushed before it are safe from that.
     fn harden(&mut self) -> Res<()>;
@@ -149,6 +150,10 @@ pub trait Env: Disk + Store {
     /// So many files gone at once, if they are half of all, need a person's word before the other laptop deletes them.
     fn many(&self) -> usize {
         100
+    }
+    /// The same if nothing at all is left. One project of several is deleted every day, but hardly ever everything.
+    fn few(&self) -> usize {
+        10
     }
     fn event(&mut self, _: Event) {}
 }

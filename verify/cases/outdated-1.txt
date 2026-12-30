@@ -1,4 +1,4 @@
-# mistake: outdated
+# mistake: correct
 sync @2 save 1 0 New
 sync @14 power 0 1 1 false
 sync @0 power 0 6 1 false

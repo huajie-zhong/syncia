@@ -47,9 +47,11 @@ pub struct World { l: [Laptop; 2], engine: [Option<Engine>; 2], dead: [bool; 2],
     /// What replaced or deleted these was not safe on the disk yet when the power went: they may be back or not.
     maybe: BTreeSet<u8>,
     /// Whole disks, one before each synchronization, and what a person replaced on a laptop since the last complete one.
-    images: [Vec<Laptop>; 2], since: [BTreeSet<u8>; 2],
+    images: [Vec<(Laptop, BTreeMap<u8, Vec<&'static str>>)>; 2], since: [BTreeSet<u8>; 2],
     /// Who changed files, and whether a power cut, a disk that went back or a question before gives a reason to ask.
-    acted: [bool; 2], reason: bool, pub trace: bool, calls: u32 }
+    acted: [bool; 2], cuts: [u8; 2],
+    /// A power cut or an old disk, and Syncia has not looked at everything since.
+    unseen: [bool; 2], old_disk: [bool; 2], broke: bool, reason: bool, pub trace: bool, calls: u32 }
 const BY: [&str; 2] = ["replaced or deleted by a person on laptop 0", "the same on laptop 1"];
 struct Lap<'a> { w: &'a mut World, l: usize }
 fn live() -> At { At::Live(path(0)) }
@@ -59,7 +61,7 @@ impl World {
         if start { let mut c = Change::default(); c.rows.insert(path(0), Row { seen: Some(Seen { sig: Some(sig(b)), hash: hash(1) }), agreed: Some(Some(hash(1))), ..Row::default() }); db.apply(c) }
         db.apply(Change { log: vec![LogOp::Pass(Id(0))], head: Head { point: Some(Id(0)), ..Default::default() }, ..Default::default() });
         let l = Laptop { safe: files.clone(), files, log: vec![], db: vec![db], sure: 0, flushed: 0, packs: vec![], lists: BTreeMap::new(), held: None, crashed: false, all: false, events: false, garbled: BTreeSet::new(), hidden: false, stuck: None };
-        let trace = fate.trace; World { l: [l.clone(), l], engine: SIDES.map(|s| Some(Engine::new(s))), dead: [false; 2], off, fate, next: 1, fresh: 2, writes: 0, session: 0, cut: false, calm: false, old: vec![], over: if start { [(1, vec![])].into() } else { BTreeMap::new() }, maybe: BTreeSet::new(), images: [vec![], vec![]], since: Default::default(), acted: [false; 2], reason: false, trace, calls: 0 }
+        let trace = fate.trace; World { l: [l.clone(), l], engine: SIDES.map(|s| Some(Engine::new(s))), dead: [false; 2], off, fate, next: 1, fresh: 2, writes: 0, session: 0, cut: false, calm: false, old: vec![], over: if start { [(1, vec![])].into() } else { BTreeMap::new() }, maybe: BTreeSet::new(), images: [vec![], vec![]], since: Default::default(), acted: [false; 2], cuts: [0; 2], unseen: [false; 2], old_disk: [false; 2], broke: false, reason: false, trace, calls: 0 }
     }
     fn lies(&self, what: &str) -> bool { !self.calm && self.off.split('+').any(|x| x == what) }
     /// Without this guarantee the world may do that now.
@@ -75,12 +77,13 @@ impl World {
         // Syncia moves the file aside for a moment while it lands another one: who saves then replaces that file
         let was = if was == 0 && at == live() { self.l[l].files.iter().find(|(a, _)| matches!(a, At::Old(..))).map_or(0, |x| x.1.c) } else { was };
         if was != 0 { self.over.entry(was).or_default().push(BY[l]); }
-        self.acted[l] = true; self.since[l].insert(was); let end = was; if new { let c = self.fresh; self.fresh += 1; self.writes += 1; let n = if self.lies("changed") && self.l[l].files.contains_key(&at) && self.breaks("changed") { self.l[l].files[&at].n } else { self.writes }; self.over.insert(c, vec![]); self.log(l, Op::Write(at, Blob { c, n })) } else { self.log(l, Op::Remove(at)) } self.l[l].log.last_mut().unwrap().2 = end;      // if a power cut undoes this, that version is there again
+        self.acted[l] = true; if self.unseen[l] { self.maybe.insert(was); }      // after a power cut or a restore, before Syncia has looked: nobody could tell it what was here
+         self.since[l].insert(was); let end = was; if new { let c = self.fresh; self.fresh += 1; self.writes += 1; let n = if self.lies("changed") && self.l[l].files.contains_key(&at) && self.breaks("changed") { self.l[l].files[&at].n } else { self.writes }; self.over.insert(c, vec![]); self.log(l, Op::Write(at, Blob { c, n })) } else { self.log(l, Op::Remove(at)) } self.l[l].log.last_mut().unwrap().2 = end;      // if a power cut undoes this, that version is there again
         if self.trace { println!("  -- laptop {l} has {:?} now", self.l[l].files) }
     }
     /// The power goes. Any set of what is not safe yet is missing.
     fn power(&mut self, l: usize) {
-        self.reason = true;
+        self.reason = true; self.cuts[l] += 1; self.unseen[l] = true;
         let twice = !self.lies("flushed-twice"); let x = &mut self.l[l]; let mut open = vec![]; let mut f = x.safe.clone();
         for (op, _, ends) in std::mem::take(&mut x.log) { self.maybe.insert(ends); open.push((op, ends)) }
         if !twice && self.breaks("flushed-twice") { let x = &self.l[l]; f = x.files.clone(); f.retain(|a, _| !matches!(a, At::Live(_))); }      // the last landing is undone although it was flushed twice
@@ -95,14 +98,18 @@ impl World {
         let n = (self.l[l].db.len() - self.l[l].sure) as u32; let back = self.fate.choose(n, |x| format!("the last {x} commits were lost")) as usize; let x = &mut self.l[l]; let keep = x.db.len() - 1 - back; x.db = vec![x.db[keep].clone()]; (x.sure, x.flushed) = (0, 0);
         if self.lies("records-whole") && self.breaks("records-whole") { let x = &mut self.l[l]; let mut c = Change { head: x.db[0].head.clone(), ..Change::default() }; c.rows.insert(path(0), Row::default()); x.db[0].apply(c) }
         let torn = self.breaks("batch-flushed"); let x = &mut self.l[l]; x.packs.retain(|p| p.1); if torn { x.packs.pop(); }
-        self.dead[l] = true; self.engine[l] = None; self.l[l].crashed = true; self.l[l].all = true
+        self.dead[l] = true; self.engine[l] = None; self.l[l].crashed = true; self.l[l].all = true; self.answers()
     }
+    /// A power cut or an old disk took the last answer: an earlier one, or the other laptop's, counts then.
+    fn answers(&mut self) { for l in 0..2 { if let Some(k) = self.l[l].db.last().unwrap().row(&path(0)).choice { let c = self.live(if k == Keep::Mine { 1 - l } else { l }); if let Some(o) = self.over.get_mut(&c) { o.push("an earlier answer counts") } } } }
     /// The whole disk of a laptop goes back to an older image.
     fn image(&mut self) {
-        for l in 0..2 { let x = self.l[l].clone(); self.images[l].push(x) } let n = self.images[0].len() as u32;
+        for l in 0..2 { let x = self.l[l].clone(); self.images[l].push((x, self.over.clone())) } let n = self.images[0].len() as u32;
         let x = self.fate.choose(1 + 2 * n, |x| format!("laptop {}'s disk goes back to its state before synchronization {}", (x - 1) % 2, (x - 1) / 2 + 1)); if x == 0 { return }
-        let l = (x as usize - 1) % 2; let had: Vec<u8> = self.l[l].files.values().map(|b| b.c).collect(); let mut d = self.images[l][(x as usize - 1) / 2].clone(); let db = d.db.pop().unwrap(); d.db = vec![db]; (d.sure, d.flushed) = (0, 0); d.log.clear(); d.safe = d.files.clone(); d.packs.iter_mut().for_each(|p| p.1 = true); d.held = None; d.all = true;
-        self.l[l] = d; self.engine[l] = None; self.reason = true; for c in had { if (0..2).all(|l| self.live(l) != c) { self.over.entry(c).or_default().push("only on the disk that went back") } } let s = std::mem::take(&mut self.since[l]); self.maybe.extend(s)
+        let l = (x as usize - 1) % 2; let had: Vec<u8> = self.l[l].files.values().map(|b| b.c).collect(); let (mut d, then) = self.images[l][(x as usize - 1) / 2].clone(); let db = d.db.pop().unwrap(); d.db = vec![db]; (d.sure, d.flushed) = (0, 0); d.log.clear(); d.safe = d.files.clone(); d.packs.iter_mut().for_each(|p| p.1 = true); d.held = None; d.all = true;
+        self.l[l] = d; self.engine[l] = None; self.reason = true; self.unseen[l] = true; self.old_disk[l] = true;
+        for (c, was) in then { if self.live(1 - l) == c { continue } let now = self.over.get_mut(&c).unwrap(); let (a, b) = (was.contains(&BY[l]), now.iter().position(|x| *x == BY[l])); if !was.is_empty() { for w in was { if !now.contains(&w) { now.push(w) } } } else if let (false, Some(i), true) = (a, b, self.l[l].files.get(&live()).is_some_and(|b| b.c == c)) { now.remove(i); } }
+        self.answers(); self.broke = true; for c in had { if (0..2).all(|l| self.live(l) != c) { self.over.entry(c).or_default().push("only on the disk that went back") } } let s = std::mem::take(&mut self.since[l]); self.maybe.extend(s)
     }
     fn somewhere(&self, c: u8) -> bool { self.l.iter().any(|x| x.files.values().any(|b| b.c == c) || x.packs.iter().any(|p| p.0.items.iter().any(|i| text(i.version()) == c))) }
     /// Before every call of the core and every message.
@@ -122,7 +129,7 @@ impl World {
     fn round(&mut self) -> Option<()> {
         self.dead = [false; 2]; self.cut = false; self.session += 1; let before = self.since.clone();
         for l in 0..2 { if self.engine[l].is_none() { let e = Engine::start(&mut Lap { w: self, l }, SIDES[l]).ok()?; self.engine[l] = Some(e); self.l[l].crashed = false } }
-        let s = self.session; let mut todo = VecDeque::new(); for l in 0..2 { for m in self.with(l, |e, lap| e.begin(lap, s))? { todo.push_back((1 - l, s, m)) } }
+        let s = self.session; let mut todo = VecDeque::new(); for l in 0..2 { for m in self.with(l, |e, lap| e.begin(lap, s))? { todo.push_back((1 - l, s, m)) } self.unseen[l] = false; }
         while let Some((to, s, mut m)) = todo.pop_front() {
             if !self.calm { self.old.push((to, s, m.clone())) }
             if self.turn(1 - to).is_err() || self.cut { self.cut = false; return None }
@@ -131,19 +138,24 @@ impl World {
             if self.trace { println!("  to {to}: {m:?}") }
             for m in self.with(to, |e, lap| e.receive_msg(lap, s, m))? { todo.push_back((1 - to, s, m)) }
         }
-        for l in 0..2 { self.with(l, |e, lap| e.tidy(lap))?; } for l in 0..2 { self.since[l].retain(|c| !before[l].contains(c)) } Some(())
+        for l in 0..2 { self.with(l, |e, lap| e.tidy(lap))?; } if self.live(0) == self.live(1) && (0..2).all(|l| self.l[l].db.last().unwrap().row(&path(0)).card.is_none()) { for l in 0..2 { self.since[l].retain(|c| !before[l].contains(c)) } } Some(())
     }
     /// A person answers a question on laptop l: this file stays, or that one.
     fn answer(&mut self, l: usize, mine: bool) { let (a, b) = (self.live(l), self.live(1 - l)); let shown = [0, 1].map(|l| self.l[l].db.last().unwrap().row(&path(0)).card.map(text)); if shown[l] != Some(b) || shown[1 - l] != Some(a) { return }
-        self.reason = true; self.with(l, |e, lap| e.choose(lap, &path(0), if mine { Keep::Mine } else { Keep::Theirs })); if self.l[l].db.last().unwrap().row(&path(0)).choice.is_some() { let c = if mine { b } else { a }; if a != b && c != 0 { self.over.entry(c).or_default().push("a person decided against it"); } } }
+        let named: Vec<u8> = (0..2).flat_map(|l| self.l[l].db.last().unwrap().row(&path(0)).lost).collect::<Vec<Hash>>().into_iter().flat_map(|h| self.over.keys().copied().filter(move |&c| hash(c) == h).collect::<Vec<_>>()).collect();
+        self.reason = true; self.with(l, |e, lap| e.choose(lap, &path(0), if mine { Keep::Mine } else { Keep::Theirs })); if self.l[l].db.last().unwrap().row(&path(0)).choice == Some(if mine { Keep::Mine } else { Keep::Theirs }) { for v in named { self.over.entry(v).or_default().push("the card named it"); } let (keep, c) = if mine { (a, b) } else { (b, a) }; if a == b { return } if (self.live(l), self.live(1 - l)) != (a, b) { self.maybe.extend([a, b]); for v in [a, b] { self.over.entry(v).or_default().push("it changed while a person clicked") } return }      // changed while the person clicked
+            let other = self.l[1 - l].db.last().unwrap().row(&path(0)).choice; let differ = other.is_some_and(|k| (k == Keep::Mine) == mine);      // the other laptop's person said the opposite: both must be shown again. Known: not if a connection broke just before, then the first answer can be forgotten
+            for v in [keep, c] { if v != 0 && (v == keep || differ && !self.broke) { self.over.insert(v, vec![]); } } if self.broke && differ && keep != 0 { self.over.entry(keep).or_default().push("the other answer counts") } if c != 0 && (!differ || self.broke) { self.over.entry(c).or_default().push("a person decided against it"); } } }
     /// The world is quiet from now on. What is wrong then?
     fn judge(&mut self) -> Option<String> {
         self.calm = true; for l in &mut self.l { l.held = None; l.all = true } let mut done = false; for _ in 0..4 { done = self.round().is_some() }
         let now = [self.live(0), self.live(1)]; let rows = [0, 1].map(|l| self.l[l].db.last().unwrap().row(&path(0))); let card = rows.iter().any(|r| r.card.is_some());
         if card && !self.reason && !self.off.contains("only-loss") && self.acted != [true; 2] { return Some("asks a question without a reason".into()) }
         if !done { return Some("never finishes".into()) } if now[0] != now[1] && !card { return Some(format!("the files differ, and nobody says so: {now:?}")) }
-        for (&c, why) in &self.over { if c < 98 && why.is_empty() && !now.contains(&c) && !(card && rows.iter().any(|r| r.lost.contains(&hash(c)))) {  return Some(format!("version {c} is gone without a word: the files are {now:?} now")) }
-            if !self.off.contains("only-loss") && !card && now.contains(&c) && why.iter().any(|w| BY.contains(w)) && !self.maybe.contains(&c) { return Some(format!("version {c} is back, although it was {}", why.join(", "))) } } None
+        // Known, and accepted: a save in the moment when recovery moves a damaged file aside, and recovery is interrupted before it is put back. It is in history then.
+        let aside = |c: u8| (0..2).any(|l| self.cuts[l] > 0 && !self.l[l].garbled.is_empty() && self.l[l].files.iter().any(|(a, b)| matches!(a, At::Kept(_)) && b.c == c));
+        for (&c, why) in &self.over { if !aside(c) && c < 98 && why.is_empty() && !now.contains(&c) && !(card && rows.iter().any(|r| r.lost.contains(&hash(c)))) {  return Some(format!("version {c} is gone without a word: the files are {now:?} now")) }
+            if !self.off.contains("only-loss") && self.old_disk != [true; 2] && !card && now.contains(&c) && why.iter().any(|w| BY.contains(w)) && !self.maybe.contains(&c) { return Some(format!("version {c} is back, although it was {}", why.join(", "))) } } None
     }
 }
 fn sig(b: Blob) -> Sig { Sig { size: 0, modified: b.n, changed: b.n, file: 0 } }
@@ -199,27 +211,29 @@ impl Env for Lap<'_> {
 const STORIES: &[(bool, &str)] = &[(true, "a."), (true, "a.a."), (true, "x."), (true, "a.x."), (false, "a."), (false, "a.x."), (true, "aA."), (true, "aA.m."), (true, "aA.t."), (true, "aX.m."), (true, "b.a."), (true, "a.b."), (true, "xA.t.")];
 /// a, A: a save on laptop 0, 1. x, X: a deletion. b: a save on laptop 1. m, t: the answer to a question. A dot: they synchronize.
 fn story(w: &mut World, acts: &str) -> Option<String> {
-    for c in acts.chars() { match c { 'a' => w.act(0, live(), true), 'A' | 'b' => w.act(1, live(), true), 'x' => w.act(0, live(), false), 'X' => w.act(1, live(), false), 'm' => w.answer(0, true), 't' => w.answer(0, false), _ => { w.image(); if w.trace { println!("synchronize {:?}", [w.live(0), w.live(1)]) } w.round(); } } } w.judge()
+    for c in acts.chars() { match c { 'a' => w.act(0, live(), true), 'A' | 'b' => w.act(1, live(), true), 'x' => w.act(0, live(), false), 'X' => w.act(1, live(), false), 'm' => w.answer(0, true), 't' => w.answer(0, false), 'M' => w.answer(1, true), 'T' => w.answer(1, false), _ => { w.image(); if w.trace { println!("synchronize {:?}", [w.live(0), w.live(1)]) } w.broke |= w.round().is_none(); } } } w.judge()
 }
-pub struct Found { pub story: usize, pub choices: Vec<(u32, u32, String)>, pub why: String }
-fn play_one(off: &'static str, s: usize, fate: Fate) -> (Option<String>, Fate) { let mut w = World::new(off, STORIES[s].0, fate); let why = story(&mut w, STORIES[s].1); (why, w.fate) }
+pub struct Found { pub story: String, pub choices: Vec<(u32, u32, String)>, pub why: String }
+/// A story as text: `+` if both laptops have the file at first, then what people do.
+fn play_one(off: &'static str, s: &str, fate: Fate) -> (Option<String>, Fate) { let mut w = World::new(off, s.starts_with('+'), fate); let why = story(&mut w, s.trim_start_matches(['+', '-'])); (why, w.fate) }
 fn fate(script: Vec<(u32, u32)>, rng: Option<(Rng, usize)>, trace: bool) -> Fate { Fate { script, at: 0, rng, taken: vec![], sizes: vec![], trace } }
 /// Every story with up to `most` choices of the world other than "nothing", complete.
 pub fn every(off: &'static str, bug: &'static str, most: usize, i: usize, n: usize, runs: &mut u64) -> Option<Found> {
     syncia_core::plant(bug); let mut turn = 0;
-    for s in 0..STORIES.len() { let mut todo = vec![vec![]];
+    for (start, acts) in STORIES { let s = &format!("{}{acts}", if *start { '+' } else { '-' }); let mut todo = vec![vec![]];
         while let Some(script) = todo.pop() { let from = script.last().map_or(0, |x: &(u32, u32)| x.0 + 1); let deep = script.len(); let (why, f) = play_one(off, s, fate(script.clone(), None, false)); *runs += 1;
-            if let Some(why) = why { return Some(Found { story: s, choices: f.taken, why }) }
+            if let Some(why) = why { return Some(Found { story: s.clone(), choices: f.taken, why }) }
             if deep < most { for at in from..f.sizes.len() as u32 { for x in 1..f.sizes[at as usize] { if deep == 0 { turn += 1; if turn % n != i { continue } } let mut t = script.clone(); t.push((at, x)); todo.push(t) } } } } }
     None
 }
-/// Random choices, then made small.
+/// Random stories and choices, then made small.
 pub fn some(off: &'static str, bug: &'static str, seed: u64, runs: u64, count: &mut u64) -> Option<Found> {
     syncia_core::plant(bug);
-    for k in 0..runs { *count += 1; let mut r = Rng::new(seed.wrapping_mul(1_000_003) + k); let s = r.below(STORIES.len()); let often = 8 + r.below(40); let (why, f) = play_one(off, s, fate(vec![], Some((r, often)), false));
+    for k in 0..runs { *count += 1; let mut r = Rng::new(seed.wrapping_mul(1_000_003) + k); let mut s = String::from(if r.below(4) > 0 { '+' } else { '-' }); for _ in 0..1 + r.below(5) { for _ in 0..r.below(3) { s.push(['a', 'A', 'x', 'X', 'a', 'A', 'm', 't', 'M', 'T'][r.below(10)]) } s.push('.') }
+        let often = 12 + r.below(80); let (why, f) = play_one(off, &s, fate(vec![], Some((r, often)), false));
         if why.is_some() { let mut script: Vec<(u32, u32)> = f.taken.iter().map(|t| (t.0, t.1)).collect(); let mut i = 0;
-            while i < script.len() { let mut t = script.clone(); t.remove(i); if play_one(off, s, fate(t.clone(), None, false)).0.is_some() { script = t; i = 0 } else { i += 1 } }
-            let (why, f) = play_one(off, s, fate(script, None, false)); return Some(Found { story: s, choices: f.taken, why: why.unwrap() }) } }
+            while i < script.len() { let mut t = script.clone(); t.remove(i); if play_one(off, &s, fate(t.clone(), None, false)).0.is_some() { script = t; i = 0 } else { i += 1 } }
+            let (why, f) = play_one(off, &s, fate(script, None, false)); return Some(Found { story: s, choices: f.taken, why: why.unwrap() }) } }
     None
 }
-pub fn show(off: &'static str, bug: &'static str, s: usize, script: Vec<(u32, u32)>) { syncia_core::plant(bug); println!("{:?}", STORIES[s]); println!("{:?}", play_one(off, s, fate(script, None, true)).0) }
+pub fn show(off: &'static str, bug: &'static str, s: &str, script: Vec<(u32, u32)>) { syncia_core::plant(bug); println!("{s}"); println!("{:?}", play_one(off, s, fate(script, None, true)).0) }

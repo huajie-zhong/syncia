@@ -48,7 +48,7 @@ pub mod time {
     pub struct SystemTime(pub(crate) i64);
     pub const UNIX_EPOCH: SystemTime = SystemTime(0);
     impl SystemTime {
-        pub fn now() -> Self { SystemTime(world(|w| w.now)) }
+        pub fn now() -> Self { SystemTime(world(|w| w.now + w.all[crate::kernel::me()].wrong)) }
         pub fn duration_since(&self, x: SystemTime) -> Result<Duration, &'static str> { u64::try_from(self.0 - x.0).map(Duration::from_nanos).map_err(|_| "earlier") }
         pub fn elapsed(&self) -> Result<Duration, &'static str> { Self::now().duration_since(*self) }
     }

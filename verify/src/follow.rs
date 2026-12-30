@@ -42,7 +42,7 @@ impl Follow {
                 if o.puts.iter().any(|x| x.path == name) { said[p] = "put".into() } if o.whole { said[p] += "+whole" } }
             self.sent.insert(id(o.id), Sent { boots: self.boots[l], by: l, before, said: said.clone(), done: None }); "offer"
         } else if change.head.offer.is_none() && old.head.offer.is_some() { let n = id(old.head.offer.as_ref().unwrap().id); if self.sent.get(&n).is_some_and(|s| s.done.is_some()) { "withdraw-landed" } else { "withdraw" } }
-        else if change.log.iter().any(|o| matches!(o, LogOp::DropOldest)) { "forget" } else { "local" };
+        else if change.log.iter().any(|o| matches!(o, LogOp::Forget)) { "forget" } else { "local" };
         if passed.is_some() { self.recent[l].clear() } else if self.recent[l].is_empty() { self.recent[l].push(a.clone()) } self.recent[l].push(b.clone()); let boot = if late { 1 } else { boot };
         for p in 0..PATHS {
             let states = [Some(&a[p]), Some(&b[p]), other[p].as_ref(), early[p].as_ref()];

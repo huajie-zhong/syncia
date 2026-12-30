@@ -77,10 +77,7 @@ impl MemDb {
                     })
                 }
             }
-            LogOp::DropOldest => match self.log.iter().position(|e| matches!(e, Entry::Point(_))) {
-                Some(at) => drop(self.log.drain(..=at)),
-                None => self.log.clear(),
-            },
+            LogOp::Forget => self.log.clear(),
         }
     }
 }

@@ -22,6 +22,8 @@ The whole program, with its files, watcher and records, is checked in [`whole/`]
 | `cargo mutants --package syncia-core --test-workspace true -j 3 -- --release` | not run yet | automatic changes to the core |
 | `sh tla/check.sh` | 40 s | the TLA+ specification with 2 saves and 2 faults, and five rules switched off that must be missed |
 | `sh tla/check.sh large` | 15 min | 3 saves and 3 faults |
+| `cargo run --release -- pairs correct 60` | as given | every earlier state of one laptop synchronizes with every earlier state of the other, 70,000 pairs a second |
+| `sh proof/check.sh` | 2 min | two proofs for any number of events, five rules switched off that they need, and every step of the core in 60,000 runs compared with the rules. Needs `pip install z3-solver` |
 | `cargo run --release -- deep 28800` | overnight | every order in six themes, then the old random search. A baseline, not a milestone |
 | `cargo run --release --example second -- correct 20000000 <seed>` | 10–15 min | the same protocol, searched by Proptest |
 
@@ -37,6 +39,9 @@ A finding on the correct protocol is made small, without turning into a differen
 - **`sweep.rs`**: one fault at every step.
 - **`guide.rs`**: the guided searches, see below. **`hunt.rs`**: the old random search, unchanged as a baseline, and shrinking. **`explore.rs`**: every order of events, breadth first.
 - **`tla/Syncia.tla`**: agreement, checkpoints, lost answers, decisions, restores and shortened lists for one file. Safety: nothing is replaced by something that was not made from it, unless a person chose so. Liveness: once saves and faults stop, both are equal or a question is open.
+- **`pairs.rs`**: old disk images are the cheapest way to put two states together that nobody thought of.
+- **`hostile.rs`**: the real core in a world without a list of accidents. Before every call it may save, delete, open files, end programs, cut the power, put an old disk back or repeat messages, and each answer may be anything that `TRUST` allows. It writes its own stories. `verify hostile - correct 1 5000000` searches; `verify hostile <name>` also breaks that guarantee and shows what goes wrong. Its judge knows only three sentences: no save disappears without a word, nothing deleted comes back, no question without a reason. It notices only 18 of 48 planted mistakes in 25 s each, so it adds to the other searches and does not replace them. Accepted: a save in the moment when recovery moves a damaged file aside, if recovery is interrupted right then, is in history without a word; and of two opposite answers one can win if the connection broke before.
+- **`proof/`** and `follow.rs`: the steps of the core for one file as rules (`rules.py`), proved with Z3 for any number of steps: no text is replaced or removed silently, and a deleted file stays deleted. `compare.py` checks that every step the core takes in the simulator is one of these rules. Not covered: damaged contents, a folder that comes back empty.
 - **`mutations.rs`**: mistakes that can be switched on by name.
 
 ## Tools compared

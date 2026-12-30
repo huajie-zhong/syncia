@@ -9,15 +9,17 @@ jobs:
   quick:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with: { path: "~/.cargo/registry\ntarget", key: "verify-${{ hashFiles('Cargo.lock') }}" }
       - run: cargo test --release --workspace && cargo run --release -- quick
+      - run: cd .. && sudo -E env "PATH=$PATH" CARGO_TARGET_DIR=/tmp/drive cargo test -p syncia --test folders drive -- --ignored
       - run: gunzip -c same/windows.txt.gz > small.txt && cargo run --release -p same -- check small.txt
       - run: cargo run --release -p whole -- cases && cargo run --release -p whole -- random 120 $GITHUB_RUN_NUMBER
       - run: sh tla/check.sh
+      - run: pip install -q z3-solver==5.5.0.0 && sh proof/check.sh $GITHUB_RUN_NUMBER
       - uses: actions/upload-artifact@v4
         if: failure()
         with: { name: counterexamples, path: "verify/cases\n/tmp/whole-*.ron" }
@@ -67,13 +69,17 @@ jobs:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 180
-    strategy: { fail-fast: false, matrix: { part: [whole, search, sweep, second, mistakes, tla, code] } }
+    strategy: { fail-fast: false, matrix: { part: [whole, every, others, search, sweep, second, mistakes, tla, code] } }
     steps:
       - uses: actions/checkout@v4
       - if: matrix.part == 'whole'
         run: cargo run --release -p whole -- random ${{ inputs.seconds || 1800 }} $GITHUB_RUN_ID
       - if: matrix.part == 'whole'
         run: python3 whole/mistakes.py 120
+      - if: matrix.part == 'every' || matrix.part == 'others'
+        run: cargo run --release -p whole -- ${{ matrix.part }}
+      - if: matrix.part == 'search'
+        run: cargo run --release -- pairs correct 1200
       - if: matrix.part == 'search'
         run: cargo run --release -- deep ${{ inputs.seconds || 1800 }}
       - if: matrix.part == 'sweep'

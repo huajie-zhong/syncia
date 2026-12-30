@@ -90,9 +90,13 @@ impl Engine {
             } else if !go {
                 Got::Landed
             } else {
-                self.finish(env, item, &slot, began, asked, came[i])?
+                match self.finish(env, item, &slot, began, asked, came[i])? {
+                    // The power may have taken the record of an answer that said "landed".
+                    Got::Later if (crashed || recorded) && !planted("promised") => Got::Changed(slot.new),
+                    got => got,
+                }
             };
-            if let (false, false, Some(hash)) = (got == Got::Landed || item.refused, got == Got::Later && !recorded, slot.new) {
+            if let (true, Some(hash)) = (matches!(got, Got::Changed(_)) && !item.refused, slot.new) {
                 left.push((item.path.clone(), hash))
             }
             results.push((item.path.clone(), slot.new, got))

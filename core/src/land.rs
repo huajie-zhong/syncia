@@ -362,10 +362,11 @@ impl Engine {
         Ok(any)
     }
 
-    /// Drops the oldest part of the list of past versions. Not while a power cut could bring back an old file that
-    /// the list must explain, and not while an answer is awaited: the checkpoint that comes with it would make the shorter
-    /// list look complete.
-    pub fn forget_oldest<E: Env>(&mut self, env: &mut E) -> Res<bool> {
+    /// Empties the list of past versions when it has become too long. An older disk image then only leads to questions.
+    /// All or nothing: a version that comes back and goes again is noted only once, so the newer part alone may lack it.
+    /// Not while a power cut could bring back an old file that the list must explain, and not while an answer is
+    /// awaited: the checkpoint that comes with it would make the empty list look complete.
+    pub fn forget<E: Env>(&mut self, env: &mut E) -> Res<bool> {
         self.tidy(env)?;
         if env.head().offer.is_some() && !planted("openprune") || env.past().is_empty() || !env.leftovers()?.is_empty() {
             return Ok(false);
@@ -375,7 +376,7 @@ impl Engine {
             self.moved = false
         }
         let mut draft = Draft::new(env);
-        draft.log(LogOp::DropOldest);
+        draft.log(LogOp::Forget);
         self.commit(env, draft)?;
         self.flush_records(env)?;
         Ok(true)
