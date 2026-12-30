@@ -29,8 +29,8 @@ ALL = [
     ("old-version-shown", "simulator, twice", [(FOLDER, "left != self.left && (news || left.iter().any(|r| r.1.card.is_some()))", "left != self.left && news")]),
     # Not here any more: an old file that a power cut left empty. It is flushed together with the new one now.
     ("only-copy-removed", "simulator: a power cut on both laptops, one some seconds after the other", [("core/src/land.rs", "row(path).lost.contains(&hash)", "row(path).lost.contains(&hash) && false")]),
-    ("new-file-removed-first", "simulator: a power cut, and the repair ends between two calls", [("local/src/files/windows.rs", "        // Not removed first:", "        self.remove(path)?;\n        // Not removed first:")]),
-    ("repair-only-once", "simulator: a second power cut during the repair", [("core/src/recover.rs", "                if env.stat(aside)?.is_some() {", "                if false {")]),
+    # Not here any more, because the good version goes to history now (`named-but-dropped`) and Syncia only asks once more: a damaged file
+    # from the first repair that the second one does not take away, and a new file that is removed before it is written again.
     ("silence-looks-dead", "simulator: it connects again and again", [("app/src/hub.rs", "                    None => return old.ping(now),", "                    None if old.heard + SILENT_BUSY <= now => {}\n                    None => return,")]),
     ("question-for-shut-folder", "simulator", [("core/src/land.rs", "return Ok(if here == slot.base { Swap::Busy } else { Swap::Edited });", "let _ = here;\n                    return Ok(Swap::Edited);")]),
     # Not here: a large file that was received wrong is asked for again at once and not after 30 s. That ends by itself, because
@@ -42,7 +42,7 @@ ALL = [
     ("killed-then-cut", "simulator, a random run on GitHub: `every` had no second fault yet", [(PLACE, "            self.root.also(item.path.bytes());\n            self.side.also(format!(\"work/{no}/{i}.old\").as_bytes())\n", "            let _ = (i, item);\n")]),
     ("unclear-error", "two real Windows machines: the folder is gone, and Syncia only shows what the system said", [(FOLDER, "place.still_there().err().or(error)", "error")]),
     ("large-sent-again", "while looking at another finding", [(PLACE, "if self.kept_for_later(&path)? {", "if false && self.kept_for_later(&path)? {")]),
-    ("name-in-another-case", "simulator", [("local/src/files/windows.rs", "Ok(if self.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })", "Ok(if false && tree.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })")]),
+    ("name-in-another-case", "simulator", [("local/src/files/windows.rs", "Ok(if self.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })", "Ok(if false && self.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })")]),
     ("folder-in-another-case", "simulator", [(PLACE, "matches!(r, Ok(Renamed::Busy)) && self.recase(b)?", "false && matches!(r, Ok(Renamed::Busy)) && self.recase(b)?")]),
     ("impossible-for-ever", "simulator", [(FOLDER, "        place.retry();\n", "")]),
     # Nor that a file which is deleted on both laptops in the same moment counts as edited: the next round finds it gone on both.
@@ -64,6 +64,7 @@ ALL = [
     ("folder-in-history", "simulator, from the same case: no free name, for ever", [(PLACE, "                day[i] = b'~'\n", "")]),
     ("run-before-not-flushed", "Linux power cuts with a new seed: 34 of 60", [("local/src/files/linux.rs", "                self.files.drop(from);\n                tree.files.add(to);", "                if self.files.0.remove(from) {\n                    tree.files.add(to);\n                }")]),
     ("torn-old-file", "simulator", [("core/src/land.rs", 'if !env.crashed() || planted("torn") {', "if true {")]),
+    ("clock-set-before-the-end", "simulator, long run on GitHub", [(PLACE, "self.records.after(self.opened.2 + ago * (Clock::LONG / 120))?", "{ let _ = ago; self.records.after(self.clock.now()? - Clock::LONG)? }")]),
     ("refused-for-ever", "simulator, long run on GitHub", [(FOLDER, "if let (false, 0, Some((place, _))) = (state.busy, state.open, &mut self.on) {", "if let (true, 1, Some((place, _))) = (false, state.open, &mut self.on) {")]),
     ("landed-counts-as-new", "simulator, long run on GitHub", [("core/src/recover.rs", '!planted("landed")', "false")]),
     ("named-but-dropped", "simulator, long run on GitHub", [("core/src/recover.rs", '!planted("unkept")', "false")]),
