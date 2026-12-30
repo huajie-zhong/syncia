@@ -406,6 +406,8 @@ impl World {
             (1, Some(_)) => self.l[l].held = None,
             (2, Some((at, _))) if self.hands > 0 => {
                 if at == live() { if self.act(l, Act::New) { self.hands -= 1 } return }
+                // Each of these saves is named in a question until somebody answers it. One more only after that, or this never ends.
+                if (0..2).any(|x| !self.row(x).lost.is_empty()) { return }
                 self.hands -= 1; let was = self.l[l].files[&at].c; if let Some(i) = self.is.get_mut(&was) { *i = Is::Over }
                 let (c, n) = (self.new_version(), self.new_write()); self.is.insert(c, Is::Fresh(l, false)); self.log(l, Op::Put(at, File { c, n, firm: false, bad: false }))
             }

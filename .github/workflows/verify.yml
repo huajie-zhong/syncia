@@ -39,6 +39,7 @@ jobs:
           - pip install -q z3-solver==5.5.0.0 && NOANSWER=1 STEPS=1 verify closed stop > steps.txt && python3 proof/compare.py steps.txt
           - pip install -q z3-solver==5.5.0.0 && NOANSWER=1 STEPS=1 verify closed stop1 > steps.txt && python3 proof/compare.py steps.txt
           - export NOANSWER=1; FORGET=1 verify closed calm && GAP=1 LOSE=0 verify closed calm && GAP=1 LOSE=1 verify closed calm
+          - export NOANSWER=1; OPEN=0 SAVES=1 verify closed calm && OPEN=1 SAVES=0 verify closed calm
           - GAP=1 SAVES=0 NOANSWER=1 verify closed cut
           - GAP=1 SAVES=1 NOANSWER=1 verify closed cut1
           - whole cases && whole near 20 && whole alike 30 1 && whole random 60 1 && whole twice 60 1
@@ -150,6 +151,8 @@ jobs:
           - verify pairs correct 1200
           - verify deep $SECONDS_EACH
           - verify sweep
+          - GAP=1 OLD=0 SAVES=0 NOANSWER=1 SECS=9000 verify closed calm
+          - GAP=1 OLD=1 SAVES=1 NOANSWER=1 SECS=9000 verify closed calm
           - GAP=1 NOANSWER=1 SECS=9000 verify closed cut
           - GAP=1 NOANSWER=1 SECS=9000 verify closed cut1
           - verify mutants 60
