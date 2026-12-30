@@ -18,7 +18,8 @@ jobs:
       - run: cargo test --release --workspace && cargo run --release -- quick
       - run: cd .. && sudo -E env "PATH=$PATH" "HOME=$HOME" CARGO_TARGET_DIR=/tmp/drive cargo test -p syncia --test folders drive -- --ignored
       - run: gunzip -c same/windows.txt.gz > small.txt && cargo run --release -p same -- check small.txt
-      - run: cargo run --release -p whole -- cases && cargo run --release -p whole -- random 120 $GITHUB_RUN_NUMBER && cargo run --release -p whole -- twice 120 $GITHUB_RUN_NUMBER
+      - run: cargo run --release -p whole -- cases && cargo run --release -p whole -- near 20 && cargo run --release -p whole -- random 120 $GITHUB_RUN_NUMBER && cargo run --release -p whole -- twice 120 $GITHUB_RUN_NUMBER
+      - run: cargo run --release -p calls
       - run: sh tla/check.sh
       - run: pip install -q z3-solver==5.5.0.0 && sh proof/check.sh $GITHUB_RUN_NUMBER
       - uses: actions/upload-artifact@v4

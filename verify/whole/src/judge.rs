@@ -64,6 +64,7 @@ impl Judge {
             }
         }
         if let (Some(t), Some(old)) = (text, self.all.iter().find(|v| v.path == path && v.text.as_deref() == text)) { if saw != Some(t) && old.over { self.vague.insert(path.into()); } } // an older version came back
+        self.cut |= self.down[l]; // Syncia starts after a power cut, and cannot know that this came later
         self.all.push(Version { path: path.into(), text: text.map(String::from), by: l, over: false, gone: false })
     }
     /// All is quiet, and laptop `l` shows this.

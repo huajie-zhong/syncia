@@ -59,6 +59,9 @@ def main():
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns("target", "bad"))
         else:
             shutil.copy2(src, dst)
+    build = ["cargo", "build", "--release", "-q", "-p", "whole"]
+    subprocess.run(build, cwd=copy, check=True)
+    correct = shutil.copy2(copy / "target/release/whole", copy / "correct")
     left = []
     for name, _, changes in chosen:
         before = {}
@@ -68,9 +71,9 @@ def main():
             now = at.read_text()
             assert now.count(old) == 1, f"{name}: this is {now.count(old)} times in {file}, not once: {old!r}"
             at.write_text(now.replace(old, new))
-        build = subprocess.run(["cargo", "build", "--release", "-q", "-p", "whole"], cwd=copy, capture_output=True, text=True, env={**os.environ, "RUSTFLAGS": "-Awarnings"})
-        if build.returncode:
-            print(f"{name}: does not compile\n{build.stderr}")
+        built = subprocess.run(build, cwd=copy, capture_output=True, text=True, env={**os.environ, "RUSTFLAGS": "-Awarnings"})
+        if built.returncode:
+            print(f"{name}: does not compile\n{built.stderr}")
             left.append(name)
         else:
             kept = subprocess.run([copy / "target/release/whole", "cases"], cwd=copy, capture_output=True, text=True).stdout
@@ -91,6 +94,8 @@ def main():
             for new in pathlib.Path(tempfile.gettempdir()).glob("whole-*-1.ron"):
                 if run.returncode and re.match(r"whole-(near|7|every|others)-", new.name):
                     shutil.copy2(new, copy / f"{name}.ron")
+                    if subprocess.run([correct, "case", new], capture_output=True).returncode:
+                        print(f"NOT THIS MISTAKE: {new.name} goes wrong without it too", flush=True)
             lines = run.stdout.strip().splitlines()
             shown = ', '.join(kept) or 'none'
             found = ' | '.join(l.strip() for l in lines)[:330] if run.returncode else f'NOT FOUND: {lines[-1]}'
