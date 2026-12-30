@@ -89,7 +89,8 @@ impl Write {
     }
 }
 impl Content {
-    fn write(&mut self, w: Write, now: i64) { w.play(&mut self.now); self.pending.push(w); self.wrote = now }
+    /// What was written before the file became empty is gone in any case.
+    fn write(&mut self, w: Write, now: i64) { if matches!(w, Write::Len(0)) { self.pending.clear(); self.handed = 0 } w.play(&mut self.now); self.pending.push(w); self.wrote = now }
     fn settle(&mut self, n: usize) { for w in self.pending.drain(..n) { w.play(&mut self.safe) } self.handed -= n.min(self.handed); }
 }
 

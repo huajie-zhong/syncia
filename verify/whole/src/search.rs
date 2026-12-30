@@ -152,16 +152,19 @@ pub fn every(others: bool, seed: u64) -> (Vec<Case>, Vec<(usize, Case)>) {
 /// Whether a case that was left out goes exactly as the one that stands for it: the same end, and the same calls of each
 /// laptop, all or, if the program ended there, from then on. Only for `seed` 1, whose clock never says the same
 /// twice, as otherwise a few µs decide in which tick of the clock something falls.
-pub fn alike(a: &Case, b: &Case) -> bool {
+pub fn alike(a: &Case, b: &Case) -> Result<(), String> {
     let i = (0..a.steps.len()).find(|&i| a.steps[i] != b.steps[i]).unwrap();
     match [a, b].map(|c| run(c, false)) {
-        [Err(a), Err(b)] => kind(&a) == kind(&b),
-        [Ok(a), Ok(b)] => (0..2).all(|l| {
-            // Only what changes something, and without the order: threads take turns in another way, and reads may come after the end.
-            let calls = |o: &Outcome, from: usize| { let mut c: Vec<_> = o.log[from..].iter().filter(|c| c.0 == l && !READS.contains(&c.1)).map(|c| c.1).collect(); c.sort(); c };
-            calls(&a, 0) == calls(&b, 0) || calls(&a, a.steps[i]) == calls(&b, b.steps[i])
-        }),
-        _ => false,
+        [Err(a), Err(b)] if kind(&a) == kind(&b) => Ok(()),
+        [Ok(a), Ok(b)] => {
+            for l in 0..2 {
+                // Only what changes something, and without the order: threads take turns in another way, and reads may come after the end.
+                let calls = |o: &Outcome, from: usize| { let mut c = BTreeMap::new(); for x in o.log[from..].iter().filter(|c| c.0 == l && !READS.contains(&c.1)) { *c.entry(x.1).or_insert(0) += 1 } c };
+                if calls(&a, 0) != calls(&b, 0) && calls(&a, a.steps[i]) != calls(&b, b.steps[i]) { return Err(format!("laptop {l}: {:?} and {:?}", calls(&a, 0), calls(&b, 0))) }
+            }
+            Ok(())
+        }
+        [a, b] => Err(format!("{:?} and {:?}", a.err(), b.err())),
     }
 }
 /// One of the cases of `every`, and a second fault soon after the first: in the repair, most of the time.

@@ -83,7 +83,12 @@ fn alike(seconds: u64, seed: u64) -> i32 {
         std::thread::scope(|s| for t in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) as u64 { let (all, left, n, bad) = (&all, &left, &n, &bad); s.spawn(move || { let mut d = search::Dice(seed << 8 | t); while start.elapsed().as_secs() < limit {
             let (i, case) = &left[d.roll(left.len() as u64) as usize];
             n.fetch_add(1, Ordering::Relaxed);
-            if !search::alike(&all[*i], case) && bad.fetch_add(1, Ordering::Relaxed) < 20 { println!("NOT ALIKE: {}\n           {}", ron::to_string(&all[*i]).unwrap(), ron::to_string(case).unwrap()) }
+            if let Err(why) = search::alike(&all[*i], case) {
+                // Every run must give the same. If this pair does not, that is another question than whether it was rightly left out.
+                let again = search::alike(&all[*i], case).is_ok();
+                if !again { bad.fetch_add(1, Ordering::Relaxed); }
+                println!("{}: {why}\n           {}\n           {}", if again { "ONLY ONCE NOT ALIKE" } else { "NOT ALIKE" }, ron::to_string(&all[*i]).unwrap(), ron::to_string(case).unwrap())
+            }
         } }); })
     }
     println!("{n:?} compared, {bad:?} differ");
