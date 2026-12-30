@@ -77,6 +77,15 @@ fn follow() {
         assert!(begin.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(50))
     }
+    // Also what is saved after that, although nobody asks again.
+    fs::write(dir.path().join("laptop0/a/f"), "same\nfrom 0").unwrap();
+    fs::write(dir.path().join("laptop0/a/f"), "same\nfrom 0\n").unwrap();
+    let state = || daemon::ask::<Status>(&home, &Ask::Status).unwrap().unwrap().folders.remove(0).here;
+    std::thread::sleep(Duration::from_millis(500));
+    while state().busy || state().open != 1 {
+        assert!(begin.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(50))
+    }
     let two = start(1);
     let s = until("a question", &|s| s.connected && !s.folders[0].questions.is_empty() && !s.folders[0].here.busy);
     let ask = || daemon::ask::<Compared>(&home, &Ask::Compare("a".into(), s.folders[0].questions[0].clone())).unwrap().unwrap();

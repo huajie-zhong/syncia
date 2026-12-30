@@ -145,8 +145,8 @@ pub struct Folder {
     fetch: BTreeMap<Path, Fetch>,
     /// The version that a person wants to see, and the answer.
     shown: Option<(Path, Hash, Option<Option<Saved>>)>,
-    /// After `Event::Seen`: the next look is done also without the other laptop.
-    seen: bool,
+    /// After `Event::Seen`: until then files are looked at also without the other laptop.
+    seen: Time,
     timers: Timers,
     said: Option<State>,
     /// What the other laptop said last on this connection.
@@ -159,7 +159,7 @@ impl Folder {
     /// `Event::Changed`.
     pub fn new(root: PathBuf, side: PathBuf, me: Side, options: Options, told: impl Fn() -> Box<dyn Fn() + Send> + Send + 'static) -> Self {
         let timers = Timers { reopen: Some(Time::ZERO), ..Timers::default() };
-        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), shown: None, seen: false, timers, said: None, theirs: None, out: vec![] }
+        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), shown: None, seen: Time::ZERO, timers, said: None, theirs: None, out: vec![] }
     }
     /// When `Tick` is due.
     pub fn next(&self) -> Option<Time> {
@@ -168,7 +168,7 @@ impl Folder {
             return [t.reopen, t.walk].into_iter().flatten().min(); // `tick` leaves the others until the round has ended
         }
         // While the other laptop is away no file is read, unless a person looks. All of it waits until it is back.
-        [t.look.filter(|_| self.link.is_some() || self.seen), t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day].into_iter().flatten().min()
+        [t.look.filter(|&at| self.link.is_some() || at < self.seen), t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day].into_iter().flatten().min()
     }
     /// Returns what to send.
     pub fn step(&mut self, now: Time, event: Event) -> Vec<Talk> {
@@ -233,7 +233,7 @@ impl Folder {
                     self.timers.reopen = Some(now)
                 }
             }
-            Event::Seen => self.seen = self.link.is_none() && self.timers.since.is_some(),
+            Event::Seen => self.seen = now + PATIENT,
             Event::Answer(questions, keep) => self.answers.push((questions, keep)),
             Event::Show(path, hash) if self.link.is_some() => {
                 self.out.push(Talk::AskVersion(path.clone(), hash));
@@ -280,13 +280,13 @@ impl Folder {
             let answers: Vec<_> = questions.into_iter().filter(same).map(|q| (q.path, keep)).collect();
             self.again |= engine.choose_all(place, &answers)?
         }
-        if (self.link.is_some() || self.seen) && due(&mut self.timers.look) {
-            self.seen = false;
+        if (self.link.is_some() || self.timers.look.is_some_and(|at| at < self.seen)) && due(&mut self.timers.look) {
             self.timers.since = None;
             engine.notice(place)?;
             // What the last round left open waits for `retry`, or this would go on for as long as a file is in use.
             self.again |= !place.untold(None).is_empty() || place.open_rows() != self.left;
-            if check(place.new_rules(&self.left), &mut self.error)? {
+            // Without the other laptop they are not taken, and that is looked at again when it is back.
+            if self.link.is_some() && check(place.new_rules(&self.left), &mut self.error)? {
                 self.timers.look = Some(now)
             }
         }
@@ -473,7 +473,8 @@ impl Folder {
         let Some((place, _)) = &self.on else { return State { busy: true, ..State::default() } };
         let rows = place.open_rows();
         let questions = rows.iter().filter(|r| r.1.card.is_some()).count() as u32;
-        State { busy: self.running || self.again || self.timers.since.is_some(), open: rows.len() as u32 - questions + self.fetch.len() as u32, questions }
+        // Without the other laptop no round is due, however much waits for it.
+        State { busy: self.running || self.again && self.link.is_some() || self.timers.since.is_some(), open: rows.len() as u32 - questions + self.fetch.len() as u32, questions }
     }
     fn report(&mut self) {
         if self.link.is_none() || self.running {
