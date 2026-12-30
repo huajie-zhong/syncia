@@ -121,7 +121,7 @@ fn walk(c: &Computer, top: u64, path: &[u8]) -> Truth {
     let all: Vec<&[u8]> = kernel::names(path).collect();
     let mut at = top;
     for (i, name) in all.iter().enumerate() {
-        let Some(&next) = c.dir(at).unwrap().get(*name) else { return Truth::Gone };
+        let Some(&next) = c.dir(at).ok().and_then(|d| d.get(*name)) else { return Truth::Gone };
         let (n, last) = (c.node(next), i + 1 == all.len());
         if n.away { return Truth::Elsewhere }
         match &n.what {
@@ -291,7 +291,7 @@ macro_rules! system { ($name:ident, $local:ident) => { mod $name {
                     }).into_iter().for_each(&mut bad)
                 }
             }
-            "is it in use" => if let Some(x) = ok!(p.in_use(&live)) { let writes = computer(0, |c, _| id(c, "/sync/d/e/b").is_some_and(|n| c.open.values().any(|h| h.person && h.node == n && c.dir(n).is_err() && h.access & WRITE != 0))); let unknown = !case.windows && (matches!(case.fault, Fault::Error(..)) || format!("{case:?}").contains("somebody else")); // Linux does not tell it about files of somebody else
+            "is it in use" => if let Some(x) = ok!(p.in_use(&live)) { let writes = computer(0, |c, _| id(c, "/sync/d/e/b").is_some_and(|n| c.open.values().any(|h| h.person && h.node == n && matches!(c.node(n).what, What::File(_)) && h.access & WRITE != 0))); let unknown = !case.windows && (matches!(case.fault, Fault::Error(..)) || format!("{case:?}").contains("somebody else")); // Linux does not tell it about files of somebody else
                 if !x && writes && !unknown { bad("says that no program writes into it, but one does".into()) } },
             "take it out" => {
                 match ok!(p.rename(&live, &old)) {
