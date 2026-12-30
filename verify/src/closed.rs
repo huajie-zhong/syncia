@@ -110,19 +110,19 @@ struct Sent { id: Id, by: usize, before: State, said: String, done: Option<State
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 struct Before { sent: Vec<Sent>, status: [Option<State>; 2], /** What each was since the round began. */ recent: [Vec<State>; 2] }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct World { may: May, left: u8, l: [Laptop; 2], engine: [Option<Engine>; 2], wire: [VecDeque<Msg<Blob>>; 2], is: BTreeMap<u8, Is>, /** The first was made from the second. */ made: BTreeSet<(u8, u8)>, /** A power cut, and the two have not come to rest since: one question too many is fair. */ shaken: bool, before: Option<Box<Before>> }
+pub struct World { may: May, left: u8, /** So many rounds begin before the next fault. */ tired: u8, l: [Laptop; 2], engine: [Option<Engine>; 2], wire: [VecDeque<Msg<Blob>>; 2], is: BTreeMap<u8, Is>, /** The first was made from the second. */ made: BTreeSet<(u8, u8)>, /** A power cut, and the two have not come to rest since: one question too many is fair. */ shaken: bool, before: Option<Box<Before>> }
 
 /// What may happen, on each laptop.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct May { pub save: [bool; 2], pub stop: [bool; 2], pub cut: [bool; 2], pub damage: bool, pub during: bool, /** A person answers questions. */ pub answer: bool, /** There are any number of other files, and what the core learns about them is anything that it could be. */ pub others: bool, /** Every step is written down for `proof/compare.py`. */ pub follow: bool, /** Saves, breaks, stops and power cuts from one round to the next. */ pub each: u8 }
+pub struct May { pub save: [bool; 2], pub stop: [bool; 2], pub cut: [bool; 2], pub damage: bool, pub during: bool, /** A person answers questions. */ pub answer: bool, /** There are any number of other files, and what the core learns about them is anything that it could be. */ pub others: bool, /** Every step is written down for `proof/compare.py`. */ pub follow: bool, /** Saves, breaks, stops and power cuts from one round to the next. */ /** So many rounds without a fault come after one with a fault; 0: a fault takes the place of a save. */ pub gap: u8, pub each: u8 }
 pub const KINDS: &[(&str, May)] = &[
-    ("calm", May { save: [true; 2], stop: [false; 2], cut: [false; 2], damage: false, during: false, answer: true, others: false, follow: false, each: 1 }),
-    ("stop", May { save: [true; 2], stop: [true, false], cut: [false; 2], damage: false, during: false, answer: true, others: false, follow: false, each: 1 }),
-    ("cut", May { save: [true; 2], stop: [true, false], cut: [true, false], damage: false, during: false, answer: true, others: false, follow: false, each: 1 }),
-    ("damage", May { save: [true; 2], stop: [true, false], cut: [true, false], damage: true, during: false, answer: true, others: false, follow: false, each: 1 }),
-    ("during", May { save: [true; 2], stop: [true, false], cut: [true, false], damage: false, during: true, answer: true, others: false, follow: false, each: 1 }),
-    ("both", May { save: [true; 2], stop: [true; 2], cut: [true; 2], damage: false, during: false, answer: true, others: false, follow: false, each: 1 }),
-    ("all", May { save: [true; 2], stop: [true; 2], cut: [true; 2], damage: true, during: true, answer: true, others: false, follow: false, each: 1 }),
+    ("calm", May { save: [true; 2], stop: [false; 2], cut: [false; 2], damage: false, during: false, answer: true, others: false, follow: false, gap: 0, each: 1 }),
+    ("stop", May { save: [true; 2], stop: [true, false], cut: [false; 2], damage: false, during: false, answer: true, others: false, follow: false, gap: 0, each: 1 }),
+    ("cut", May { save: [true; 2], stop: [true, false], cut: [true, false], damage: false, during: false, answer: true, others: false, follow: false, gap: 0, each: 1 }),
+    ("damage", May { save: [true; 2], stop: [true, false], cut: [true, false], damage: true, during: false, answer: true, others: false, follow: false, gap: 0, each: 1 }),
+    ("during", May { save: [true; 2], stop: [true, false], cut: [true, false], damage: false, during: true, answer: true, others: false, follow: false, gap: 0, each: 1 }),
+    ("both", May { save: [true; 2], stop: [true; 2], cut: [true; 2], damage: false, during: false, answer: true, others: false, follow: false, gap: 0, each: 1 }),
+    ("all", May { save: [true; 2], stop: [true; 2], cut: [true; 2], damage: true, during: true, answer: true, others: false, follow: false, gap: 0, each: 1 }),
 ];
 
 /// `cut`: all that can go wrong with the leader, `cut1`: with the follower.
@@ -140,7 +140,7 @@ impl World {
         db.apply(c);
         let files: Files = [(live(), file)].into();
         let l = Laptop { safe: files.clone(), files, log: vec![], todo: BTreeSet::new(), db: vec![db], flushed: 0, packs: vec![], crashed: false, all: false, event: false, odd: false };
-        World { may, left: may.each, l: [l.clone(), l], engine: SIDES.map(|s| Some(Engine::new(s))), wire: [VecDeque::new(), VecDeque::new()], is: [(2, Is::Owed)].into(), made: BTreeSet::new(), shaken: false, before: may.follow.then(Default::default) }
+        World { may, left: may.each, tired: 0, l: [l.clone(), l], engine: SIDES.map(|s| Some(Engine::new(s))), wire: [VecDeque::new(), VecDeque::new()], is: [(2, Is::Owed)].into(), made: BTreeSet::new(), shaken: false, before: may.follow.then(Default::default) }
     }
     fn live(&self, l: usize) -> u8 { self.l[l].files.get(&live()).map_or(0, |f| f.c) }
     fn row(&self, l: usize) -> Row { self.l[l].db.last().unwrap().row(&path(0)) }
@@ -157,10 +157,32 @@ impl World {
         for m in self.wire.iter_mut().flatten() { m.names(f) }
         if let Some(b) = &mut self.before { for x in &mut b.sent { x.id.names(f); x.before.names(f); if let Some(s) = &mut x.done { s.names(f) } } for s in b.status.iter_mut().flatten().chain(b.recent.iter_mut().flatten()) { s.names(f) } }
     }
+    /// What a person did to the file and did over again before any of it was on the disk: a power cut brings back one of these
+    /// states. Of those with a text that nothing else speaks of one is enough, and one without the file.
+    fn saved_over(&mut self, l: usize) {
+        let own = |o: &(Op, bool)| matches!(&o.0, Op::Put(a, _) | Op::Remove(a) if *a == live());
+        if !self.l[l].log.windows(3).any(|w| w.iter().all(own)) { return }
+        let log = std::mem::take(&mut self.l[l].log);
+        let mut named = HashSet::default(); self.all_names(true, &mut |n| if let Name::Version(h) = n { named.insert(*h); });
+        let engine = format!("{:?}", self.engine[l]); let db = &self.l[l].db; let is = &self.is;
+        let same = |n: i64| db.iter().any(|d| d.row(&path(0)).seen.is_some_and(|s| s.sig.is_some_and(|s| s.modified == n))) || engine.contains(&format!("modified: {n},"));
+        // What a power cut would bring back: `None`, no file; a 0 for a text or a time that means nothing.
+        let what = |op: &Op| match op { Op::Put(_, f) => Some((if named.contains(&hash(f.c)) || !matches!(is.get(&f.c), None | Some(Is::Over | Is::Leaving(_))) { f.c } else { 0 }, if same(f.n) { f.n } else { 0 }, f.firm, f.bad)), _ => None };
+        let mut out: Vec<(Op, bool)> = vec![]; let mut gone = vec![]; let mut later: Vec<Option<(u8, i64, bool, bool)>> = vec![]; let mut last: Option<bool> = None;
+        for o in log.into_iter().rev() {
+            if !own(&o) || last != Some(o.1) { later.clear() }
+            last = own(&o).then_some(o.1);
+            if last.is_some() { let w = what(&o.0); if later.contains(&w) { if let Op::Put(_, f) = o.0 { gone.push(f.c) } continue } later.push(w) }
+            out.push(o)
+        }
+        out.reverse(); self.l[l].log = out;
+        let left = self.contents(); for c in gone { if !left.contains(&c) { self.is.remove(&c); } }
+    }
     /// Forgets what can make no difference any more, and names everything in the order in which it is found.
     fn plain(mut self) -> Self {
         self.is.retain(|_, i| *i != Is::Over);
         if self.quiet() { self.hang_up() }
+        for l in 0..2 { self.saved_over(l) }
         if self.may.others {
             // What one laptop says of the others the other one hears anyway: it is anything.
             let this = path(0); for m in self.wire.iter_mut().flatten() { if let Msg::Status(s) = m { s.lines.retain(|x| x.0 == this) } }
@@ -325,7 +347,8 @@ impl World {
         if self.left == 0 || c == self.live(l) || what == Act::Same && c == 0 { return false }
         self.used();
         // The same text, written on both, and not known to be the same yet: whether it stays depends on who is asked first.
-        let twice = was != 0 && self.live(1 - l) == was && (0..2).all(|l| self.row(l).agreed != Some(Some(hash(was))));
+        // After a power cut this one may know it only from before the other one deleted it and wrote it again.
+        let twice = was != 0 && self.live(1 - l) == was && (0..2).all(|x| self.row(x).agreed != Some(Some(hash(was))) || x == l && self.shaken);
         if let Some(i) = self.is.get_mut(&was) { *i = if c == 0 && !twice { Is::Leaving(l) } else { Is::Over } }
         {
             self.made.retain(|(new, old)| *new != c && *old != c); // a text that is saved again is new
@@ -360,6 +383,9 @@ impl World {
         files.chain(packs).chain(sent).collect()
     }
     fn used(&mut self) { if self.may.each < 9 { self.left -= 1 } }
+    /// With `gap`, faults are counted apart from what a person does.
+    fn fault(&mut self) { if self.may.gap > 0 { self.tired = 1 + self.may.gap } else { self.used() } }
+    fn fails(&self) -> bool { if self.may.gap > 0 { self.tired == 0 } else { self.left > 0 } }
     fn quiet(&self) -> bool { self.wire.iter().all(|w| w.is_empty()) }
     /// The round has ended on both, or one of them is off.
     fn over(&self) -> bool { self.engine.iter().any(|e| e.is_none()) || self.engine.iter().flatten().all(|e| e.idle()) }
@@ -367,7 +393,7 @@ impl World {
     fn lost(&self) -> Option<String> { if self.l.iter().any(|x| x.odd) { return Some("a common checkpoint left one list alone".into()) } self.is.iter().find(|(c, i)| matches!(i, Is::Owed | Is::Fresh(..)) && !self.somewhere(**c)).map(|(c, _)| format!("version {c} is gone")) }
 
     /// The program ends.
-    fn stop(mut self, l: usize) -> World { self.used(); self.engine[l] = None; self.hang_up(); self.l[l].todo.clear(); self.l[l].all = true; if let Some(b) = &mut self.before { for s in &mut b.sent { s.late |= s.by == l } } self }
+    fn stop(mut self, l: usize) -> World { self.fault(); self.engine[l] = None; self.hang_up(); self.l[l].todo.clear(); self.l[l].all = true; if let Some(b) = &mut self.before { for s in &mut b.sent { s.late |= s.by == l } } self }
     /// Everything that a power cut can leave.
     fn cut(self, l: usize, damage: bool, out: &mut Vec<World>) {
         let base = self.stop(l);
@@ -396,7 +422,9 @@ impl World {
                     if lost && base.l[l].packs.iter().all(|p| p.1) { continue }
                     let mut w = w.clone(); let x = &mut w.l[l]; x.db = vec![x.db[d].clone()]; x.flushed = 0; x.packs.retain(|p| p.1 || !lost); for p in &mut x.packs { p.1 = true }
                     // What only this laptop had, and not on its disk yet, may go.
-                    let gone: Vec<u8> = w.is.iter().filter(|(c, i)| matches!(i, Is::Fresh(..)) && !w.somewhere(**c) && (!there.contains(c) || damaged.contains(c))).map(|x| *x.0).collect(); for c in gone { w.is.insert(c, Is::Over); }
+                    // A copy that only waits on the other laptop to be put in place may go too: that one may have something else there.
+                    let filed = |x: usize, c: u8| w.l[x].files.values().chain(w.l[x].safe.values()).any(|f| f.c == c && !f.bad);
+                    let gone: Vec<u8> = w.is.iter().filter(|(c, i)| match i { Is::Fresh(x, true) if *x == l => !filed(l, **c), Is::Fresh(..) => !(0..2).any(|x| filed(x, **c)) && (!there.contains(c) || damaged.contains(c)), _ => false }).map(|x| *x.0).collect(); for c in gone { w.is.insert(c, Is::Over); }
                     // What the records do not know of may be the power cut's doing: Syncia asks. That is no needless question.
                     w.made.clear(); w.shaken = true;
                     let (row, c) = (w.row(l), w.live(l));
@@ -445,7 +473,7 @@ impl Lap<'_> {
             match self.r.choose(4) { 0 => {} x => { self.w.act(l, [Act::New, Act::Same, Act::Delete][x as usize - 1]); self.r.dirty = true } }
         }
         // The program ends here, or the power goes. What the script does before is another run.
-        if self.w.left > 0 && self.r.dirty && self.r.at.get() >= self.r.script.len() { self.r.dirty = false; if self.r.may.stop[l] { self.r.exits.push(self.w.clone().stop(l)) } if self.r.may.cut[l] { self.w.clone().cut(l, self.r.may.damage, &mut self.r.exits) } }
+        if self.w.fails() && self.r.dirty && self.r.at.get() >= self.r.script.len() { self.r.dirty = false; if self.r.may.stop[l] { self.r.exits.push(self.w.clone().stop(l)) } if self.r.may.cut[l] { self.w.clone().cut(l, self.r.may.damage, &mut self.r.exits) } }
         Ok(())
     }
     fn x(&mut self) -> &mut Laptop { self.r.dirty = true; &mut self.w.l[self.l] }
@@ -528,7 +556,7 @@ enum Step { Start(usize), Begin(usize), Deliver(usize), Tidy(usize), Answer(usiz
 impl World {
     fn step(&mut self, s: &Step, r: &mut Run) {
         let (Step::Start(l) | Step::Begin(l) | Step::Tidy(l) | Step::Deliver(l) | Step::Answer(l, _)) = *s;
-        if let Step::Begin(0) = s { self.left = self.may.each }
+        if let Step::Begin(0) = s { self.left = self.may.each; self.tired = self.tired.saturating_sub(1) }
         let msg = if let Step::Deliver(_) = s { self.wire[l].pop_front() } else { None };
         let mut e = match s { Step::Start(_) => { let boot = 1 + self.l[l].crashed as u8; let mut lap = Lap { w: self, l, r, boot }; let e = Engine::start(&mut lap, SIDES[l]).unwrap(); self.l[l].crashed = false; e } _ => self.engine[l].take().unwrap() };
         if let Step::Answer(_, _) = s {
@@ -574,12 +602,12 @@ impl World {
         for l in 0..2 {
             // Not needed: a power cut that keeps all of it leads to the same, and nothing else shows it.
             if std::env::var("REST").is_ok() && (!self.l[l].log.is_empty() || self.l[l].files.values().any(|f| !f.firm)) { let mut w = self.clone(); w.rest(l); out.push((format!("laptop {l}: all is on the disk"), w)) }
-            if self.engine[l].is_none() { self.runs(Step::Start(l), may, out) } else if may.stop[l] && self.left > 0 { out.push((format!("laptop {l}: stop"), self.clone().stop(l))) }
-            if may.cut[l] && self.left > 0 { let mut all = vec![]; self.clone().cut(l, may.damage, &mut all); out.extend(all.into_iter().map(|w| (format!("laptop {l}: power cut"), w))) }
+            if self.engine[l].is_none() { self.runs(Step::Start(l), may, out) } else if may.stop[l] && self.fails() { out.push((format!("laptop {l}: stop"), self.clone().stop(l))) }
+            if may.cut[l] && self.fails() { let mut all = vec![]; self.clone().cut(l, may.damage, &mut all); out.extend(all.into_iter().map(|w| (format!("laptop {l}: power cut"), w))) }
             if self.quiet() && self.engine[l].is_some() && may.stop[l] { self.runs(Step::Tidy(l), may, out) }
             let row = self.row(l); if may.answer && self.left > 0 && self.quiet() && self.engine[l].is_some() && row.card.is_some() && row.choice.is_none() { for keep in [Keep::Mine, Keep::Theirs] { self.run(Step::Answer(l, keep), may, "", out) } }
         }
-        if !self.quiet() { for l in 0..2 { if !self.wire[l].is_empty() { self.runs(Step::Deliver(l), may, out) } } if self.left > 0 { let mut w = self.clone(); w.used(); w.hang_up(); out.push(("the connection breaks".into(), w)) } }
+        if !self.quiet() { for l in 0..2 { if !self.wire[l].is_empty() { self.runs(Step::Deliver(l), may, out) } } if self.fails() { let mut w = self.clone(); w.fault(); w.hang_up(); out.push(("the connection breaks".into(), w)) } }
         else if self.engine.iter().all(|e| e.is_some()) {
             // Both begin at once: what the first one does does not touch the second.
             let mut firsts = vec![]; self.runs(Step::Begin(0), may, &mut firsts);
