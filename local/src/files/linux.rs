@@ -39,6 +39,23 @@ fn regular(s: &Stat) -> bool {
     matches!(FileType::from_raw_mode(s.st_mode), FileType::RegularFile | FileType::Symlink)
 }
 
+/// A link that leads out of the synced folder. Within it the files are synced where they are.
+/// `above`: the folder that the link is in.
+fn leaves(dir: &OwnedFd, name: &[u8], above: &[u8]) -> Result<bool> {
+    let to = match openat(dir, name, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(link) if FileType::from_raw_mode(fstat(&link)?.st_mode) == FileType::Symlink => readlinkat(&link, "", vec![])?.into_bytes(),
+        Ok(_) | Err(Errno::NOENT) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let mut deep = above.split(|&b| b == b'/').filter(|n| !n.is_empty()).count() as i32;
+    let mut out = to.starts_with(b"/");
+    for name in to.split(|&b| b == b'/') {
+        deep += match name { b"" | b"." => 0, b".." => -1, _ => 1 };
+        out |= deep < 0
+    }
+    Ok(out)
+}
+
 /// A folder that everything below it is reached from, one name at a time.
 pub struct Tree {
     top: OwnedFd,
@@ -81,7 +98,7 @@ impl Tree {
         Ok(fstat(&self.top)?.st_dev)
     }
     /// `make`: missing folders are made. `None`: there is no such folder, or a file has the name of one. An error if the
-    /// name is a link, or if another disk is there: what was in it is not gone.
+    /// name is a link that leads out of this tree, or if another disk is there: what was in it is not gone.
     fn dir(&mut self, path: &[u8], make: bool) -> Result<Option<OwnedFd>> {
         if !path.is_empty() && !usable(path) {
             return Ok(None);
@@ -102,7 +119,7 @@ impl Tree {
             };
             match found(next)? {
                 Some(next) => dir = next,
-                None if found(statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW))?.is_some_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::Symlink) => return Err(Error::elsewhere()),
+                None if leaves(&dir, name, &path[..done])? => return Err(Error::elsewhere()),
                 None => return Ok(None),
             }
             if fstat(&dir)?.st_dev != self.device {
@@ -232,7 +249,7 @@ impl Tree {
                 Err(Errno::EXIST | Errno::NOENT) => return Ok(Renamed::No),
                 Err(e) => return Err(e.into()),
             };
-            Ok(Renamed::Yes(before, stat(&b, to_name)?))
+            Ok(Renamed::Yes(before, stat(&b, to_name).unwrap_or(None))) // it has moved, whatever became of it since
         };
         let within = other.is_none();
         let mut other = other;

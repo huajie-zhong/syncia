@@ -446,7 +446,7 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
         let done = all.done();
         for l in 0..2 { if computer(l, |c, _| c.find(TOP, ROOT.as_bytes(), true).is_err()) { if let Some(e) = &all.said[l] { if !e.contains(" is not there") && ["(os error 2)", "(os error 3)"].iter().any(|c| e.contains(c)) { return Err(format!("UNCLEAR: the folder is gone, and Syncia says {e:?}")) } } } }
         let mut n = now.borrow_mut();
-        for l in 0..2 { let f = computer(l, |c, _| files(c, ROOT)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f); n.judge.unsure[l] = all.said[l].is_some() } }
+        for l in 0..2 { let f = computer(l, |c, _| own(c)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f); n.judge.unsure[l] = all.said[l].is_some() } }
         if done { let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c))); n.judge.done([&left[0], &left[1]]) }
         if n.steps.is_empty() && n.kill.iter().all(|k| k.is_none()) { break }
         n.left = 0;

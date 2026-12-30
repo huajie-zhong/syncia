@@ -45,7 +45,7 @@ const S: i64 = 1_000_000_000;
 fn stat(c: &kernel::Computer, id: u64) -> Stat {
     let n = c.node(id);
     let kind = match n.what { What::File(_) => 0o100_000, What::Dir(_) => 0o040_000, What::Link(_) => 0o120_000 };
-    Stat { st_size: n.len as i64, st_mtime: n.modified / S, st_mtime_nsec: n.modified % S, st_ctime: n.changed / S, st_ctime_nsec: n.changed % S, st_ino: id, st_mode: kind | n.mode, st_dev: 1 }
+    Stat { st_size: n.len as i64, st_mtime: n.modified / S, st_mtime_nsec: n.modified % S, st_ctime: n.changed / S, st_ctime_nsec: n.changed % S, st_ino: id, st_mode: kind | n.mode, st_dev: n.device as u64 }
 }
 pub fn fstat(at: impl AsFd) -> Result<Stat> { errno(call("stat", |c, _| Ok(stat(c, c.open.get(&at.number()).ok_or(Code::Broken)?.node)))) }
 pub fn statat(at: impl AsFd, name: impl Name, _: AtFlags) -> Result<Stat> { errno(call("stat", |c, _| { let d = dir(c, at.number())?; Ok(stat(c, c.find(d, name.bytes(), false)?)) })) }

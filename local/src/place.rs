@@ -672,7 +672,11 @@ impl Place {
                 _ => (name == "ready").then_some(At::Ready(no)),
             }
         };
-        let mut all: Vec<At> = self.side.list(b"work", |_| false)?.into_iter().filter_map(at).collect();
+        let all = self.side.list(b"work", |_| false)?;
+        if !std::mem::take(&mut self.side.unread).is_empty() {
+            return Err(Error::new("Syncia's own folder cannot be read"));
+        }
+        let mut all: Vec<At> = all.into_iter().filter_map(at).collect();
         all.sort();
         Ok(all)
     }

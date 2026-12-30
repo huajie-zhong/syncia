@@ -65,7 +65,12 @@ impl Judge {
         self.all.push(Version { path: path.into(), text: text.map(String::from), by: l, over: false, gone: false })
     }
     /// All is quiet, and laptop `l` shows this.
-    pub fn quiet(&mut self, l: usize, files: &Files) { self.old = self.all.len(); self.seen(l, files) }
+    pub fn quiet(&mut self, l: usize, files: &Files) {
+        // What nobody replaced or deleted is still there, also if it would come back later.
+        for &i in &self.shown[l] { let v = &self.all[i]; if !v.over && !v.gone && !self.replaced[l].contains(&i) && !self.vague.contains(&v.path) && !self.cut && files.get(&v.path) != v.text.as_ref() && self.broken.is_none() {
+            self.broken = Some(format!("VANISHED: {:?} of {} on laptop {l}, and nobody did that", v.text.as_ref().unwrap(), v.path))
+        } }
+        self.old = self.all.len(); self.seen(l, files) }
     /// Laptop `l` shows this now.
     pub fn seen(&mut self, l: usize, files: &Files) { for (p, t) in files { if let Some(v) = self.find(p, t) { self.shown[l].insert(v); } } }
     /// Both laptops are done, and both say so. Each version that both have shown is safe now: at least on one of them, and what came from the

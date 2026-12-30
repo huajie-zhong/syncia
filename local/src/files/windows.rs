@@ -55,11 +55,12 @@ fn code(e: &io::Error) -> u32 {
     e.raw_os_error().unwrap_or(0) as u32
 }
 fn missing(e: &io::Error) -> bool {
-    matches!(code(e), ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_DIRECTORY | ERROR_INVALID_NAME | ERROR_CANT_ACCESS_FILE)
+    matches!(code(e), ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_DIRECTORY | ERROR_INVALID_NAME)
 }
 /// Somebody has it open or owns it, or it is just being deleted.
 pub fn only_this(e: &io::Error) -> bool {
-    matches!(code(e), ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_ACCESS_DENIED | ERROR_DELETE_PENDING | ERROR_USER_MAPPED_FILE)
+    // The last two: a link that cannot be followed.
+    matches!(code(e), ERROR_CANT_ACCESS_FILE | ERROR_CANT_RESOLVE_FILENAME | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_ACCESS_DENIED | ERROR_DELETE_PENDING | ERROR_USER_MAPPED_FILE)
 }
 trait Held {
     fn held(&self) -> bool;
@@ -101,14 +102,6 @@ fn sig(file: &File) -> io::Result<Sig> {
     let id: FILE_ID_INFO = info(file, FileIdInfo)?;
     let id = u64::from_le_bytes(id.FileId.Identifier[..8].try_into().unwrap());
     Ok(Sig { size: size.EndOfFile as u64, modified: times.LastWriteTime, changed: times.ChangeTime, file: id })
-}
-/// A folder. An error for links, other disks, and files that OneDrive keeps elsewhere.
-fn folder(file: &File) -> Result<bool> {
-    let tag: FILE_ATTRIBUTE_TAG_INFO = info(file, FileAttributeTagInfo)?;
-    if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(Error::elsewhere());
-    }
-    Ok(tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0)
 }
 /// Its name now, without links in it.
 fn name_of(file: &File) -> io::Result<Vec<u16>> {
@@ -174,28 +167,25 @@ impl Tree {
             return Ok(None);
         }
         let at = self.full(path);
-        let file = OpenOptions::new().access_mode(access).share_mode(share).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(&at);
-        // It can also be deleted right after it was opened.
-        let (file, name) = match file.and_then(|file| Ok((name_of(&file)?, file))) {
-            Ok((name, file)) => (file, name),
-            Err(e) if missing(&e) => {
-                let above = split(path).0;
-                if !above.is_empty() {
-                    self.entry(above, FILE_READ_ATTRIBUTES, SHARE_ALL)?; // only the error counts
-                }
-                return Ok(None);
-            }
-            Err(e) => return Err(e.into()),
-        };
         let small = |name: &[u16]| String::from_utf16_lossy(name).to_lowercase();
-        let folder = folder(&file)?;
-        if name == wide(&at) {
-            Ok(Some((file, folder)))
-        } else if path.contains(&b'~') || small(&name) == small(&wide(&at)) {
-            Ok(None) // a short name, or another case
-        } else {
-            Err(Error::elsewhere())
+        for _ in 0..3 {
+            let file = OpenOptions::new().access_mode(access).share_mode(share).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(&at);
+            match file.and_then(|file| Ok((name_of(&file)?, info::<FILE_ATTRIBUTE_TAG_INFO>(&file, FileAttributeTagInfo)?.FileAttributes, file))) {
+                Ok((_, kind, _)) if kind & FILE_ATTRIBUTE_REPARSE_POINT != 0 => return Err(Error::elsewhere()), // also what OneDrive keeps
+                Ok((name, kind, file)) if name == wide(&at) => return Ok(Some((file, kind & FILE_ATTRIBUTE_DIRECTORY != 0))),
+                Ok((name, ..)) if path.contains(&b'~') || small(&name) == small(&wide(&at)) => return Ok(None), // a short name, or another case
+                Ok(_) => {} // a link on the way, or it was replaced or moved right after it was opened
+                Err(e) if missing(&e) => {
+                    let above = split(path).0;
+                    if !above.is_empty() {
+                        self.entry(above, FILE_READ_ATTRIBUTES, SHARE_ALL)?; // only the error counts
+                    }
+                    return Ok(None);
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
+        Err(Error::elsewhere())
     }
     fn file(&self, path: &[u8], access: u32, share: u32) -> Result<Option<File>> {
         Ok(self.entry(path, access, share)?.filter(|x| !x.1).map(|x| x.0))
@@ -350,7 +340,7 @@ impl Tree {
         self.files.remove(from);
         let tree = if within { self } else { other.unwrap() };
         tree.files.insert(to.to_vec());
-        Ok(Renamed::Yes(before, tree.stat(to)?))
+        Ok(Renamed::Yes(before, tree.stat(to).unwrap_or(None))) // it has moved, whatever became of it since
     }
 
     /// Everything written or moved since the last time. It leaves the disk's own cache with `flush_disk`.

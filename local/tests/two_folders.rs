@@ -659,7 +659,11 @@ fn link(at: &File, to: &File) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(to, at).unwrap();
     #[cfg(windows)]
-    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([at, to]).output().unwrap().status.success())
+    {
+        let names = [at, to].map(|p| p.to_str().unwrap().replace('/', "\\"));
+        let out = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args(names).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr))
+    }
 }
 /// A folder is moved to another place, and a link is left where it was. Its files are not deleted, wherever it leads.
 #[test]

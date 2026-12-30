@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 /// Why a call failed. Each system has its own number for it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Code { NoEntry, NotDir, Loop, Exists, NotEmpty, Access, Owner, Full, Broken, IsDir, Sharing, Again, Invalid, BadName, TooMany, Handle, NoPath, Folder, NotFolder }
+pub enum Code { NoEntry, NotDir, Loop, Exists, NotEmpty, Access, Owner, Full, Broken, IsDir, Sharing, Again, Invalid, BadName, TooMany, Handle, NoPath, Folder, NotFolder, Cross, /** what Linux says, and Windows */ Other(i32, i32) }
 use Code::*;
 impl Code {
     pub fn number(self, windows: bool) -> i32 {
@@ -29,6 +29,8 @@ impl Code {
             NoPath => (libc::ENOENT, 3),
             Folder => (libc::EISDIR, 1), // reads or writes a folder
             NotFolder => (libc::ENOTDIR, 267),
+            Cross => (libc::EXDEV, 17),
+            Other(linux, ntfs) => (linux, ntfs),
         };
         if windows { ntfs } else { linux }
     }
@@ -53,6 +55,10 @@ pub struct Node {
     pub modified: i64,
     pub changed: i64,
     pub born: i64,
+    /// Another one below a mounted disk.
+    pub device: u32,
+    /// OneDrive has its content, or the like: not an ordinary file, but there.
+    pub away: bool,
 }
 type Nodes = BTreeMap<u64, Rc<Node>>;
 
@@ -169,7 +175,7 @@ pub fn names(path: &[u8]) -> impl Iterator<Item = &[u8]> { path.split(|&b| b == 
 
 impl Computer {
     pub fn new(windows: bool) -> Self {
-        let top = Node { what: What::Dir(BTreeMap::new()), len: 0, mode: 0o755, mine: true, modified: 0, changed: 0, born: 0 };
+        let top = Node { what: What::Dir(BTreeMap::new()), len: 0, mode: 0o755, mine: true, modified: 0, changed: 0, born: 0, device: 1, away: false };
         let nodes: Nodes = [(TOP, Rc::new(top))].into();
         Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0, wrong: 0 }
     }
@@ -325,7 +331,7 @@ impl Computer {
         let what = if let What::File(_) = what { self.next += 1; self.content.insert(self.next, Content::default()); What::File(self.next) } else { what };
         let (t, folder) = (self.time(now), matches!(what, What::Dir(_)));
         let len = if let What::Link(to) = &what { to.len() as u64 } else { 0 };
-        self.nodes.insert(id, Rc::new(Node { what, len, mode, mine: true, modified: t, changed: t, born: now }));
+        self.nodes.insert(id, Rc::new(Node { what, len, mode, mine: true, modified: t, changed: t, born: now, device: self.node(dir).device, away: false }));
         self.put(dir, name, id);
         self.touch_dir(dir, now);
         self.report(dir, name, How::Created, folder);
@@ -368,6 +374,15 @@ impl Computer {
         if matches!(self.node(id).what, What::Dir(_)) && self.open.values().any(|h| h.node != id && self.under(h.node, id)) { return Err(Access) }
         Ok(())
     }
+    /// An empty disk appears in the place of this folder. Nothing is reported. Returns what was there.
+    pub fn mount(&mut self, dir: u64, name: &[u8], now: i64) -> u64 {
+        let (id, was) = (self.number(), self.child(dir, name).unwrap());
+        let device = self.nodes.values().map(|n| n.device).max().unwrap() + 1;
+        self.nodes.insert(id, Rc::new(Node { what: What::Dir(BTreeMap::new()), device, born: now, ..self.node(was).clone() }));
+        self.put(dir, name, id);
+        was
+    }
+    pub fn away(&mut self, id: u64) { self.edit(id).away = true }
     /// By their paths from the top.
     pub fn rename_paths(&mut self, from: &[u8], to: &[u8], replace: bool, now: i64) -> Res<()> {
         let place = |c: &Self, path: &[u8]| -> Res<(u64, Vec<u8>)> {
@@ -396,6 +411,7 @@ impl Computer {
         let from = self.key(a, from)?.unwrap();
         if !self.nodes.contains_key(&b) || self.parent(b).is_none() && b != TOP { return Err(NoEntry) }
         if !self.may(a, 3) || !self.may(b, 3) { return Err(Access) }
+        if self.node(id).device != self.node(b).device { return Err(Cross) }
         let folder = matches!(self.node(id).what, What::Dir(_));
         if !self.windows && self.under(b, id) { return Err(if !replace && self.key(b, to)?.is_some() { Exists } else { Invalid }) }
         let there = self.key(b, to)?.map(|k| (self.dir(b).unwrap()[&k], k));

@@ -1,5 +1,5 @@
 [workspace]
-members = ["app", "core", "local", "verify", "verify/linux", "verify/linux/folder", "verify/os", "verify/same", "verify/whole", "verify/windows", "verify/windows/folder"]
+members = ["app", "core", "local", "verify", "verify/calls", "verify/linux", "verify/linux/folder", "verify/os", "verify/same", "verify/whole", "verify/windows", "verify/windows/folder"]
 resolver = "2"
 
 [profile.release]

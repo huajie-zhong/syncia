@@ -1,0 +1,13 @@
+[package]
+name = "calls"
+version = "0.1.0"
+edition = "2021"
+description = "Every answer that the system can give to every call around the core."
+
+[dependencies]
+sim-os = { path = "../os" }
+syncia-core = { path = "../../core", features = ["serde"] }
+sim-local-linux = { path = "../linux" }
+sim-local-windows = { path = "../windows" }
+libc = "0.2"
+mimalloc = { version = "0.1", default-features = false }

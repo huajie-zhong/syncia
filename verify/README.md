@@ -6,6 +6,8 @@ A judge that knows the whole history watches Syncia's core (`core/`, the code th
 
 The whole program, with its files, watcher and records, is checked in [`whole/`](whole/README.md).
 
+The core is only as good as the answers it gets. [`calls/`](calls/src/main.rs) checks those: `local/` runs through every operation that the core asks for, in 35 situations of one file and the folders above it, with every system error at every single call, and with every such change right before every single call. It looks at the simulated computer itself and not at the answer. `cargo run --release -p calls` does all of it in a minute, because that list ends. It rests on one thing that no code can check: when the system says that a name is missing or taken, that is so.
+
 ## Use
 
 | Command (in `verify/`) | Time | What it does |
