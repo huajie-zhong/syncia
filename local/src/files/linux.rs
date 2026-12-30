@@ -54,9 +54,14 @@ impl Tree {
     pub fn open(at: &std::path::Path) -> Result<Self> {
         Ok(Tree { top: open(at, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?, files: BTreeSet::new(), dirs: BTreeSet::new(), unread: BTreeSet::new() })
     }
-    /// The next `flush` includes this file.
+    /// The next `flush` includes this file, and its name.
     pub fn also(&mut self, path: &[u8]) {
         self.files.insert(path.to_vec());
+        let mut at = path;
+        while !at.is_empty() {
+            at = split(at).0;
+            self.dirs.insert(at.to_vec());
+        }
     }
     /// Of this folder and no later one, even if that gets its number.
     pub fn id(&self) -> Result<Vec<u8>> {

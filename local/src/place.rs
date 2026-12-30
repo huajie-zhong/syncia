@@ -778,8 +778,14 @@ impl Disk for Place {
         self.packs.numbers()
     }
     fn pack(&mut self, no: u64) -> Option<Pack<Body>> {
-        let r = self.packs.get(no).and_then(|b| b.map(|b| Ok(postcard::from_bytes(&b)?)).transpose());
-        self.or_default(r)
+        let r = self.packs.get(no).and_then(|b| b.map(|b| Ok(postcard::from_bytes::<Pack<Body>>(&b)?)).transpose());
+        let pack = self.or_default(r);
+        // An earlier run may have put these in place and ended before it flushed them.
+        for (i, item) in pack.iter().flat_map(|p| p.items.iter().enumerate()) {
+            self.root.also(item.path.bytes());
+            self.side.also(format!("work/{no}/{i}.old").as_bytes())
+        }
+        pack
     }
     fn add_pack(&mut self, pack: Pack<Body>) -> Res<()> {
         let r = self.place_large(&pack).and_then(|_| self.packs.add(pack.no, &postcard::to_stdvec(&pack)?));

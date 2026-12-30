@@ -89,7 +89,13 @@ pub fn every(others: bool) -> Vec<Case> {
             // The last step that came before this call.
             let i = o.steps.iter().rposition(|&s| s <= at).map_or(0, |i| i + 1);
             let after = (at - i.checked_sub(1).map_or(0, |i| o.steps[i])) as u32;
-            let mut add = |op| { let mut c = case.clone(); if let Some(next) = c.steps.get_mut(i).filter(|s| s.0 != u32::MAX) { next.0 = next.0.saturating_sub(after) } c.steps.insert(i, (after, op)); out.push(c) };
+            let mut two = |op, then: Option<Op>| {
+                let mut c = case.clone();
+                if let Some(next) = c.steps.get_mut(i).filter(|s| s.0 != u32::MAX) { next.0 = next.0.saturating_sub(after) }
+                c.steps.splice(i..i, [(after, op)].into_iter().chain(then.map(|op| (u32::MAX, op))));
+                out.push(c)
+            };
+            let mut add = |op| two(op, None);
             if others {
                 // Before calls that only read, the same as before the next one that changes something, but for the reader itself.
                 for l in 0..2 { for op in [Save { l, p, how: How::Over }, Save { l, p, how: How::New }, Delete { l, p }, Move { l, p, to: "c" }, Open { l, p, kind: false }, Shut { l, p: dir }] { add(op) } }
@@ -97,7 +103,13 @@ pub fn every(others: bool) -> Vec<Case> {
                 continue
             }
             add(Fail { l });
-            if changes[at] { add(Kill { l }); for names in [0, 4, 8] { for blocks in [0, 8] { add(Power { l, names, blocks }) } } }
+            if changes[at] {
+                add(Kill { l });
+                for names in [0, 4, 8] { for blocks in [0, 8] { add(Power { l, names, blocks }) } }
+                // The next run does not know what this one wrote, and says that all is done. Then the power fails.
+                two(Restart { l }, Some(Power { l, names: 8, blocks: 0 }));
+                for op in [Fail { l }, Kill { l }] { for (names, blocks) in [(8, 0), (0, 8)] { two(op.clone(), Some(Power { l, names, blocks })) } }
+            }
         }
     } }
     out

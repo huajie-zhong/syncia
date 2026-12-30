@@ -28,6 +28,7 @@ ALL = [
     ("rounds-while-in-use", "simulator", [(FOLDER, "!place.untold(None).is_empty() || place.open_rows() != self.left;", "news(place) || place.open_rows() != self.left;")]),
     ("unread-after-cut", "simulator", [(PLACE, "if let (true, At::Live(path), Err(e)) = (self.crashed, at, &r)", "if let (true, At::Live(path), Err(e)) = (false, at, &r)")]),
     ("closed-then-cut", "simulator", [(PLACE, "            self.root.also(path.bytes())\n", "            let _ = path;\n")]),
+    ("killed-then-cut", "simulator, a random run on GitHub: `every` had no second fault yet", [(PLACE, "            self.root.also(item.path.bytes());\n            self.side.also(format!(\"work/{no}/{i}.old\").as_bytes())\n", "            let _ = (i, item);\n")]),
     ("both-delete", "simulator", [("core/src/land.rs", "if now.is_none() && slot.new.is_none() { Swap::Done }", "if false { Swap::Done }")]),
     ("deleted-while-shut", "simulator", [(PLACE, "                Ok(None) if row.seen.is_none() => {}\n", "                Ok(None) => {}\n                #[allow(unreachable_patterns)]\n")]),
     ("large-in-shut-folder", "simulator", [(LARGE, "            Err(e) if e.one_file => Ok(None),\n            other => other,", "            other => other,")]),

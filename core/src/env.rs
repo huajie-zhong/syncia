@@ -94,7 +94,8 @@ pub trait Disk {
     fn damaged(&mut self, at: &At, body: &Self::Body) -> Res<bool>;
     /// `New`, `Old` and `Ready` of all batches.
     fn leftovers(&mut self) -> Res<Vec<At>>;
-    /// Everything written, moved or removed so far, except records and packs.
+    /// Everything written, moved or removed so far, except records and packs. Also what an earlier run did for a batch that
+    /// is not finished.
     fn flush(&mut self) -> Res<()>;
     /// NTFS can lose what was flushed only once. After this, files and records flushed before it are safe from that.
     fn harden(&mut self) -> Res<()>;
