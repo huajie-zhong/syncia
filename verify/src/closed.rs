@@ -361,8 +361,10 @@ impl World {
     }
     fn used(&mut self) { if self.may.each < 9 { self.left -= 1 } }
     fn quiet(&self) -> bool { self.wire.iter().all(|w| w.is_empty()) }
+    /// The round has ended on both, or one of them is off.
+    fn over(&self) -> bool { self.engine.iter().any(|e| e.is_none()) || self.engine.iter().flatten().all(|e| e.idle()) }
     fn hang_up(&mut self) { for w in &mut self.wire { w.clear() } for e in self.engine.iter_mut().flatten() { e.hang_up() } }
-    fn lost(&self) -> Option<String> { if self.l.iter().any(|x| x.odd) { return Some("a common checkpoint left one list alone".into()) } self.is.iter().find(|(c, i)| **i == Is::Owed && !self.somewhere(**c)).map(|(c, _)| format!("version {c} is gone")) }
+    fn lost(&self) -> Option<String> { if self.l.iter().any(|x| x.odd) { return Some("a common checkpoint left one list alone".into()) } self.is.iter().find(|(c, i)| matches!(i, Is::Owed | Is::Fresh(..)) && !self.somewhere(**c)).map(|(c, _)| format!("version {c} is gone")) }
 
     /// The program ends.
     fn stop(mut self, l: usize) -> World { self.used(); self.engine[l] = None; self.hang_up(); self.l[l].todo.clear(); self.l[l].all = true; if let Some(b) = &mut self.before { for s in &mut b.sent { s.late |= s.by == l } } self }
@@ -372,6 +374,8 @@ impl World {
         for k in 0..=base.l[l].log.len() {
             let mut files = base.l[l].safe.clone();
             for (op, _) in &base.l[l].log[..k] { play(&mut files, op) }
+            // These were on the disk before the power went, so nothing excuses their loss.
+            let there: HashSet<u8> = base.l[l].safe.values().map(|f| f.c).chain(base.l[l].log[..k].iter().filter_map(|(op, _)| if let Op::Put(_, f) = op { Some(f.c) } else { None })).collect();
             let now = base.l[l].files.clone(); // whether the content is there does not depend on the name
             for f in files.values_mut() { f.firm |= now.values().any(|x| x.n == f.n && x.firm) }
             let soft: Vec<At> = files.iter().filter(|x| !x.1.firm).map(|x| x.0.clone()).collect();
@@ -381,6 +385,7 @@ impl World {
                 for (i, a) in soft.iter().enumerate() { if bad >> i & 1 == 1 { files.get_mut(a).unwrap().bad = true } }
                 for f in files.values_mut() { f.firm = true }
                 for (c, i) in &mut w.is { if *i == Is::Leaving(l) && (files.get(&live()).is_some_and(|f| f.c == *c) || base.l[l].log[k..].iter().any(|(op, _)| matches!(op, Op::Remove(a) if *a == live()))) { *i = Is::Over } }
+                let damaged: Vec<u8> = files.values().filter(|f| f.bad).map(|f| f.c).collect();
                 { let x = &mut w.l[l]; x.safe = files.clone(); x.files = files; x.log.clear(); x.crashed = true; }
                 // Something was damaged, and the other laptop still has the deleted file: it may come back, that is better than nothing.
                 let other = w.live(1 - l);
@@ -391,7 +396,7 @@ impl World {
                     if lost && base.l[l].packs.iter().all(|p| p.1) { continue }
                     let mut w = w.clone(); let x = &mut w.l[l]; x.db = vec![x.db[d].clone()]; x.flushed = 0; x.packs.retain(|p| p.1 || !lost); for p in &mut x.packs { p.1 = true }
                     // What only this laptop had, and not on its disk yet, may go.
-                    let gone: Vec<u8> = w.is.iter().filter(|(c, i)| matches!(i, Is::Fresh(..)) && !w.somewhere(**c)).map(|x| *x.0).collect(); for c in gone { w.is.insert(c, Is::Over); }
+                    let gone: Vec<u8> = w.is.iter().filter(|(c, i)| matches!(i, Is::Fresh(..)) && !w.somewhere(**c) && (!there.contains(c) || damaged.contains(c))).map(|x| *x.0).collect(); for c in gone { w.is.insert(c, Is::Over); }
                     // What the records do not know of may be the power cut's doing: Syncia asks. That is no needless question.
                     w.made.clear(); w.shaken = true;
                     let (row, c) = (w.row(l), w.live(l));
@@ -555,7 +560,7 @@ impl World {
     /// If nothing more happens and all works: is something wrong then?
     fn judge(&self) -> Option<String> {
         let mut w = self.clone(); w.before = None;
-        for _ in 0..3 { w.round() }
+        for _ in 0..if self.may.others || self.may.cut != [false; 2] { 3 } else { 1 } { w.round(); if !w.quiet() || !w.over() { return Some("a round does not end".into()) } }
         let (now, rows) = ([w.live(0), w.live(1)], [w.row(0), w.row(1)]);
         let card = rows.iter().any(|r| r.card.is_some());
         if now[0] != now[1] && !card { return Some(format!("the files differ, and nobody says so: {now:?}")) }
@@ -567,7 +572,8 @@ impl World {
     /// All that can come next, each with what it was.
     fn next(&self, may: May, out: &mut Vec<(String, World)>) {
         for l in 0..2 {
-            if !self.l[l].log.is_empty() || self.l[l].files.values().any(|f| !f.firm) { let mut w = self.clone(); w.rest(l); out.push((format!("laptop {l}: all is on the disk"), w)) }
+            // Not needed: a power cut that keeps all of it leads to the same, and nothing else shows it.
+            if std::env::var("REST").is_ok() && (!self.l[l].log.is_empty() || self.l[l].files.values().any(|f| !f.firm)) { let mut w = self.clone(); w.rest(l); out.push((format!("laptop {l}: all is on the disk"), w)) }
             if self.engine[l].is_none() { self.runs(Step::Start(l), may, out) } else if may.stop[l] && self.left > 0 { out.push((format!("laptop {l}: stop"), self.clone().stop(l))) }
             if may.cut[l] && self.left > 0 { let mut all = vec![]; self.clone().cut(l, may.damage, &mut all); out.extend(all.into_iter().map(|w| (format!("laptop {l}: power cut"), w))) }
             if self.quiet() && self.engine[l].is_some() && may.stop[l] { self.runs(Step::Tidy(l), may, out) }
@@ -656,7 +662,7 @@ pub fn close(bug: &'static str, may: May, most: usize, threads: usize) -> (Resul
             }
             w.next(may, &mut out);
             let tried = out.len() as u64; let mut here = HashSet::default(); let mut new = vec![];
-            for (n, (name, mut w)) in out.into_iter().enumerate() { w.settle(); if let Some(why) = w.lost() { wrong.get_or_insert((why, name)); continue } let w = w.plain(); let k = w.key(); if here.insert(k) { new.push((k, n as u32, w)) } }
+            for (n, (name, mut w)) in out.into_iter().enumerate() { if name.contains("Deliver") && w.quiet() && !w.over() { wrong.get_or_insert(("both wait for each other".into(), name)); continue } w.settle(); if let Some(why) = w.lost() { wrong.get_or_insert((why, name)); continue } let w = w.plain(); let k = w.key(); if here.insert(k) { new.push((k, n as u32, w)) } }
             let mut s = lock.lock().unwrap();
             s.busy -= 1; s.tried += tried;
             if std::env::var("SHOW").is_err() && start.elapsed().as_secs() >= s.said + 30 { s.said = start.elapsed().as_secs(); eprintln!("  {} s: {} states, {} of them to do", s.said, s.seen.len(), s.todo.len()) }
@@ -679,6 +685,7 @@ pub fn close(bug: &'static str, may: May, most: usize, threads: usize) -> (Resul
         let count = |name: &str, f: &dyn Fn(&mut World)| { let n: HashSet<u128> = all.iter().map(|w| { let mut w = w.clone(); f(&mut w); w.plain().key() }).collect(); println!("without {name}: {} of {}", n.len(), all.len()) };
         let table = |name: &str, f: &dyn Fn(&World) -> String| { let mut n: BTreeMap<String, u32> = BTreeMap::new(); for w in &all { *n.entry(f(w)).or_default() += 1 } let mut n: Vec<_> = n.into_iter().collect(); n.sort_by_key(|x| std::cmp::Reverse(x.1)); println!("{name}: {:?}", &n[..n.len().min(14)]) };
         for l in 0..2 { table("db", &|w| w.l[l].db.len().to_string()); table("log", &|w| w.l[l].log.len().to_string()); table("packs", &|w| w.l[l].packs.len().to_string()); table("points", &|w| w.l[l].db.iter().map(|d| d.points().count()).max().unwrap().to_string()); table("past", &|w| w.l[l].db.iter().map(|d| d.past().count()).max().unwrap().to_string()); table("files", &|w| w.l[l].files.keys().map(|a| match a { At::Live(_) => "L", At::Kept(_) => "K", At::New(..) => "n", At::Old(..) => "o", _ => "r" }).collect::<String>()); table("crashed", &|w| format!("{} {} {}", w.l[l].crashed, w.engine[l].is_some(), w.l[l].all)); }
+        table("lost", &|w| format!("{:?}", [0, 1].map(|l| w.l[l].db.iter().map(|d| d.row(&path(0)).lost.len()).max().unwrap()))); table("kept", &|w| format!("{:?}", [0, 1].map(|l| w.l[l].files.keys().filter(|a| matches!(a, At::Kept(_))).count()))); table("versions", &|w| { let mut v = BTreeSet::new(); w.clone().all_names(true, &mut |n| if let Name::Version(h) = n { v.insert(text(Some(*h))); }); v.len().to_string() });
         table("quiet", &|w| format!("{} {}", w.quiet(), w.shaken)); table("wire", &|w| format!("{:?}", [0, 1].map(|l| w.wire[l].iter().map(|m| match m { Msg::Hello(_) => 'h', Msg::Status(_) => 's', Msg::Offer(_) => 'o', Msg::Answer(_) => 'a', Msg::Turn => 't', Msg::Done => 'd' }).collect::<String>()))); table("is", &|w| w.is.len().to_string()); table("made", &|w| w.made.len().to_string());
         count("nothing", &|_| {});
         count("wire", &|w| w.hang_up());

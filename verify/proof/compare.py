@@ -1,5 +1,5 @@
 """Checks every step that the real core took in the simulator against rules.py, the rules that prove.py proves.
-../target/release/verify follow correct 1 60000 > steps.txt; python3 compare.py steps.txt. Exit code 0: every step is one of the rules.
+../target/release/verify follow correct 1 60000 > steps.txt; python3 compare.py steps.txt. Or, for every step that is possible without power cuts: STEPS=1 verify closed calm > steps.txt. Exit code 0: every step is one of the rules.
 
 The core may always ask more, note more old versions and remember fewer checkpoints than a rule says: that is proved too.
 Not compared: damaged contents, folders that come back empty, and a list that is shortened."""
@@ -51,9 +51,11 @@ def check(line):
 def main(f):
     good=collections.Counter(); bad=collections.defaultdict(list)
     for line in open(f):
+        if ' | ' not in line: continue      # how many states there were
         k,d=check(line)
         if d: bad[k,', '.join(d)].append(line.strip())
         else: good[k]+=1
+    if not good: sys.exit('no steps')
     print(f'{sum(good.values())} different steps are among the rules, {sum(map(len,bad.values()))} are not')
     if '-v' in sys.argv:
         for k,n in sorted(good.items()): print(f'{n:8} {k}')
