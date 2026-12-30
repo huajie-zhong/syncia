@@ -72,6 +72,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     files(1, 2);
     window::show_question(&ui, card, &compare(text(400, "a\nlet retry = 8;\n"), text(5000, "a\nlet retry = 3;\nb\n")), "Aria");
     save("question")?;
+    window::show_files(&ui, &[window::Line { folder: "website".into(), path: "src/net.rs".into(), time: view::now(), state: 2 }], false);
+    ui.set_problem("Syncia is not running.".into());
+    save("few")?;
+    ui.set_problem("".into());
     s.folders[1].questions = (0..214).map(|i| shown(&format!("old/page {i}.html"), false, true)).collect();
     show(&s, 0);
     save("deleted")?;

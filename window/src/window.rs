@@ -27,6 +27,7 @@ use syncia::{
 
 /// So many files a question lists, and so many rows the list has.
 const MOST: usize = 100;
+const NOT_RUNNING: &str = "Syncia is not running.";
 
 fn model<T: Clone + 'static>(all: impl Iterator<Item = T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(all.collect::<Vec<_>>()))
@@ -258,6 +259,9 @@ impl App {
         let _ = self.list.send(Again::News);
         let app = self.clone();
         self.ui(move |ui| {
+            if ui.get_problem() == NOT_RUNNING && new.look != Look::Stopped {
+                ui.set_problem("".into())
+            }
             let mut seen = app.seen();
             seen.most = if new.look == Look::Busy { seen.most.max(new.moving.iter().sum()) } else { 0 };
             show(&ui, &new, seen.view.as_ref(), seen.most);
@@ -353,7 +357,7 @@ impl App {
         }
     }
     fn sync_now(&self) -> io::Result<()> {
-        let gone = || io::Error::other("Syncia is not running.");
+        let gone = || io::Error::other(NOT_RUNNING);
         daemon::ask::<()>(&self.home, &Ask::Now)?.ok_or_else(gone)?;
         let start = Instant::now();
         loop {
@@ -433,7 +437,7 @@ fn stop_code(app: &App) {
 /// Every button.
 fn connect(ui: &MainWindow, app: &Arc<App>) {
     let a = app.clone();
-    ui.on_sync_now(move || a.work("Syncing with the other laptop", |a| a.sync_now(), |_, _| ()));
+    ui.on_sync_now(move || a.work("Looking at both laptops", |a| a.sync_now(), |_, _| ()));
     let a = app.clone();
     ui.on_start_syncia(move || a.work("Starting", |_| run::syncia(&["start"]), |_, _| ()));
     let a = app.clone();

@@ -198,8 +198,13 @@ fn card(folder: &str, files: &[&Shown]) -> Card {
 pub fn apart<'a>(a: &'a str, b: &'a str) -> Option<[[&'a str; 3]; 2]> {
     let first = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum::<usize>();
     let last = a[first..].chars().rev().zip(b[first..].chars().rev()).take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum::<usize>();
+    // Whole words are easier to read than single letters.
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let first = if word(a[first..].chars().next()) || word(b[first..].chars().next()) { a[..first].trim_end_matches(char::is_alphanumeric).len() } else { first };
+    let ends = |t: &str| word(t[..t.len() - last].chars().last());
+    let last = if ends(a) || ends(b) { a[a.len() - last..].trim_start_matches(char::is_alphanumeric).len() } else { last };
     let cut = |t: &'a str| [&t[..first], &t[first..t.len() - last], &t[t.len() - last..]];
-    (a != b && (first + last) * 2 >= a.len().min(b.len())).then(|| [cut(a), cut(b)])
+    (a != b && (first + last) * 2 >= a.len().max(b.len())).then(|| [cut(a), cut(b)])
 }
 /// The time if it was today, or else the day too.
 pub fn short(at: i64, now: i64) -> String {
@@ -315,9 +320,12 @@ mod tests {
     #[test]
     fn what_differs() {
         assert_eq!(apart("let retry = 8;", "let retry = 13;"), Some([["let retry = ", "8", ";"], ["let retry = ", "13", ";"]]));
-        assert_eq!(apart("aa", "aaa"), Some([["aa", "", ""], ["aa", "a", ""]]));
-        assert_eq!(apart("größe: ü", "größe: ä"), Some([["größe: ", "ü", ""], ["größe: ", "ä", ""]]));
-        assert_eq!((apart("one", "two"), apart("a", "a"), apart("", "a")), (None, None, Some([["", "", ""], ["", "a", ""]])));
+        assert_eq!(apart("größe: üb, 1", "größe: äb, 1"), Some([["größe: ", "üb", ", 1"], ["größe: ", "äb", ", 1"]]));
+        assert_eq!(apart("a = 13", "a = 183"), Some([["a = ", "13", ""], ["a = ", "183", ""]]));
+        assert_eq!(apart("a, b", "a, b, c"), Some([["a, b", "", ""], ["a, b", ", c", ""]]));
+        for (a, b) in [("one", "two"), ("a", "a"), ("", "a"), ("mine", "the other one"), ("aa", "aaa")] {
+            assert_eq!(apart(a, b), None, "{a} {b}")
+        }
     }
     #[test]
     fn days() {
