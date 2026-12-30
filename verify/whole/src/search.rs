@@ -153,8 +153,8 @@ pub fn alike(a: &Case, b: &Case) -> bool {
     match [a, b].map(|c| run(c, false)) {
         [Err(a), Err(b)] => kind(&a) == kind(&b),
         [Ok(a), Ok(b)] => (0..2).all(|l| {
-            // Without the order, and without the thread that hears of changes: it takes turns with the others, and may come after the end.
-            let calls = |o: &Outcome, from: usize| { let mut c: Vec<_> = o.log[from..].iter().filter(|c| c.0 == l && c.1 != "off" && c.1 != "watch").map(|c| c.1).collect(); c.sort(); c };
+            // Only what changes something, and without the order: threads take turns in another way, and reads may come after the end.
+            let calls = |o: &Outcome, from: usize| { let mut c: Vec<_> = o.log[from..].iter().filter(|c| c.0 == l && !READS.contains(&c.1)).map(|c| c.1).collect(); c.sort(); c };
             calls(&a, 0) == calls(&b, 0) || calls(&a, a.steps[i]) == calls(&b, b.steps[i])
         }),
         _ => false,

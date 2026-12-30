@@ -127,7 +127,7 @@ jobs:
           - whole twice $SECONDS_EACH ${N}2
           - whole twice $SECONDS_EACH ${N}3
           - whole alike 600 $N
-          - python3 whole/mistakes.py 120
+          - SEARCH=1 python3 whole/mistakes.py 120
           - verify pairs correct 1200
           - verify deep $SECONDS_EACH
           - verify sweep

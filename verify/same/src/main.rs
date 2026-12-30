@@ -215,6 +215,8 @@ fn differs(real: &[String], sim: &[String]) -> Option<usize> {
     let more = |real: &str, sim: &str| {
         let Some((real, heard)) = real.split_once('\t') else { return real != sim.split('\t').next().unwrap() };
         let (sim, claimed) = sim.split_once('\t').unwrap();
+        // A file moved below itself, which Syncia never tries: Windows says one or the other.
+        let real = if sim.starts_with("error 87 ") { real.replacen("error 3 ", "error 87 ", 1) } else { real.to_string() };
         let heard: Vec<&str> = heard.split(' ').collect();
         real != sim || claimed.split(' ').any(|c| !c.is_empty() && !heard.contains(&c) && !heard.contains(&&format!("{c}*")[..]))
     };
