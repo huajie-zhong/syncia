@@ -26,6 +26,8 @@ ALL = [
     ("silent-watcher", "simulator", [(PLACE, "        if marks.over {", "        if false {")]),
     ("no-answer", "simulator", [(FOLDER, "                self.out.push(Talk::Sums(want, first, sums.as_ref().map_or(None, |s| s.clone().flatten())));", "                if let Ok(Some(s)) = &sums {\n                    self.out.push(Talk::Sums(want, first, s.clone()))\n                }")]),
     ("old-version-shown", "simulator, twice", [(FOLDER, "left != self.left && (news || left.iter().any(|r| r.1.card.is_some()))", "left != self.left && news")]),
+    ("old-file-is-empty", "simulator, once it knew that ext4 leaves new files empty", [("core/src/land.rs", "env.stat(old)?.is_some_and(|s| s.size == 0)", "false")]),
+    ("only-copy-removed", "simulator: a power cut on both laptops, one some seconds after the other", [("core/src/land.rs", "row(path).lost.contains(&hash)", "row(path).lost.contains(&hash) && false")]),
     ("question-for-shut-folder", "simulator", [("core/src/land.rs", "return Ok(if here == slot.base { Swap::Busy } else { Swap::Edited });", "let _ = here;\n                    return Ok(Swap::Edited);")]),
     # Not here: a large file that was received wrong is asked for again at once and not after 30 s. That ends by itself, because
     # the sender hears of every change of its file, so the second try is right.
@@ -62,7 +64,7 @@ def main():
         else:
             shutil.copy(src, dst)
     build = ["cargo", "build", "--release", "-q", "-p", "whole"]
-    subprocess.run(build, cwd=copy, check=True)
+    subprocess.run(build, cwd=copy / "verify", check=True)
     correct = shutil.copy2(copy / "target/release/whole", copy / "correct")
     left = []
     for name, _, changes in chosen:
@@ -73,7 +75,7 @@ def main():
             now = at.read_text()
             assert now.count(old) == 1, f"{name}: this is {now.count(old)} times in {file}, not once: {old!r}"
             at.write_text(now.replace(old, new))
-        built = subprocess.run(build, cwd=copy, capture_output=True, text=True, env={**os.environ, "RUSTFLAGS": "-Awarnings"})
+        built = subprocess.run(build, cwd=copy / "verify", capture_output=True, text=True, env={**os.environ, "RUSTFLAGS": "-Awarnings"})
         if built.returncode:
             print(f"{name}: does not compile\n{built.stderr}")
             left.append(name)

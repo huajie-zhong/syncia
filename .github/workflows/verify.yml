@@ -1,50 +1,88 @@
 name: verify
 on:
-  push: { paths: ["app/**", "core/**", "local/**", "verify/**", "Cargo.*", ".github/workflows/verify.yml"] }
+  push: { paths: ["app/**", "core/**", "local/**", "verify/**", "tools/powercut/**", "Cargo.*", ".github/workflows/verify.yml"] }
   schedule: [{ cron: "0 7 * * 0" }]      # weekly; only runs once this file is on the default branch
-  workflow_dispatch: { inputs: { seconds: { description: "Length of the random search", default: "1800" } } }
-concurrency: { group: "${{ github.ref }}", cancel-in-progress: true }      # only the newest push counts
-defaults: { run: { working-directory: verify } }
+  workflow_dispatch: { inputs: { seconds: { description: "Length of each random search", default: "1800" } } }
+concurrency: { group: "${{ github.ref }}-${{ github.event_name }}", cancel-in-progress: true }      # only the newest push counts
+defaults: { run: { working-directory: verify, shell: bash } }
 permissions: { contents: read }
+env: { N: "${{ github.run_number }}" }      # the seed of the random searches
 jobs:
-  quick:
-    if: github.event_name == 'push'
+  # Once for all jobs on Linux.
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
-        with: { path: "~/.cargo/registry\ntarget", key: "verify-${{ hashFiles('Cargo.lock') }}" }
-      - run: cargo test --release --workspace && cargo run --release -- quick
-      - run: cd .. && sudo -E env "PATH=$PATH" "HOME=$HOME" CARGO_TARGET_DIR=/tmp/drive cargo test -p syncia --test folders drive -- --ignored
-      - run: gunzip -c same/windows.txt.gz > small.txt && cargo run --release -p same -- check small.txt
-      - run: cargo run --release -p whole -- cases && cargo run --release -p whole -- near 20 && cargo run --release -p whole -- random 120 $GITHUB_RUN_NUMBER && cargo run --release -p whole -- twice 120 $GITHUB_RUN_NUMBER
-      - run: cargo run --release -p calls
-      - run: sh tla/check.sh
-      - run: pip install -q z3-solver==5.5.0.0 && sh proof/check.sh $GITHUB_RUN_NUMBER
+        with: { path: "~/.cargo/registry\ntarget", key: "build-${{ hashFiles('Cargo.lock') }}" }
+      - run: cargo build --release -p verify -p whole -p calls -p same
+      - run: mkdir bin && cp ../target/release/{verify,whole,calls,same} bin && cp "$(cargo test --release -p syncia-local --test two_folders --no-run 2>&1 | sed -n 's/.*Executable.*(\(.*\))/\1/p' | sed 's|^target|../target|')" bin/two_folders
+      - uses: actions/upload-artifact@v4
+        with: { name: bin, path: verify/bin, retention-days: 3 }
+      - run: cp bin/same same.linux
+      - uses: actions/upload-artifact@v4
+        with: { name: same, path: verify/same.linux, retention-days: 3 }
+  # On every push: everything that can be tried one by one, and a short random search.
+  check:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run:
+          - verify quick
+          - whole cases && whole near 20 && whole alike 30 $N && whole random 60 $N && whole twice 60 $N
+          - whole every 0/2
+          - whole every 1/2
+          - whole others 0/4
+          - whole others 1/4
+          - whole others 2/4
+          - whole others 3/4
+          - calls
+          - sh tla/check.sh
+          - pip install -q z3-solver==5.5.0.0 && VERIFY=verify sh proof/check.sh $N
+          - gunzip -c same/windows.txt.gz > small.txt && same check small.txt
+          - sudo apt-get install -qy qemu-utils > /dev/null && sudo python3 ../tools/powercut/linux.py bin/two_folders /tmp/cuts $N 100 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bin, path: verify/bin }
+      - run: chmod +x bin/* && echo "$PWD/bin" >> $GITHUB_PATH
+      - run: ${{ matrix.run }}
       - uses: actions/upload-artifact@v4
         if: failure()
-        with: { name: counterexamples, path: "verify/cases\n/tmp/whole-*.ron" }
+        with: { name: "found-${{ strategy.job-index }}", path: "verify/cases\n/tmp/whole-*.ron" }
+  tests:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: "~/.cargo/registry\ntarget", key: "tests-${{ hashFiles('Cargo.lock') }}" }
+      - run: cargo test --release --workspace
+      - run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test --release -p syncia --test folders drive -- --ignored
   windows:
     if: github.event_name == 'push'
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - run: cargo test --release -p syncia -- --nocapture && cargo test --release -p syncia --test setup -- --nocapture --ignored
+          - run: cargo test --release -p syncia-local --test two_folders speed -- --ignored --nocapture && cargo test --release -p syncia-local --lib -- --nocapture
+          - run: cargo test --release -p syncia-local --test two_folders -- --nocapture --test-threads 1 --skip ended --skip lost
+          - run: cargo test --release -p syncia-local --test two_folders -- --nocapture --test-threads 1 ended lost
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with: { path: "~/.cargo/registry\ntarget", key: "windows-${{ hashFiles('Cargo.lock') }}" }
-      - run: cargo test --release -p syncia-local --test two_folders speed -- --ignored --nocapture
-        env: { FILES: "3000" }
-      - run: cargo test --release -p syncia -- --nocapture
-        if: always()
-      - run: cargo test --release -p syncia --test setup -- --nocapture --ignored
-        if: always()
-      - run: cargo test --release -p syncia-local -- --nocapture --test-threads 1 --skip ended --skip lost
-        if: always()
-        env: { ROUNDS: "100" }
-      - run: cargo test --release -p syncia-local --test two_folders -- --nocapture --test-threads 1 ended lost
-        if: always()
-        env: { SEEDS: "8" }
+      - run: ${{ matrix.run }}
+        env: { FILES: "3000", ROUNDS: "100", SEEDS: "8" }
   # What the simulated computers do is compared with real ones, step by step.
   record:
     if: github.event_name == 'push'
@@ -52,50 +90,54 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: cargo run --release -p same -- 60 ${{ github.run_number }} windows.txt
+      - uses: actions/cache@v4
+        with: { path: "~/.cargo/registry\ntarget", key: "record-${{ hashFiles('Cargo.lock') }}" }
+      - run: cargo run --release -p same -- 60 $N windows.txt
       - uses: actions/upload-artifact@v4
-        with: { name: windows, path: verify/windows.txt }
+        with: { name: windows, path: verify/windows.txt, retention-days: 3 }
   same:
     if: github.event_name == 'push'
-    needs: record
+    needs: [build, record]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: windows, path: verify }
-      - run: cargo run --release -p same -- 60 ${{ github.run_number }}
-      - run: cargo run --release -p same -- check windows.txt
+        with: { path: verify, pattern: "{same,windows}", merge-multiple: true }
+      - run: chmod +x same.linux && ./same.linux 60 $N
+      - run: ./same.linux check windows.txt
         if: always()
+  # Every week, or when asked for: long random searches, and whether every planted mistake is still found.
   deep:
     if: github.event_name != 'push'
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 180
-    strategy: { fail-fast: false, matrix: { part: [whole, every, others, twice, search, sweep, second, mistakes, tla, code] } }
+    env: { SECONDS_EACH: "${{ inputs.seconds || 1800 }}" }
+    strategy:
+      fail-fast: false
+      matrix:
+        run:
+          - whole random $SECONDS_EACH $GITHUB_RUN_ID
+          - whole twice $SECONDS_EACH ${N}1
+          - whole twice $SECONDS_EACH ${N}2
+          - whole twice $SECONDS_EACH ${N}3
+          - whole alike 600 $N
+          - python3 whole/mistakes.py 120
+          - verify pairs correct 1200
+          - verify deep $SECONDS_EACH
+          - verify sweep
+          - verify mutants 60
+          - cargo run --release --example second -- correct 20000000 $(date +%s)
+          - sh tla/check.sh large
+          - cargo install cargo-mutants@27.1.0 --locked && { cargo mutants --package syncia-core --test-workspace true -j 4 --timeout 60 -- --release || [ $? = 2 ]; }      # 2: survivors, they are in the report
+          - sudo apt-get install -qy qemu-utils > /dev/null && sudo python3 ../tools/powercut/linux.py bin/two_folders /tmp/cuts $N 400 400
     steps:
       - uses: actions/checkout@v4
-      - if: matrix.part == 'whole'
-        run: cargo run --release -p whole -- random ${{ inputs.seconds || 1800 }} $GITHUB_RUN_ID
-      - if: matrix.part == 'whole'
-        run: python3 whole/mistakes.py 120
-      - if: matrix.part == 'every' || matrix.part == 'others'
-        run: cargo run --release -p whole -- ${{ matrix.part }}
-      - if: matrix.part == 'twice'
-        run: cargo run --release -p whole -- twice 7200 $GITHUB_RUN_ID
-      - if: matrix.part == 'search'
-        run: cargo run --release -- pairs correct 1200
-      - if: matrix.part == 'search'
-        run: cargo run --release -- deep ${{ inputs.seconds || 1800 }}
-      - if: matrix.part == 'sweep'
-        run: cargo run --release -- sweep
-      - if: matrix.part == 'second'
-        run: cargo run --release --example second -- correct 20000000 $(date +%s)
-      - if: matrix.part == 'mistakes'
-        run: cargo run --release -- mutants 60
-      - if: matrix.part == 'tla'
-        run: sh tla/check.sh large
-      - if: matrix.part == 'code'
-        run: cargo install cargo-mutants@27.1.0 --locked && cargo mutants --package syncia-core --test-workspace true -j 4 --timeout 60 -- --release || [ $? = 2 ]      # 2: survivors, they are in the report
+      - uses: actions/download-artifact@v4
+        with: { name: bin, path: verify/bin }
+      - run: chmod +x bin/* && echo "$PWD/bin" >> $GITHUB_PATH
+      - run: ${{ matrix.run }}
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "${{ matrix.part }}", path: "verify/cases\n/tmp/whole-*.ron\nmutants.out/*.txt\nverify/mutants.out/*.txt" }
+        with: { name: "deep-${{ strategy.job-index }}", path: "verify/cases\n/tmp/whole-*.ron\nmutants.out/*.txt\nverify/mutants.out/*.txt" }

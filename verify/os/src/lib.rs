@@ -6,6 +6,12 @@ mod posix;
 mod sqlite;
 mod standard;
 mod win;
+use std::sync::LazyLock;
+
+/// What to print. Looked up once: that took a sixth of the time.
+pub static CALLS: LazyLock<bool> = LazyLock::new(|| std::env::var("CALLS").is_ok());
+pub static TALK: LazyLock<bool> = LazyLock::new(|| std::env::var("TALK").is_ok());
+pub static SYNCS: LazyLock<bool> = LazyLock::new(|| std::env::var("SYNCS").is_ok());
 
 pub use sqlite::database;
 pub use standard::{fs, thread, time};

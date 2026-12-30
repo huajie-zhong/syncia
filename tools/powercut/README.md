@@ -11,3 +11,5 @@ Checks that one flush per batch is enough on Windows' file system, before Syncia
 - `vm.py` installs and drives the Windows VM. `disks.ps1`, `setup.ps1` and `autounattend.xml` run inside it.
 
 Run `vm.py` without arguments for its commands. The planted bugs (`noflush`, `early`, `novoid`, and `newfile` on NTFS) must be found, or a clean result means nothing.
+
+**Linux needs no VM:** `linux.py` records the writes of a loop device on ext4 and checks Syncia itself on 40 cuts in 15 seconds. GitHub runs it on every push. `flush` and `flush_packs` left out are found; `harden` and `flush_records` are not on ext4, where any flush also writes the renames before it.

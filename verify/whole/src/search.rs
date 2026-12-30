@@ -1,5 +1,6 @@
 //! Finds cases that go wrong, and makes them small.
-use crate::world::{run, Case, How, Name, Op, Op::*};
+use crate::world::{play, run, Case, How, Name, Op, Op::*, Outcome, CUTS, READS};
+use std::collections::{hash_map::Entry, HashMap};
 
 pub struct Dice(pub u64);
 impl Dice {
@@ -83,50 +84,80 @@ fn stories() -> Vec<Vec<(u32, Op)>> {
         vec![save(0, "a", How::Over), (Q, Open { l: 1, p: "a", kind: false }), save(0, "a", How::New), (Q, Close { l: 1 })],
     ]
 }
-/// These calls change nothing.
-const READS: &[&str] = &["boot", "canonicalize", "clone", "exists", "info", "list", "lock", "metadata", "name", "open", "read", "stat", "watch"];
 /// Every story on every pair of systems, and before every call: the program ends (if the call changes something, as
 /// otherwise the disk is the same as after the one before), the power fails and leaves this or that, or the call fails.
 /// `others`: not a fault then, but a person or program does something on either laptop with the file or folder that the
-/// story is about, or the network goes.
-pub fn every(others: bool) -> Vec<Case> {
-    let mut out = vec![];
+/// story is about, or the network goes. A case that cannot differ from one before it is left out:
+/// what a person does on a laptop only matters again once Syncia looked at the folder there, or took another step; a
+/// power cut only if the disk after it is another one; the end of the program only if the disk is. The second list has what
+/// was left out, each with the number of the case that stands for it: `alike` compares them.
+pub fn every(others: bool, seed: u64) -> (Vec<Case>, Vec<(usize, Case)>) {
+    let (mut out, mut left) = (vec![], vec![]);
     for steps in stories() { for windows in [[false, false], [true, true]] {
-        let case = Case { windows, steps: steps.clone(), seed: 0 };
+        let case = Case { windows, steps: steps.clone(), seed };
         out.push(case.clone());
         let (p, dir) = steps.iter().rev().find_map(|s| match s.1 { Save { p, .. } | Delete { p, .. } | Open { p, .. } => Some(p), _ => None }).map_or(("a", "d"), |p| (p, if p.contains('/') { "d" } else { p }));
-        let Ok(o) = run(&case, false) else { continue };
+        let Ok(o) = play(&case, false, true) else { continue };
+        let mut seen = HashMap::new();
         let changes: Vec<bool> = o.log.iter().map(|c| !READS.contains(&c.1)).collect();
         for (at, &(l, _)) in o.log.iter().enumerate() {
             // The last step that came before this call.
             let i = o.steps.iter().rposition(|&s| s <= at).map_or(0, |i| i + 1);
-            let after = (at - i.checked_sub(1).map_or(0, |i| o.steps[i])) as u32;
-            let mut two = |op, then: Option<Op>| {
+            let after = (at + 1 - i.checked_sub(1).map_or(0, |i| o.steps[i])) as u32;
+            let (mark, cuts) = o.marks[at];
+            // `key`: what else it depends on.
+            let mut add = |key: [u64; 4], op: Op, then: Option<Op>| {
                 let mut c = case.clone();
                 if let Some(next) = c.steps.get_mut(i).filter(|s| s.0 != u32::MAX) { next.0 = next.0.saturating_sub(after) }
+                let what = match (&op, &then) { (Power { .. }, None) => String::new(), _ => format!("{op:?} {then:?}") };
+                let key = (mark.turn, l, key, what);
                 c.steps.splice(i..i, [(after, op)].into_iter().chain(then.map(|op| (u32::MAX, op))));
-                out.push(c)
+                match seen.entry(key) { Entry::Occupied(e) => left.push((*e.get(), c)), Entry::Vacant(e) => { e.insert(out.len()); out.push(c) } }
             };
-            let mut add = |op| two(op, None);
+            let (at64, disk) = (at as u64, [mark.disk, mark.seen]);
             if others {
-                // Before calls that only read, the same as before the next one that changes something, but for the reader itself.
-                for l in 0..2 { for op in [Save { l, p, how: How::Over }, Save { l, p, how: How::New }, Delete { l, p }, Move { l, p, to: "c" }, Open { l, p, kind: false }, Shut { l, p: dir }] { add(op) } }
-                if p.contains('/') { for l in 0..2 { add(Aside { l, p: dir }) } }
-                add(Wipe { l });
-                for op in [Cut, Hush, Sleep { l, seconds: 100 }, Clock { l, seconds: -28_800 }, Clock { l, seconds: 28_800 }] { add(op) }
+                for l in 0..2 {
+                    let key = [mark.folder[l].0, mark.folder[l].1, 0, 0];
+                    for op in [Save { l, p, how: How::Over }, Save { l, p, how: How::New }, Delete { l, p }, Move { l, p, to: "c" }, Open { l, p, kind: false }, Shut { l, p: dir }] { add(key, op, None) }
+                    if p.contains('/') { add(key, Aside { l, p: dir }, None) }
+                }
+                add([at64, 0, 0, 0], Wipe { l }, None);
+                for op in [Cut, Hush, Sleep { l, seconds: 100 }] { add([0; 4], op, None) }
+                for seconds in [-28_800, 28_800] { add([mark.folder[l].0, mark.disk, 0, 0], Clock { l, seconds }, None) }
                 continue
             }
-            add(Fail { l });
+            add([at64, 0, 0, 0], Fail { l }, None);
             if changes[at] {
-                add(Kill { l });
-                for names in [0, 4, 8] { for blocks in [0, 8] { add(Power { l, names, blocks }) } }
+                add([disk[0], disk[1], 0, 0], Kill { l }, None);
+                for (i, (names, blocks)) in CUTS.into_iter().enumerate() {
+                    // The first of these six that leaves this disk.
+                    let i = cuts[..i].iter().position(|c| *c == cuts[i]).unwrap_or(i);
+                    if CUTS[i] == (names, blocks) { add([cuts[i], mark.seen, 0, 0], Power { l, names, blocks }, None) }
+                }
                 // The next run does not know what this one wrote, and says that all is done. Then the power fails.
-                two(Restart { l }, Some(Power { l, names: 8, blocks: 0 }));
-                for op in [Fail { l }, Kill { l }] { for (names, blocks) in [(8, 0), (0, 8)] { two(op.clone(), Some(Power { l, names, blocks })) } }
+                add([disk[0], disk[1], cuts[4], 0], Restart { l }, Some(Power { l, names: 8, blocks: 0 }));
+                for (names, blocks, i) in [(8, 0, 4), (0, 8, 1)] {
+                    add([at64, 0, 0, 0], Fail { l }, Some(Power { l, names, blocks }));
+                    add([disk[0], disk[1], cuts[i], 0], Kill { l }, Some(Power { l, names, blocks }))
+                }
             }
         }
     } }
-    out
+    (out, left)
+}
+/// Whether a case that was left out goes exactly as the one that stands for it: the same end, and the same calls of each
+/// laptop, all or, if the program ended there, from then on. Only for `seed` 1, whose clock never says the same
+/// twice, as otherwise a few µs decide in which tick of the clock something falls.
+pub fn alike(a: &Case, b: &Case) -> bool {
+    let i = (0..a.steps.len()).find(|&i| a.steps[i] != b.steps[i]).unwrap();
+    match [a, b].map(|c| run(c, false)) {
+        [Err(a), Err(b)] => kind(&a) == kind(&b),
+        [Ok(a), Ok(b)] => (0..2).all(|l| {
+            let calls = |o: &Outcome, from: usize| o.log[from..].iter().filter(|c| c.0 == l && c.1 != "off").map(|c| c.1).collect::<Vec<_>>();
+            calls(&a, 0) == calls(&b, 0) || calls(&a, a.steps[i]) == calls(&b, b.steps[i])
+        }),
+        _ => false,
+    }
 }
 /// One of the cases of `every`, and a second fault soon after the first: in the repair, most of the time.
 pub fn twice(all: &[Case], seed: u64) -> Case {
@@ -141,7 +172,7 @@ pub fn twice(all: &[Case], seed: u64) -> Case {
         let at = d.one(&calls);
         let l = o.log[at].0;
         let j = o.steps.iter().rposition(|&s| s <= at).map_or(0, |j| j + 1);
-        let after = (at - o.steps[j - 1]) as u32;
+        let after = (at + 1 - o.steps[j - 1]) as u32;
         if let Some(next) = case.steps.get_mut(j).filter(|s| s.0 != u32::MAX) { next.0 = next.0.saturating_sub(after) }
         let op = match d.roll(5) { 0 => Fail { l }, 1 => Kill { l }, _ => Power { l, names: d.one(&[0, 4, 8]), blocks: d.one(&[0, 4, 8]) } };
         case.steps.insert(j, (after, op));

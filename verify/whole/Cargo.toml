@@ -14,4 +14,4 @@ sim-folder-windows = { path = "../windows/folder" }
 postcard = { version = "1", features = ["use-std"] }
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "0.1", default-features = false, features = ["override"] }

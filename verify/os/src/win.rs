@@ -86,6 +86,7 @@ pub unsafe fn NtFlushBuffersFileEx(h: HANDLE, _: u32, _: *const c_void, _: u32, 
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn ReadDirectoryChangesW(h: HANDLE, buffer: *mut c_void, bytes: u32, _: BOOL, _: u32, _: *mut u32, _: *mut OVERLAPPED, _: Option<unsafe extern "system" fn()>) -> BOOL {
     ok(call("watch", |c, _| {
+        c.noted();
         let node = c.open.get(&id(h)).ok_or(Code::Broken)?.node;
         if c.path(node).is_none() { return Err(Code::Access) }
         let r = c.reports.entry(id(h)).or_insert_with(|| Reports { dirs: [(node, 0)].into(), ..Reports::default() });
@@ -98,7 +99,7 @@ pub unsafe fn ReadDirectoryChangesW(h: HANDLE, buffer: *mut c_void, bytes: u32, 
 /// # Safety
 /// None is needed.
 pub unsafe fn CancelIoEx(h: HANDLE, _: *const OVERLAPPED) -> BOOL {
-    kernel::computer(me(), |c, _| if let Some(r) = c.reports.get_mut(&id(h)) {
+    kernel::computer(me(), |c, _| if let (_, Some(r)) = (c.noted(), c.reports.get_mut(&id(h))) {
         r.answer = match std::mem::replace(&mut r.answer, Answer::Gone) { Answer::Open => Answer::Gone, Answer::Late(x) | Answer::Seen(x) => Answer::Seen(x), Answer::Gone => Answer::Gone }
     });
     1
@@ -108,6 +109,7 @@ pub unsafe fn CancelIoEx(h: HANDLE, _: *const OVERLAPPED) -> BOOL {
 pub unsafe fn GetOverlappedResult(h: HANDLE, _: *const OVERLAPPED, n: *mut u32, _: BOOL) -> BOOL {
     let r = kernel::computer(me(), |c, _| {
         if c.off { return Err(5) }
+        c.noted();
         let Some(r) = c.reports.get_mut(&id(h)) else { return Err(5) };
         // The folder itself is gone.
         match &r.answer {

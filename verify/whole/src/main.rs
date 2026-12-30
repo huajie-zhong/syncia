@@ -19,12 +19,15 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::panic::set_hook(Box::new(|p| if std::env::var("CALLS").is_ok() || p.location().is_none_or(|l| !l.file().contains("local/src")) { println!("{p}") }));
     let bad = match args.iter().map(|s| s.as_str()).collect::<Vec<_>>()[..] {
-        ["find", seconds] => { let s = seconds.parse().unwrap(); if random(s, 7, 1) == 1 { 1 } else { every(false, 4 * s, 1) | every(true, 4 * s, 1) } }
+        ["find", seconds] => { let s = seconds.parse().unwrap(); if random(s, 7, 1) == 1 { 1 } else { every(false, 4 * s, 1, (0, 1)) | every(true, 4 * s, 1, (0, 1)) } }
         ["near"] => near(u32::MAX),
         ["near", most] => near(most.parse().unwrap()),
-        ["every"] => every(false, u64::MAX, u32::MAX),
-        ["others"] => every(true, u64::MAX, u32::MAX),
-        ["others", seconds] => every(true, seconds.parse().unwrap(), u32::MAX),
+        ["every"] => every(false, u64::MAX, u32::MAX, (0, 1)),
+        ["others"] => every(true, u64::MAX, u32::MAX, (0, 1)),
+        // `2/8`: the third of eight parts, for several machines.
+        [what, part] if matches!(what, "every" | "others") && part.contains('/') => { let (i, of) = part.split_once('/').unwrap(); every(what == "others", u64::MAX, u32::MAX, (i.parse().unwrap(), of.parse().unwrap())) }
+        ["others", seconds] => every(true, seconds.parse().unwrap(), u32::MAX, (0, 1)),
+        ["alike", seconds, seed] => alike(seconds.parse().unwrap(), seed.parse().unwrap()),
         ["twice", seconds, seed] => twice(seconds.parse().unwrap(), seed.parse().unwrap()),
         ["random", seconds] => random(seconds.parse().unwrap(), 0, u32::MAX),
         ["random", seconds, seed] => random(seconds.parse().unwrap(), seed.parse().unwrap(), u32::MAX),
@@ -45,13 +48,13 @@ fn random(seconds: u64, first: u64, most: u32) -> i32 {
     let start = Instant::now();
     all(&format!("{first}"), most, |n| (start.elapsed() < Duration::from_secs(seconds)).then(|| search::random((first << 32) + n)))
 }
-fn every(others: bool, seconds: u64, most: u32) -> i32 {
+fn every(others: bool, seconds: u64, most: u32, (part, of): (u64, u64)) -> i32 {
     let start = Instant::now();
-    let cases = search::every(others);
+    let cases = search::every(others, 0).0;
     println!("{} cases", cases.len());
     let len = cases.len() as u64;
     // Not one story after the other: 7919 is prime, so each comes once.
-    all(if others { "others" } else { "every" }, most, |n| (n < len && start.elapsed().as_secs() < seconds).then(|| cases[(n * 7919 % len) as usize].clone()))
+    all(if others { "others" } else { "every" }, most, |n| { let n = part + n * of; (n < len && start.elapsed().as_secs() < seconds).then(|| cases[(n * 7919 % len) as usize].clone()) })
 }
 /// The kept cases, with each step a few calls earlier or later: the calls change with the code, and the case with them.
 fn near(most: u32) -> i32 {
@@ -66,9 +69,26 @@ fn near(most: u32) -> i32 {
     cases.sort_by_key(|c| c.0);
     all("near", most, |n| cases.get(n as usize).map(|c| c.1.clone()))
 }
+/// Looks at some of the cases that `every` and `others` leave out.
+fn alike(seconds: u64, seed: u64) -> i32 {
+    let start = Instant::now();
+    let (n, bad) = (AtomicU64::new(0), AtomicU64::new(0));
+    for others in [false, true] {
+        let (all, left) = search::every(others, 1);
+        println!("{} cases, {} more are left out", all.len(), left.len());
+        let limit = start.elapsed().as_secs() + seconds / 2;
+        std::thread::scope(|s| for t in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) as u64 { let (all, left, n, bad) = (&all, &left, &n, &bad); s.spawn(move || { let mut d = search::Dice(seed << 8 | t); while start.elapsed().as_secs() < limit {
+            let (i, case) = &left[d.roll(left.len() as u64) as usize];
+            n.fetch_add(1, Ordering::Relaxed);
+            if !search::alike(&all[*i], case) && bad.fetch_add(1, Ordering::Relaxed) < 20 { println!("NOT ALIKE: {}\n           {}", ron::to_string(&all[*i]).unwrap(), ron::to_string(case).unwrap()) }
+        } }); })
+    }
+    println!("{n:?} compared, {bad:?} differ");
+    (bad.into_inner() > 0) as i32
+}
 fn twice(seconds: u64, seed: u64) -> i32 {
     let start = Instant::now();
-    let cases = search::every(false);
+    let cases = search::every(false, 0).0;
     all(&format!("twice-{seed}"), u32::MAX, |n| (start.elapsed().as_secs() < seconds).then(|| search::twice(&cases, (seed << 32) + n)))
 }
 /// Stops after `most` findings.

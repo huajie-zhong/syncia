@@ -47,6 +47,8 @@ pub struct Judge {
     pub cut: bool,
     /// So many versions there were when it was quiet the last time.
     old: usize,
+    /// Files with the same content that may be run now, or the like, since then: that arrives as a change too.
+    pub kinds: [BTreeSet<String>; 2],
     /// Syncia did not run here, or could not. What a person does then comes before it knows what it had put in place.
     pub unsure: [bool; 2],
     /// Something cannot be read. If Syncia is also interrupted then, it may ask.
@@ -79,7 +81,7 @@ impl Judge {
         for &i in &self.shown[l] { let v = &self.all[i]; if !v.over && !v.gone && !self.replaced[l].contains(&i) && !self.vague.contains(&v.path) && !self.cut && files.get(&v.path) != v.text.as_ref() && self.broken.is_none() {
             self.broken = Some(format!("VANISHED: {:?} of {} on laptop {l}, and nobody did that", v.text.as_ref().unwrap(), v.path))
         } }
-        self.old = self.all.len(); self.seen(l, files) }
+        self.old = self.all.len(); self.kinds = Default::default(); self.seen(l, files) }
     /// Laptop `l` shows this now.
     pub fn seen(&mut self, l: usize, files: &Files) { for (p, t) in files { if let Some(v) = self.find(p, t) { self.shown[l].insert(v); } } }
     /// Both laptops are done, and both say so. Each version that both have shown is safe now: at least on one of them, and what came from the
@@ -138,7 +140,7 @@ impl Judge {
         for (which, now) in [(l, own), (2, left)].into_iter().take(which) { for &i in &self.safe[which] { let v = &self.all[i]; let t = v.text.as_ref().unwrap(); if (if which == 2 { !v.over } else { !self.own_over[l].contains(&i) }) && was.contains(t) && !now.contains(t) && self.broken.is_none() { self.broken = Some(format!("LOST: the power cut on laptop {l} took {t:?} of {}, which was safe {}", v.path, if which == 2 { "on one of them" } else { "there" })) } } }
     }
     /// The other laptop changed it at the same time. If a person moves it in the moment when that arrives, it may count as before or after.
-    pub fn racing(&self, l: usize, path: &str) -> bool { self.all.iter().enumerate().any(|(i, v)| v.path == path && v.by != l && !self.shown[l].contains(&i) && (i >= self.old || !v.over)) }
+    pub fn racing(&self, l: usize, path: &str) -> bool { self.all.iter().enumerate().any(|(i, v)| v.path == path && v.by != l && !self.shown[l].contains(&i) && (i >= self.old || !v.over)) || self.kinds[1 - l].contains(path) }
     /// Syncia fails or ends on `l`, before it knows what a person did just now.
     pub fn stops(&mut self, l: usize) { self.unsure[l] = true; self.cut |= self.shut; for v in &self.all[self.old..] { if v.by == l { self.vague.insert(v.path.clone()); } } }
     /// These are not there just now, because Syncia replaces them. `arriving`: also those that never were there.

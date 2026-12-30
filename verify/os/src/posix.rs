@@ -83,7 +83,7 @@ impl FileExt for File {
 pub fn set_lease(fd: i32, what: i32, lease: i32) -> i32 {
     let id = fd as u32;
     let r = if what == libc::F_GETLEASE {
-        Ok(kernel::computer(me(), |c, _| if c.open.get(&id).is_some_and(|h| h.lease == Some(true)) { libc::F_RDLCK } else { libc::F_UNLCK }))
+        Ok(kernel::computer(me(), |c, _| { c.noted(); if c.open.get(&id).is_some_and(|h| h.lease == Some(true)) { libc::F_RDLCK } else { libc::F_UNLCK } }))
     } else if lease == libc::F_UNLCK {
         kernel::computer(me(), |c, _| { let _ = c.lease(id, false); });
         Ok(0)
@@ -118,6 +118,7 @@ pub mod inotify {
         pub fn next(&mut self) -> Result<Event> {
             kernel::computer(self.at.m, |c, _| {
                 if c.off { return Err(Errno::IO) }
+                c.noted();
                 let r = c.reports.get_mut(&self.whose).ok_or(Errno::IO)?;
                 if !r.queue.is_empty() {
                     let r = r.queue.remove(0);

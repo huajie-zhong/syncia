@@ -6,12 +6,13 @@
 |---|---|
 | `cargo run --release -p whole -- cases` | all kept cases, 1 s. Each once showed a mistake, real or planted |
 | `cargo run --release -p whole -- random 60 [seed]` | random cases on all processors, about 200 a second. What goes wrong is made small and saved in the folder for temporary files |
-| `cargo run --release -p whole -- every` | nine small stories on two Windows and on two Linux laptops, and before every single call of each: the call fails, the program ends, or the power fails in one of six ways; also a power cut after a failed call, a crash or an orderly end. 127,620 cases |
-| `cargo run --release -p whole -- near [most]` | every kept case again, with each of its steps up to 60 calls earlier or later. 4,000 cases, 1 min |
+| `cargo run --release -p whole -- every` | nine small stories on two Windows and on two Linux laptops, and before every single call of each: the call fails, the program ends, or the power fails in one of six ways; also a power cut after a failed call, a crash or an orderly end. 87,000 cases, 4 min. `every 0/2`: the first half, for several machines |
+| `cargo run --release -p whole -- near [most]` | every kept case again, with each of its steps up to 60 calls earlier or later. 6,000 cases, 12 s |
 | `… -- twice 120 [seed]` | one of the cases of `every`, and a second fault soon after the first, most of the time in the repair |
-| `… -- others` | the same stories, and before every call one of 18 things that a person, a program, the clock or the network does. 450,000 cases |
+| `… -- others` | the same stories, and before every call one of 18 things that a person, a program, the clock or the network does. 145,000 cases, 6 min. Also in parts |
+| `… -- alike 60 [seed]` | `every` and `others` leave out 465,000 cases that cannot differ from one they run: a person's save matters again only once Syncia looked at the folder, a power cut only if the disk after it is another one. This compares pairs of them, call by call |
 | `TALK=1 cargo run --release -p whole -- case <file>` | one case, step by step. `CALLS=1`: also every call to the system |
-| `python3 verify/whole/mistakes.py [seconds]` | puts 34 real mistakes back in, one at a time. Most are shown by a kept case at once; for the others, how long the search needs |
+| `python3 verify/whole/mistakes.py [seconds]` | puts 36 real mistakes back in, one at a time. Most are shown by a kept case at once; for the others, how long the search needs |
 
 ## How it works
 

@@ -80,7 +80,7 @@ impl Disk {
     pub fn drop_packs(&mut self, no: u64) { self.packs.retain(|p| p.0.no > no) }
     fn has(&self, c: u8) -> bool { self.files.values().any(|b| b.c == c) || self.packs.iter().any(|p| p.0.items.iter().any(|i| text(i.version()) == c)) }
 }
-fn sig(b: Blob) -> Sig { Sig { size: 0, modified: b.n as i64, changed: b.n as i64, file: 0 } }
+fn sig(b: Blob) -> Sig { Sig { size: 1, modified: b.n as i64, changed: b.n as i64, file: 0 } }
 
 /// What can happen inside a synchronization, just before its k-th operation.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub enum Fault { Cut, Busy { l: usize, p: usize }, Open { l: usize, p: usize }, Late, Power { l: usize, files: u8, db: u8, torn: bool }, Save { l: usize, p: usize, act: Act } }

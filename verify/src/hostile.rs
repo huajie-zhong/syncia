@@ -158,7 +158,7 @@ impl World {
             if !self.off.contains("only-loss") && self.old_disk != [true; 2] && !card && now.contains(&c) && why.iter().any(|w| BY.contains(w)) && !self.maybe.contains(&c) { return Some(format!("version {c} is back, although it was {}", why.join(", "))) } } None
     }
 }
-fn sig(b: Blob) -> Sig { Sig { size: 0, modified: b.n, changed: b.n, file: 0 } }
+fn sig(b: Blob) -> Sig { Sig { size: 1, modified: b.n, changed: b.n, file: 0 } }
 impl Lap<'_> {
     /// Whether the program that has the file open lets it be moved: always or never, as `move-back` says.
     fn stuck(&mut self, from: &At) -> bool {

@@ -29,7 +29,7 @@ The core is only as good as the answers it gets. [`calls/`](calls/src/main.rs) c
 | `cargo run --release -- deep 28800` | overnight | every order in six themes, then the old random search. A baseline, not a milestone |
 | `cargo run --release --example second -- correct 20000000 <seed>` | 10–15 min | the same protocol, searched by Proptest |
 
-GitHub runs the tests, `quick` and the small specification on every push that touches `core/` or `verify/`, and the rest weekly or by hand (weekly only once the workflow is on the default branch). The overnight run is meant for a laptop: on GitHub it would use up the free minutes.
+GitHub runs all that can be tried one by one on every push, in parallel jobs (`.github/workflows/verify.yml`): the tests, `quick`, the small specification, the proofs, `verify/whole` with every fault before every call, and Linux power cuts. The long random searches and the planted mistakes run weekly or by hand.
 
 A finding on the correct protocol is made small, without turning into a different kind of failure, and saved in `cases/`. Every case must pass on the correct protocol and must still catch its mistake, so it is a regression test from then on. Same seed, same runs.
 

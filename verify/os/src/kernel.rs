@@ -88,7 +88,7 @@ impl Write {
 }
 impl Content {
     fn write(&mut self, w: Write) { w.play(&mut self.now); self.pending.push(w) }
-    fn settle(&mut self, n: usize) { for w in self.pending.drain(..n) { w.play(&mut self.safe) } self.handed -= n.min(self.handed); if self.pending.is_empty() { self.safe.clone_from(&self.now) } }
+    fn settle(&mut self, n: usize) { for w in self.pending.drain(..n) { w.play(&mut self.safe) } self.handed -= n.min(self.handed); }
 }
 
 pub const READ: u8 = 1;
@@ -167,6 +167,9 @@ pub struct Computer {
     pub slept: i64,
     /// So many ns its clock is wrong. Files get such times.
     pub wrong: i64,
+    /// How often anything looked at or changed something in the folder `counted` or below, or looked for reports.
+    pub counted: Option<u64>,
+    pub count: std::cell::Cell<u64>,
 }
 pub const TOP: u64 = 1;
 
@@ -177,10 +180,13 @@ impl Computer {
     pub fn new(windows: bool) -> Self {
         let top = Node { what: What::Dir(BTreeMap::new()), len: 0, mode: 0o755, mine: true, modified: 0, changed: 0, born: 0, device: 1, away: false };
         let nodes: Nodes = [(TOP, Rc::new(top))].into();
-        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0, wrong: 0 }
+        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0, wrong: 0, counted: None, count: Default::default() }
     }
-    pub fn node(&self, id: u64) -> &Node { &self.nodes[&id] }
-    fn edit(&mut self, id: u64) -> &mut Node { Rc::make_mut(self.nodes.get_mut(&id).unwrap()) }
+    pub fn node(&self, id: u64) -> &Node { self.note(id); &self.nodes[&id] }
+    /// Something looked at the reports or a lease.
+    pub(crate) fn noted(&self) { self.count.set(self.count.get() + 1) }
+    fn note(&self, id: u64) { if self.counted.is_some_and(|top| self.under(id, top)) { self.noted() } }
+    fn edit(&mut self, id: u64) -> &mut Node { self.note(id); Rc::make_mut(self.nodes.get_mut(&id).unwrap()) }
     pub fn dir(&self, id: u64) -> Res<&BTreeMap<Vec<u8>, u64>> { match &self.node(id).what { What::Dir(d) => Ok(d), _ => Err(NotDir) } }
     /// Names were changed: a step of the journal.
     fn log(&mut self) { self.journal.push(self.nodes.clone()) }
@@ -223,6 +229,7 @@ impl Computer {
     }
     /// From the top; `None` if it has no name any more.
     pub fn path(&self, id: u64) -> Option<Vec<u8>> {
+        self.note(id);
         let (mut at, mut out) = (id, vec![]);
         while at != TOP { let (dir, name) = self.parent(at)?; out = [b"/", &name[..], &out].concat(); at = dir }
         Some(out)
@@ -253,6 +260,7 @@ impl Computer {
         (n.modified, n.changed) = (t, t);
     }
     pub fn watch(&mut self, id: u32, dir: u64) -> Res<i32> {
+        self.noted();
         if !matches!(self.node(dir).what, What::Dir(_)) { return Err(NotDir) }
         if !self.may(dir, 4) { return Err(Access) }
         let most = self.most_dirs;
@@ -289,6 +297,7 @@ impl Computer {
     pub fn close(&mut self, id: u32) {
         self.reports.remove(&id);
         let Some(h) = self.open.remove(&id) else { return };
+        self.note(h.node); // others may move it now
         if h.late { self.report_node(h.node, How::Written) }
         if h.access & WRITE != 0 { self.report_node(h.node, How::Closed) }
         self.reap(h.node)
@@ -301,6 +310,7 @@ impl Computer {
     }
     pub fn lease(&mut self, id: u32, on: bool) -> Res<()> {
         let h = self.open.get(&id).ok_or(Broken)?.clone();
+        self.note(h.node);
         if on {
             if matches!(self.node(h.node).what, What::Dir(_)) { return Err(Invalid) }
             if !self.node(h.node).mine { return Err(Access) }
@@ -525,16 +535,34 @@ impl Computer {
     }
     /// Nothing is under way any more: for the start of a run.
     pub fn settle(&mut self) { self.flush_all(); self.journal = vec![self.nodes.clone()]; self.flushed = 0 }
+    /// Two disks with the same number hold the same, with the same times.
+    pub fn looks(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        for (id, n) in &self.nodes {
+            (id, n.len, n.mode, n.mine, n.modified, n.changed, n.born, n.device, n.away).hash(&mut h);
+            match &n.what { What::File(c) => self.content[c].now.hash(&mut h), What::Dir(d) => d.hash(&mut h), What::Link(to) => to.hash(&mut h) }
+        }
+        h.finish()
+    }
     /// How many states of the names a power cut could leave.
     pub fn states(&self) -> usize { self.journal.len() }
     /// The power goes. `names`: which of these states; `keep` says for each block that was not flushed whether it is there.
     pub fn cut(&mut self, names: usize, mut keep: impl FnMut() -> bool) {
         self.nodes = self.journal.swap_remove(names);
-        let nodes = std::mem::take(&mut self.nodes);
+        let mut nodes = std::mem::take(&mut self.nodes);
         let mut content = std::mem::take(&mut self.content);
-        for n in nodes.values() { if let What::File(id) = n.what {
+        for n in nodes.values_mut() { if let What::File(id) = n.what {
             let c = content.remove(&id).unwrap();
             let mut left = c.safe;
+            // ext4 chooses blocks for new content only when it writes it, seconds later. Until then the file is on the disk with its
+            // old length, even if it was renamed since.
+            if !self.windows && !c.pending.is_empty() && n.len > left.len() as u64 && !keep() {
+                let n = Rc::make_mut(n);
+                n.len = left.len() as u64;
+                self.content.insert(id, Content { now: left.clone(), safe: left, ..Content::default() });
+                continue
+            }
             for w in &c.pending { match w {
                 Write::Len(_) => { let _ = keep(); w.play(&mut left) }
                 // ext4 writes the content of a file that grew before it writes the new length.

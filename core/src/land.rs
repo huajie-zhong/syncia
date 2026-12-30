@@ -304,9 +304,19 @@ impl Engine {
         }
         for at in rest {
             // The list of paths stays as long as an old file needs it.
-            if !matches!(at, At::Ready(no) if stay.contains(&no)) {
-                env.remove(&at)?
+            if matches!(at, At::Ready(no) if stay.contains(&no)) {
+                continue;
             }
+            // A new file that found no place after a power cut, and is named in a question: the other laptop may lose it too.
+            if let At::New(no, i) = &at {
+                let path = env.ready_paths(*no)?.get(*i as usize).cloned();
+                let hash = env.look(&at)?.map(|s| s.hash);
+                if path.as_ref().zip(hash).is_some_and(|(path, hash)| env.row(path).lost.contains(&hash)) {
+                    env.keep(&at, path.as_ref())?;
+                    continue;
+                }
+            }
+            env.remove(&at)?
         }
         Ok(())
     }
@@ -341,6 +351,11 @@ impl Engine {
             || env.had(path, &hash)
             || draft.is_some_and(|d| d.had(env, path, &hash))
             || env.look(&At::Live(path.clone()))?.map(|s| s.hash) == Some(hash);
+        // After a power cut, one whose content was not on the disk yet is there, but empty. No version is lost with that.
+        if !known && env.crashed() && env.stat(old)?.is_some_and(|s| s.size == 0) {
+            env.keep(old, Some(path))?;
+            return Ok(None);
+        }
         Ok((!known).then_some(hash))
     }
     /// Such a save is named in a question.

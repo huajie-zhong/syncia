@@ -108,6 +108,8 @@ struct Now {
     /// Which laptop called what, and after how many calls each step came.
     log: Vec<(usize, &'static str)>,
     begun: Vec<usize>,
+    marks: Vec<(Mark, [u64; 6])>,
+    turns: usize,
     trace: bool,
     quiet: bool,
     /// It goes on and on.
@@ -123,13 +125,14 @@ fn dir(c: &mut Computer, path: &str, now: i64) -> Result<u64, Code> {
 fn split(p: &str) -> (&str, &str) { p.rsplit_once('/').unwrap_or(("", p)) }
 fn full(p: &str) -> String { format!("{ROOT}/{p}") }
 /// All files below a folder.
-fn files(c: &Computer, top: &str) -> Files {
+fn files(c: &Computer, top: &str) -> Files { files_if(c, top, |_| true) }
+fn files_if(c: &Computer, top: &str, wanted: impl Fn(&str) -> bool) -> Files {
     let mut out = Files::new();
     let Ok(top) = c.find(TOP, top.as_bytes(), true) else { return out };
     let mut left = vec![(String::new(), top)];
     while let Some((at, n)) = left.pop() {
         let Ok(all) = c.dir(n) else { continue };
-        for (name, &id) in all { let path = if at.is_empty() { String::from_utf8_lossy(name).into_owned() } else { format!("{at}/{}", String::from_utf8_lossy(name)) }; match &c.node(id).what { kernel::What::Dir(_) => left.push((path, id)), kernel::What::Link(to) if to == ASIDE => if let Ok(id) = c.find(TOP, ASIDE, true) { left.push((path, id)) }, _ if path.ends_with("~.swp") => {} _ => { out.insert(path, text(c, id)); } } }
+        for (name, &id) in all { let path = if at.is_empty() { String::from_utf8_lossy(name).into_owned() } else { format!("{at}/{}", String::from_utf8_lossy(name)) }; match &c.node(id).what { kernel::What::Dir(_) => left.push((path, id)), kernel::What::Link(to) if to == ASIDE => if let Ok(id) = c.find(TOP, ASIDE, true) { left.push((path, id)) }, _ if path.ends_with("~.swp") || !wanted(&path) => {} _ => { out.insert(path, text(c, id)); } } }
     }
     out
 }
@@ -158,13 +161,13 @@ fn long(text: &str) -> String { let mut s = String::new(); while s.len() <= LARG
 /// The person's folder, also while it is somewhere else.
 fn own(c: &Computer) -> Files { files(c, if c.find(TOP, AWAY.as_bytes(), true).is_ok() { AWAY } else { ROOT }) }
 fn everywhere(c: &Computer) -> BTreeSet<String> {
-    let own = files(c, BESIDE).into_iter().filter(|(p, _)| p.starts_with("history/") || p.starts_with("work/") || p.starts_with("large/")).map(|x| x.1);
+    let own = files_if(c, BESIDE, |p| p.starts_with("history/") || p.starts_with("work/") || p.starts_with("large/")).into_values();
     files(c, ROOT).into_values().chain(files(c, AWAY).into_values()).chain(files(c, OTHER).into_values()).chain(files(c, "home/aside").into_values()).chain(own).collect()
 }
 
 /// Every version on laptop `l`, and every one on either.
 fn left_on(l: usize) -> (BTreeSet<String>, BTreeSet<String>) {
-    let left = (0..2).flat_map(|m| computer(m, |c, _| if m == l { everywhere(c) } else { let mut all = files(c, BESIDE); all.retain(|p, _| p.starts_with("history/") || p.ends_with(".old")); all.into_values().chain([ROOT, AWAY, OTHER, "home/aside"].iter().flat_map(|t| files(c, t).into_values())).collect() })).collect();
+    let left = (0..2).flat_map(|m| computer(m, |c, _| if m == l { everywhere(c) } else { files_if(c, BESIDE, |p| p.starts_with("history/") || p.ends_with(".old") || p.ends_with(".new")).into_values().chain([ROOT, AWAY, OTHER, "home/aside"].iter().flat_map(|t| files(c, t).into_values())).collect() })).collect();
     (computer(l, |c, _| everywhere(c)), left)
 }
 
@@ -219,7 +222,8 @@ impl Now {
             Runnable { l, p } | Foreign { l, p } => {
                 if matches!(op, Runnable { .. }) && computer(1 - l, |c, _| c.windows) { return Err(Code::Invalid) } // such a pair is refused
                 computer(l, |c, now| { let n = c.find(TOP, full(p).as_bytes(), false)?; if c.windows || !matches!(c.node(n).what, kernel::What::File(_)) { return Err(Code::Invalid) } if matches!(op, Runnable { .. }) { c.rights(n, 0o755, now) } else { c.own(n, false, now); Ok(()) } })?;
-                self.judge.excuse(p) // that is a change too
+                self.judge.excuse(p); // that is a change too
+                self.judge.kinds[l].insert(p.into());
             }
             Delete { l, p } => {
                 let saw = self.saw(l, p).ok_or(Code::NoEntry)?;
@@ -299,8 +303,9 @@ impl Now {
                 self.judge.wipe(l, &here, &before, &own, &left)
             }
             Aside { l, p } => {
-                let here = computer(l, |c, now| { let was = files(c, ROOT); let home = c.find(TOP, b"home", true)?; let n = c.find(TOP, full(p).as_bytes(), true)?; c.dir(n)?; let (d, name) = c.parent(n).unwrap(); if c.child(home, b"aside").is_ok() || matches!(op, Aside { .. }) && linked(c).is_some() { return Err(Code::Exists) } c.rename((d, &name), (home, b"aside"), false, now)?; c.add(d, &name, kernel::What::Link(ASIDE.to_vec()), 0o777, now)?; Ok(was) })?;
+                let mut here = computer(l, |c, now| { let was = files(c, ROOT); let home = c.find(TOP, b"home", true)?; let n = c.find(TOP, full(p).as_bytes(), true)?; c.dir(n)?; let (d, name) = c.parent(n).unwrap(); if c.child(home, b"aside").is_ok() || matches!(op, Aside { .. }) && linked(c).is_some() { return Err(Code::Exists) } c.rename((d, &name), (home, b"aside"), false, now)?; c.add(d, &name, kernel::What::Link(ASIDE.to_vec()), 0o777, now)?; Ok(was) })?;
                 self.aside[l] = p;
+                here.retain(|p, _| !self.judge.racing(l, p));
                 self.judge.stuck(l, p, &here, true);
                 self.judge.shut = true
             }
@@ -324,20 +329,22 @@ impl Now {
 }
 fn deepest(c: &Computer, top: &str) -> Option<u64> { let mut at = c.find(TOP, top.as_bytes(), true).ok()?; loop { let d = c.dir(at).ok()?; match d.values().next() { None => return Some(at), Some(&n) => { c.dir(n).ok()?; at = n } } } }
 
-pub struct Outcome { pub calls: u64, pub seconds: u64, pub log: Vec<(usize, &'static str)>, pub steps: Vec<usize> }
+pub struct Outcome { /** For each call, if asked for. */ pub marks: Vec<(Mark, [u64; 6])>, pub calls: u64, pub seconds: u64, pub log: Vec<(usize, &'static str)>, pub steps: Vec<usize> }
 /// Everything of one case. `Err`: what must never happen.
-pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> {
+pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> { play(case, trace, false) }
+pub fn play(case: &Case, trace: bool, marks: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
-    for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| c.settle()) }
-    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::default(), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], aside: [""; 2], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && std::env::var("TALK").is_ok()), asleep: [None, None], log: vec![], begun: vec![], trace, quiet: false, endless: false }));
+    for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| { c.settle(); if marks { c.counted = c.find(TOP, ROOT.as_bytes(), true).ok() } }) }
+    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::default(), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], aside: [""; 2], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false }));
     let hooked = shared.clone();
     kernel::hook(Some(Rc::new(move |m, name| {
         let mut n = hooked.borrow_mut();
         n.calls += 1;
-        if !n.quiet { n.log.push((m, name)) }
-        if n.trace && std::env::var("CALLS").is_ok() { println!("      {} {m} {name}", n.calls) }
+        if !n.quiet { let off = world(|w| w.all[m].off); n.log.push((m, if off { "off" } else { name })) }
+        if n.trace && *sim_os::CALLS { println!("      {} {m} {name}", n.calls) }
         n.left = n.left.saturating_sub(if n.left == u32::MAX { 0 } else { 1 });
         if !n.quiet { n.due() }
+        if marks && !n.quiet { let mark = Mark::new((n.turns, n.begun.len()), m); let cuts = if READS.contains(&name) { [0; 6] } else { CUTS.map(|(names, blocks)| after(m, names, blocks)) }; n.marks.push((mark, cuts)) }
         if n.calls > 200_000 { n.endless = true; return Verdict::Fail(Code::Broken) }
         if std::mem::take(&mut n.fail[m]) { Verdict::Fail(Code::Broken) } else { Verdict::Go }
     })));
@@ -346,9 +353,39 @@ pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> {
     kernel::hook(None);
     kernel::stop();
     let n = &mut *shared.borrow_mut();
-    let (log, steps) = (std::mem::take(&mut n.log), std::mem::take(&mut n.begun));
-    r.map(|_| Outcome { calls: n.calls, seconds: (world(|w| w.now) - START) as u64 / 1_000_000_000, log, steps })
+    let (log, steps, marks) = (std::mem::take(&mut n.log), std::mem::take(&mut n.begun), std::mem::take(&mut n.marks));
+    r.map(|_| Outcome { marks, calls: n.calls, seconds: (world(|w| w.now) - START) as u64 / 1_000_000_000, log, steps })
 }
+
+/// The power goes: `names` and `blocks` eighths of what was not flushed are on the disk.
+fn cut(c: &mut Computer, names: u8, blocks: u8) {
+    let mut i = blocks as u64;
+    c.cut((c.states() - 1) * names.min(8) as usize / 8, || { i = i.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407 + blocks as u64); (i >> 40) % 8 < blocks as u64 });
+}
+/// These calls change nothing.
+pub const READS: &[&str] = &["off", "boot", "canonicalize", "clone", "exists", "info", "list", "lock", "metadata", "name", "open", "read", "stat", "watch"];
+/// The state before a call, as far as something that happens there can differ from the same before another call.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Mark {
+    /// Steps of the two programs, and of the case. Only between them the network and the other laptop take part.
+    pub turn: (usize, usize),
+    /// How often each laptop's Syncia (or a person) looked at the synced folder there, or changed it, and when Syncia last
+    /// asked the disk for the time: it compares that with the times of files.
+    pub folder: [(u64, u64); 2],
+    /// The disk of the laptop that calls, and what a judge knows of it.
+    pub disk: u64, pub seen: u64,
+}
+impl Mark {
+    fn new(turn: (usize, usize), l: usize) -> Mark {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let folder = world(|w| [0, 1].map(|l| { let c = &w.all[l]; (c.count.get(), c.find(TOP, format!("{BESIDE}/clock").as_bytes(), true).map_or(0, |n| c.node(n).modified as u64)) }));
+        world(|w| { let c = &mut w.all[l]; let was = c.counted.take(); let mut h = DefaultHasher::new(); (own(c), everywhere(c)).hash(&mut h); let m = Mark { turn, folder, disk: c.looks(), seen: h.finish() }; c.counted = was; m })
+    }
+}
+/// What the disk of laptop `l` would be after a power cut now.
+fn after(l: usize, names: u8, blocks: u8) -> u64 { let mut c = world(|w| w.all[l].clone()); c.counted = None; cut(&mut c, names, blocks); c.looks() }
+/// The ways in which the power goes in the systematic search.
+pub const CUTS: [(u8, u8); 6] = [(0, 0), (0, 8), (4, 0), (4, 8), (8, 0), (8, 8)];
 
 struct Laptops { /** Parts of large files that were sent, while nothing happens. */ parts: Option<u32>, on: [Option<Program>; 2], said: [Option<String>; 2], failed: [bool; 2], trace: bool, turns: u32, done: bool, /** What was on a laptop before the power went, until Syncia is open there again. */ cut: [Option<BTreeSet<String>>; 2] }
 fn real() -> Duration { Duration::from_nanos((world(|w| w.now) - START) as u64) }
@@ -356,7 +393,7 @@ fn real() -> Duration { Duration::from_nanos((world(|w| w.now) - START) as u64) 
 fn clock(l: usize) -> Duration { Duration::from_nanos((world(|w| w.now - w.all[l].slept) - START) as u64) }
 
 impl Laptops {
-    fn step(&mut self, now: &Shared, l: usize, what: What) { if let Some(p) = &mut self.on[l] { let out = p.step(clock(l), what); if let Some(n) = &mut self.parts { *n += out.iter().filter(|t| p.show(&t.1).starts_with("Block(")).count() as u32 } if self.trace && std::env::var("TALK").is_ok() { for t in &out { println!("      {l} says {}", p.show(&t.1)) } } now.borrow_mut().net.say(l, clock(l), out, p.waiting()); let e = p.state().error; if e != self.said[l] { if self.trace { println!("    laptop {l}: {e:?}") } if e.is_some() { self.failed[l] = true } self.said[l] = e } } }
+    fn step(&mut self, now: &Shared, l: usize, what: What) { now.borrow_mut().turns += 1; if let Some(p) = &mut self.on[l] { let out = p.step(clock(l), what); if let Some(n) = &mut self.parts { *n += out.iter().filter(|t| p.show(&t.1).starts_with("Block(")).count() as u32 } if self.trace && *sim_os::TALK { for t in &out { println!("      {l} says {}", p.show(&t.1)) } } now.borrow_mut().net.say(l, clock(l), out, p.waiting()); let e = p.state().error; if e != self.said[l] { if self.trace { println!("    laptop {l}: {e:?}") } if e.is_some() { self.failed[l] = true } self.said[l] = e } } }
     fn start(&mut self, now: &Shared, l: usize) { self.on[l] = Some(Program::new(l)); now.borrow_mut().net.start(l, clock(l)) }
     /// Does whatever can be done now. `false`: nothing.
     fn turn(&mut self, now: &Shared, trace: bool) -> bool {
@@ -375,9 +412,7 @@ impl Laptops {
                 n.held.retain(|h| h.0 != l);
                 let (was, before, after) = computer(l, |c, _| {
                     let (was, before) = (everywhere(c), own(c));
-                    let states = c.states();
-                    let mut i = blocks as u64;
-                    c.cut((states - 1) * names.min(8) as usize / 8, || { i = i.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407 + blocks as u64); (i >> 40) % 8 < blocks as u64 });
+                    cut(c, names, blocks);
                     c.off = false;
                     (was, before, own(c))
                 });
@@ -400,7 +435,7 @@ impl Laptops {
         let awake = { let mut n = now.borrow_mut(); let some = n.net.flow(real(), [clock(0), clock(1)]); if some { return true } [0, 1].map(|l| n.asleep[l].is_none()) };
         for l in (0..2).filter(|&l| awake[l]) { let news = now.borrow_mut().net.news(l, clock(l)); if let Some(news) = news { self.step(now, l, match news { News::Up(n) => What::Up(n), News::Down => What::Down, News::Peer(m) => What::Peer(m) }); return true } }
         for l in (0..2).filter(|&l| awake[l]) { if self.on[l].as_ref().is_some_and(|p| p.changed()) { self.step(now, l, What::Changed); return true } }
-        for l in (0..2).filter(|&l| awake[l]) { if self.on[l].as_ref().and_then(|p| p.next()).is_some_and(|t| t <= clock(l)) { if self.trace && std::env::var("CALLS").is_ok() { println!("      {:?} tick {l}, due {:?}", clock(l), self.on[l].as_ref().unwrap().next()) } self.step(now, l, What::Tick); return true } }
+        for l in (0..2).filter(|&l| awake[l]) { if self.on[l].as_ref().and_then(|p| p.next()).is_some_and(|t| t <= clock(l)) { if self.trace && *sim_os::CALLS { println!("      {:?} tick {l}, due {:?}", clock(l), self.on[l].as_ref().unwrap().next()) } self.step(now, l, What::Tick); return true } }
         false
     }
     /// When something is due.

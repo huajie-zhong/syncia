@@ -92,7 +92,7 @@ pub mod fs {
         pub fn open(at: impl AsRef<Path>) -> io::Result<File> { OpenOptions::new().read(true).open(at) }
         pub fn create(at: impl AsRef<Path>) -> io::Result<File> { OpenOptions::new().write(true).create(true).truncate(true).open(at) }
         pub fn create_new(at: impl AsRef<Path>) -> io::Result<File> { OpenOptions::new().read(true).write(true).create_new(true).open(at) }
-        fn flush(&self, name: &'static str) -> io::Result<()> { call(name, |c, _| { if std::env::var("SYNCS").is_ok() { println!("        sync {:?}", c.path(c.open[&self.0.id].node).map(|p| String::from_utf8_lossy(&p).into_owned())) } let n = c.open.get(&self.0.id).ok_or(Code::Broken)?.node; c.flush(n, true); Ok(()) }) }
+        fn flush(&self, name: &'static str) -> io::Result<()> { call(name, |c, _| { if *crate::SYNCS { println!("        sync {:?}", c.path(c.open[&self.0.id].node).map(|p| String::from_utf8_lossy(&p).into_owned())) } let n = c.open.get(&self.0.id).ok_or(Code::Broken)?.node; c.flush(n, true); Ok(()) }) }
         pub fn sync_all(&self) -> io::Result<()> { self.flush("sync") }
         pub fn sync_data(&self) -> io::Result<()> { self.flush("sync") }
         pub fn set_len(&self, n: u64) -> io::Result<()> { call("set_len", |c, now| c.set_len(self.0.id, n, now)) }
@@ -110,7 +110,7 @@ pub mod fs {
                 Ok(n)
             })
         }
-        pub(crate) fn write_to(&self, bytes: &[u8], at: u64) -> io::Result<()> { call("write", |c, now| { if std::env::var("SYNCS").is_ok() { println!("        write {} at {at} {:?}", bytes.len(), c.open.get(&self.0.id).and_then(|h| c.path(h.node)).map(|p| String::from_utf8_lossy(&p).into_owned())) } c.write_at(self.0.id, at, bytes, now) }) }
+        pub(crate) fn write_to(&self, bytes: &[u8], at: u64) -> io::Result<()> { call("write", |c, now| { if *crate::SYNCS { println!("        write {} at {at} {:?}", bytes.len(), c.open.get(&self.0.id).and_then(|h| c.path(h.node)).map(|p| String::from_utf8_lossy(&p).into_owned())) } c.write_at(self.0.id, at, bytes, now) }) }
         fn pos(&self, n: impl FnOnce(u64) -> u64) -> u64 { super::kernel::computer(self.0.m, |c, _| c.open.get_mut(&self.0.id).map_or(0, |h| { let was = h.pos; h.pos = n(was); was })) }
     }
     impl io::Read for &File { fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> { let n = self.read_from(bytes, self.pos(|p| p))?; self.pos(|p| p + n as u64); Ok(n) } }

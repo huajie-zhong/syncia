@@ -5,8 +5,8 @@ use std::{ffi::{c_char, c_int, c_void, CStr}, path::Path, sync::Once};
 
 pub fn database(at: &Path) -> rusqlite::Result<Connection> {
     static ONCE: Once = Once::new();
-    // SAFETY: the structure stays for ever.
-    ONCE.call_once(|| unsafe { sqlite3_vfs_register(Box::into_raw(Box::new(vfs())), 0); });
+    // Without its count of the memory in use, which all threads would wait for. SAFETY: before any other use; the structure stays for ever.
+    ONCE.call_once(|| unsafe { assert_eq!(sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 0 as c_int), SQLITE_OK); sqlite3_vfs_register(Box::into_raw(Box::new(vfs())), 0); });
     Connection::open_with_flags_and_vfs(at, OpenFlags::default(), c"sim")
 }
 #[repr(C)]

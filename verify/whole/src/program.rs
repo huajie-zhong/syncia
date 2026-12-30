@@ -1,6 +1,6 @@
 //! Syncia as it is, built for either system. What the two say to each other is encoded as on a real connection.
 use sim_os::kernel;
-use std::{path::Path, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::Duration};
+use std::{cell::RefCell, path::Path, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::Duration};
 use syncia_core::{Id, Keep, Side};
 
 pub const ROOT: &str = "home/files";
@@ -8,6 +8,7 @@ pub const BESIDE: &str = "home/files.syncia";
 pub const LARGE: usize = 40;
 
 pub enum What { Changed, Up(u32), Down, Peer(Vec<u8>), Tick, Answer(Keep) }
+#[derive(Clone)]
 pub struct State { pub done: bool, pub waits: u32, pub questions: Vec<Vec<u8>>, pub denied: Vec<Vec<u8>>, pub error: Option<String> }
 /// What the folder says: `true` if it can wait.
 pub type Out = Vec<(bool, Vec<u8>)>;
@@ -42,7 +43,7 @@ system!(linux, sim_folder_linux, sim_local_linux, "/");
 system!(windows, sim_folder_windows, sim_local_windows, "C:/");
 
 /// One running Syncia on computer `m`.
-pub struct Program { m: usize, changed: Arc<AtomicBool>, runs: Box<dyn Runs> }
+pub struct Program { m: usize, changed: Arc<AtomicBool>, runs: Box<dyn Runs>, /** It can only change in a step. */ state: RefCell<Option<State>> }
 impl Program {
     /// A person connects this folder with the other laptop's.
     pub fn first(m: usize) { let w = kernel::world(|w| w.all[m].windows); kernel::on(m, || if w { windows::first() } else { linux::first() }).unwrap() }
@@ -51,15 +52,15 @@ impl Program {
         let side = [Side::Leader, Side::Follower][m];
         let windows = kernel::world(|w| w.all[m].windows);
         let runs: Box<dyn Runs> = if windows { Box::new(windows::new(side, changed.clone())) } else { Box::new(linux::new(side, changed.clone())) };
-        Program { m, changed, runs }
+        Program { m, changed, runs, state: RefCell::default() }
     }
     pub fn open(&self) -> bool { self.runs.open() }
     pub fn waiting(&self) -> bool { self.runs.waiting() }
-    pub fn step(&mut self, now: Duration, what: What) -> Out { let runs = &mut self.runs; kernel::on(self.m, || runs.step(now, what)) }
+    pub fn step(&mut self, now: Duration, what: What) -> Out { self.state.take(); let runs = &mut self.runs; kernel::on(self.m, || runs.step(now, what)) }
     /// The system named a change since the last time.
     pub fn changed(&self) -> bool { self.changed.swap(false, Ordering::Relaxed) }
     pub fn next(&self) -> Option<Duration> { self.runs.next() }
-    pub fn state(&self) -> State { kernel::on(self.m, || self.runs.state()) }
+    pub fn state(&self) -> State { self.state.borrow_mut().get_or_insert_with(|| kernel::on(self.m, || self.runs.state())).clone() }
     pub fn show(&self, m: &[u8]) -> String { self.runs.show(m) }
     /// It ends as it should.
     pub fn close(self) -> Result<(), String> { let (m, runs) = (self.m, self.runs); let r = kernel::on(m, || runs.close()); kernel::run_background(m); kernel::end_background(m); r }

@@ -1,0 +1,3 @@
+# The simulator runs a case on every core, and with this all of them would share one cache of SQLite, with one lock.
+[env]
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_MEMORY_MANAGEMENT"
