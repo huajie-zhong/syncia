@@ -130,8 +130,6 @@ pub struct Folder {
     again: bool,
     /// The open rows after the last round.
     left: Vec<(Path, Row)>,
-    /// What this laptop had of each open file when the round began.
-    shown: Vec<(Path, Version)>,
     answers: Vec<(Vec<Question>, Keep)>,
     fetch: BTreeMap<Path, Fetch>,
     timers: Timers,
@@ -146,7 +144,7 @@ impl Folder {
     /// `Event::Changed`.
     pub fn new(root: PathBuf, side: PathBuf, me: Side, options: Options, told: impl Fn() -> Box<dyn Fn() + Send> + Send + 'static) -> Self {
         let timers = Timers { reopen: Some(Time::ZERO), ..Timers::default() };
-        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], shown: vec![], answers: vec![], fetch: BTreeMap::new(), timers, said: None, theirs: None, out: vec![] }
+        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), timers, said: None, theirs: None, out: vec![] }
     }
     /// When `Tick` is due.
     pub fn next(&self) -> Option<Time> {
@@ -295,13 +293,13 @@ impl Folder {
         let mut place = match opened {
             Ok(place) => place,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.error = Some(syncia_local::absent(&self.root).unwrap_or(e).to_string());
                 return Err(syncia_core::Stop);
             }
         };
         let engine = place.start(self.me);
         if engine.is_err() {
-            self.error = place.error().map(|e| e.to_string())
+            self.error = why(&place, None)
         }
         self.on = Some((place, engine?));
         self.error = None;
@@ -315,7 +313,7 @@ impl Folder {
     /// The disk is full, or broken, or the folder is gone. Whatever it was, a new start repairs what was interrupted.
     fn fail(&mut self, now: Time) {
         if let Some((place, _)) = self.on.take() {
-            self.error = place.error().map(|e| e.to_string()).or(self.error.take());
+            self.error = why(&place, self.error.take())
         }
         self.failed += 1;
         self.running = false;
@@ -327,7 +325,6 @@ impl Folder {
         let (Some((place, engine)), Some(link)) = (&mut self.on, self.link) else { return Ok(()) };
         (self.round, self.running) = (round, true);
         let hello = engine.begin(place, session(link, round))?;
-        self.shown = place.open_rows().into_iter().map(|(path, row)| (path, row.here())).collect();
         self.out.extend(hello.into_iter().map(|m| Talk::Round(round, m)));
         Ok(())
     }
@@ -378,9 +375,8 @@ impl Folder {
                     // One round can make another one useful. If it changed nothing, a file is in use.
                     let left = place.open_rows();
                     let news = news(place);
-                    self.again |= news && left != self.left;
-                    // One of these changed while the round ran, so the other laptop shows an old version.
-                    self.again |= left.iter().any(|(path, row)| row.card.is_some() && self.shown.iter().any(|was| was.0 == *path && was.1 != row.here()));
+                    // A file with a question may have changed while the round ran, and then the other laptop shows an old version.
+                    self.again |= left != self.left && (news || left.iter().any(|r| r.1.card.is_some()));
                     self.timers.wait = if left == self.left { (self.timers.wait * 2).clamp(RETRY, PATIENT) } else { RETRY };
                     self.left = left;
                     self.timers.retry = news.then_some(now + self.timers.wait)
@@ -489,6 +485,11 @@ fn session(link: u32, round: u32) -> u64 {
 /// Something that the other laptop has not heard yet, and that no person must decide first.
 fn news(place: &Place) -> bool {
     !place.untold(None).is_empty() || place.open_rows().iter().any(|r| r.1.card.is_none())
+}
+/// What to tell the person.
+fn why(place: &Place, other: Option<String>) -> Option<String> {
+    let error = place.error();
+    place.still_there().err().or(error).map(|e| e.to_string()).or(other)
 }
 fn check<T>(r: Result<T, syncia_local::Error>, error: &mut Option<String>) -> Res<T> {
     r.map_err(|e| {

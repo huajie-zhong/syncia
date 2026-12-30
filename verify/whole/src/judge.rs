@@ -24,8 +24,8 @@ pub struct Judge {
     /// Versions that no power cut may take: from each laptop, and from both together.
     safe: [BTreeSet<usize>; 3],
     broken: Option<String>,
-    /// Versions that a power cut seems to have taken.
-    sought: Vec<usize>,
+    /// Versions that a power cut on this laptop seems to have taken, until it is repaired.
+    sought: [Vec<usize>; 2],
     /// What people replaced on this laptop itself: nobody promised to keep that.
     own_over: [BTreeSet<usize>; 2],
     /// The power went, and Syncia has not repaired it yet: a person who saves now may do that on top of damage.
@@ -86,7 +86,7 @@ impl Judge {
         for &i in &self.shown[l] { let v = &self.all[i]; if !own.contains(v.text.as_ref().unwrap()) || after.get(&v.path) != v.text.as_ref() { self.replaced[l].insert(i); } }
         for (i, v) in self.all.iter_mut().enumerate() {
             match &v.text {
-                Some(t) if !left.contains(t) => { if !v.gone { self.sought.push(i) } v.gone = true }
+                Some(t) if !left.contains(t) => { if !v.gone { self.sought[l].push(i) } v.gone = true }
                 // It was moved or saved here, and that is undone. The other laptop never had it under this name.
                 Some(t) if v.by == l && before.get(&v.path) == Some(t) && after.get(&v.path) != Some(t) && !self.shown[1 - l].contains(&i) => v.gone = true,
                 None if v.by == l && !v.over => {
@@ -100,7 +100,7 @@ impl Judge {
     /// `was`: every version that was there before the cut.
     pub fn repaired(&mut self, l: usize, was: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
         self.down[l] = false;
-        for i in std::mem::take(&mut self.sought) { if left.contains(self.all[i].text.as_ref().unwrap()) { self.all[i].gone = false } else { self.sought.push(i) } }
+        for i in std::mem::take(&mut self.sought[l]) { if left.contains(self.all[i].text.as_ref().unwrap()) { self.all[i].gone = false } }
         for (which, now) in [(l, own), (2, left)] { for &i in &self.safe[which] { let v = &self.all[i]; let t = v.text.as_ref().unwrap(); if (if which == 2 { !v.over } else { !self.own_over[l].contains(&i) }) && was.contains(t) && !now.contains(t) && self.broken.is_none() { self.broken = Some(format!("LOST: the power cut on laptop {l} took {t:?} of {}, which was safe {}", v.path, if which == 2 { "on one of them" } else { "there" })) } } }
     }
     /// The other laptop changed it at the same time. If a person moves it in the moment when that arrives, it may count as before or after.

@@ -26,7 +26,7 @@ mod watch;
 
 pub use files::{Body, Kind};
 pub use large::{Sum, Want, BLOCK};
-pub use place::{Options, Place};
+pub use place::{absent, Options, Place};
 pub use records::Records;
 
 use std::fmt;

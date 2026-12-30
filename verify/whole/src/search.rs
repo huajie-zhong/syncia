@@ -72,12 +72,13 @@ fn stories() -> Vec<Vec<(u32, Op)>> {
         vec![save(0, "a", How::Over), (Q, Open { l: 1, p: "a", kind: false }), save(0, "a", How::New), (Q, Close { l: 1 })],
     ]
 }
+/// These calls change nothing.
+const READS: &[&str] = &["boot", "canonicalize", "clone", "exists", "info", "list", "lock", "metadata", "name", "open", "read", "stat", "watch"];
 /// Every story on every pair of systems, and before every call: the program ends (if the call changes something, as
 /// otherwise the disk is the same as after the one before), the power fails and leaves this or that, or the call fails.
 /// `others`: not a fault then, but a person or program does something on either laptop with the file or folder that the
 /// story is about, or the network goes.
 pub fn every(others: bool) -> Vec<Case> {
-    const READS: &[&str] = &["boot", "canonicalize", "clone", "exists", "info", "list", "lock", "metadata", "name", "open", "read", "stat", "watch"];
     let mut out = vec![];
     for steps in stories() { for windows in [[false, false], [true, true], [false, true], [true, false]] {
         let case = Case { windows, steps: steps.clone(), seed: 0 };
@@ -113,6 +114,26 @@ pub fn every(others: bool) -> Vec<Case> {
         }
     } }
     out
+}
+/// One of the cases of `every`, and a second fault soon after the first: in the repair, most of the time.
+pub fn twice(all: &[Case], seed: u64) -> Case {
+    let mut d = Dice(seed);
+    loop {
+        let mut case = d.one(all);
+        let Some(i) = case.steps.iter().position(|s| matches!(s.1, Fail { .. } | Kill { .. } | Power { .. })) else { continue };
+        let Ok(o) = run(&case, false) else { return case };
+        let Some(&from) = o.steps.get(i) else { continue };
+        let calls: Vec<usize> = (from..o.log.len()).filter(|&at| !READS.contains(&o.log[at].1)).take(150).collect();
+        if calls.is_empty() { continue }
+        let at = d.one(&calls);
+        let l = o.log[at].0;
+        let j = o.steps.iter().rposition(|&s| s <= at).map_or(0, |j| j + 1);
+        let after = (at - o.steps[j - 1]) as u32;
+        if let Some(next) = case.steps.get_mut(j).filter(|s| s.0 != u32::MAX) { next.0 = next.0.saturating_sub(after) }
+        let op = match d.roll(5) { 0 => Fail { l }, 1 => Kill { l }, _ => Power { l, names: d.one(&[0, 4, 8]), blocks: d.one(&[0, 4, 8]) } };
+        case.steps.insert(j, (after, op));
+        return case
+    }
 }
 /// The kind of a mistake.
 pub fn kind(e: &str) -> &str { e.split([':', ' ']).next().unwrap() }
