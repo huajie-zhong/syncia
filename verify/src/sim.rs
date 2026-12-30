@@ -122,7 +122,7 @@ impl World {
         if was == 0 && self.d[l].held.as_ref().is_some_and(|h| h.p == p && h.at != live(p)) { self.oracle.excuse_path(p) }      // a file that is in use had just been taken out and cannot go back now: the person has seen neither state for longer than that moment
         let gap = c == 0;
         // deleted before Syncia had recorded the file: nobody can know
-        let known = { let r = self.d[l].row(p); r.seen.is_some_and(|s| text(Some(s.hash)) == was) || r.agreed.is_some_and(|a| text(a) == was) };
+        let known = { let r = self.d[l].row(p); r.seen.is_some_and(|s| text(Some(s.hash)) == was) || r.card.is_none() && r.agreed.is_some_and(|a| text(a) == was) };     // with a question open, a missing file is what the question was about
         let tag = self.oracle.write(l, p, c, !self.up[l]); if gap && !known { self.oracle.side[l].deleted[p].pop(); } if let (true, Some(b)) = (gap, half) { self.oracle.never_was(l, p, b.tag) }
         if gap && self.crashed[l] && !self.up[l] && self.unmoved(l, p) { self.oracle.never_there(l, p) }
         // The damaged new file is still aside: the power went once more while it was being replaced. The disk looks the same if the good one was not in place yet.
@@ -170,12 +170,12 @@ impl World {
     }
     /// Laptop l has just looked at its file: this is what it knows of it from now on.
     pub fn view(&mut self, l: usize, p: usize) { self.look(); self.viewed[l][p] = (self.oracle.side[l].now[p], self.oracle.count()) }
-    fn join(&mut self, p: usize, a: u16, b: u16) -> usize { let since = self.compared[0][p].1.min(self.compared[1][p].1); self.oracle.join(p, a, b, since); since }
+    fn join(&mut self, p: usize, a: u16, b: u16) -> usize { let since = [0, 1].map(|l| self.compared[l][p].1); self.oracle.join(p, a, b, since); since[0].min(since[1]) }
     /// The receiver recorded that both show the same. The offering laptop 0 only knows it once the answer has arrived.
     pub fn recorded(&mut self, p: usize, id: u32) { let (a, b) = (self.compared[0][p].0, self.compared[1][p].0); let was = self.oracle.now(p).0; let knew = self.oracle.knows(); let since = self.join(p, a, b); let v = self.oracle.now(p).0; if a != b { self.joins.push((id, self.oracle.now(p).1, since)) } if was == a && v != a { self.oracle.unheard(p, a, &knew); self.untold.push((id, p, a, v)) } }
     pub fn answered(&mut self, id: u32) { for (i, p, a, v) in std::mem::take(&mut self.untold) { if i != id { self.untold.push((i, p, a, v)) } else if self.oracle.now(p).0 == a { self.oracle.heard(p, v) } } }
     /// The receiver found the content already there.
-    pub fn matched(&mut self, r: usize, p: usize) { self.look(); let since = self.compared[0][p].1.min(self.compared[1][p].1); if self.d[r].live(p) == 0 { let now = self.oracle.now(p); if r == 1 { self.join(p, self.compared[0][p].0, now.1); } else { self.join(p, now.0, self.compared[1][p].0); } } else if let Some(b) = self.d[r].item(p).and_then(|x| x.2.new) { self.oracle.matched(r, p, b.tag, since) } }
+    pub fn matched(&mut self, r: usize, p: usize) { self.look(); let since = [0, 1].map(|l| self.compared[l][p].1); if self.d[r].live(p) == 0 { let now = self.oracle.now(p); if r == 1 { self.join(p, self.compared[0][p].0, now.1); } else { self.join(p, now.0, self.compared[1][p].0); } } else if let Some(b) = self.d[r].item(p).and_then(|x| x.2.new) { self.oracle.matched(r, p, b.tag, since) } }
     /// Nothing is being swapped on l. A missing file now means a deletion, unless Syncia itself shows the path as undecided.
     pub fn settled(&mut self, l: usize) { self.look(); for p in 0..PATHS { let row = self.d[l].row(p); let unsure = self.d[l].db().head.point.is_none() || row.agreed.is_none() || row.doubt || row.card.is_some() || !row.lost.is_empty(); if self.d[l].live(p) == 0 && !unsure { let d = &self.d; let torn = self.torn; let over = &self.over; let r = self.oracle.missing(l, p, |c| d[0].has(c) || d[1].has(c) || torn || over.contains(&c)); self.fail(r) } } }
     /// Before every operation of laptop `me`.

@@ -1,0 +1,10 @@
+# mistake: correct
+# deleted file came back on laptop 1, path 1, though it knew of the deletion: content 1, deletion v5
+save 0 1 First
+save 1 1 First
+save 1 1 New
+save 1 1 Delete
+restore 1 1
+sync
+restore 0 1
+restore 1 3

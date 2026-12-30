@@ -1,0 +1,1 @@
+(windows:(false,false),steps:[(4294967295,Save(l:0,p:"e/f/g",how:New)),(4294967295,Move(l:1,p:"e/f",to:"h")),(4294967295,Aside(l:0,p:"e/f")),(4294967295,Move(l:1,p:"e/f",to:"d")),(0,Point(l:0,p:"e/f/g"))],seed:0)
