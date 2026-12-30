@@ -407,6 +407,8 @@ pub struct Mark {
     /// How often each laptop's Syncia (or a person) looked at the synced folder there, or changed it, and when Syncia last
     /// asked the disk for the time: it compares that with the times of files.
     pub folder: [(u64, u64); 2],
+    /// How often each asked for the time of day.
+    pub asked: [u64; 2],
     /// The disk of the laptop that calls, and what a judge knows of it.
     pub disk: u64, pub seen: u64,
 }
@@ -414,7 +416,8 @@ impl Mark {
     fn new(turn: (usize, usize), l: usize) -> Mark {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let folder = world(|w| [0, 1].map(|l| { let c = &w.all[l]; (c.count.get(), c.find(TOP, format!("{BESIDE}/clock").as_bytes(), true).map_or(0, |n| c.node(n).modified as u64)) }));
-        world(|w| { let c = &mut w.all[l]; let was = c.counted.take(); let mut h = DefaultHasher::new(); (own(c), everywhere(c)).hash(&mut h); let m = Mark { turn, folder, disk: c.looks(), seen: h.finish() }; c.counted = was; m })
+        let asked = world(|w| [0, 1].map(|l| w.all[l].asked.get()));
+        world(|w| { let c = &mut w.all[l]; let was = c.counted.take(); let mut h = DefaultHasher::new(); (own(c), everywhere(c)).hash(&mut h); let m = Mark { turn, folder, asked, disk: c.looks(), seen: h.finish() }; c.counted = was; m })
     }
 }
 /// What the disk of laptop `l` would be after a power cut now.

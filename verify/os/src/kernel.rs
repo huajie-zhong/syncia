@@ -170,6 +170,8 @@ pub struct Computer {
     /// How often anything looked at or changed something in the folder `counted` or below, or looked for reports.
     pub counted: Option<u64>,
     pub count: std::cell::Cell<u64>,
+    /// How often its programs asked for the time of day.
+    pub asked: std::cell::Cell<u64>,
 }
 pub const TOP: u64 = 1;
 
@@ -180,7 +182,7 @@ impl Computer {
     pub fn new(windows: bool) -> Self {
         let top = Node { what: What::Dir(BTreeMap::new()), len: 0, mode: 0o755, mine: true, modified: 0, changed: 0, born: 0, device: 1, away: false };
         let nodes: Nodes = [(TOP, Rc::new(top))].into();
-        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0, wrong: 0, counted: None, count: Default::default() }
+        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0, wrong: 0, counted: None, count: Default::default(), asked: Default::default() }
     }
     pub fn node(&self, id: u64) -> &Node { self.note(id); &self.nodes[&id] }
     /// Something looked at the reports or a lease.
