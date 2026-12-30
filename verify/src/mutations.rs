@@ -60,7 +60,7 @@ pub const SURVIVE: &[(&str, &str)] = &[
     ("tell", "rare: cases/tell-1.txt keeps it"), ("told", "rare: cases/told-1.txt keeps it"), ("twice", "rare: cases/twice-1.txt keeps it"), ("waits", "rare: cases/waits-1.txt keeps it"),
     ("vanished", "rare: found in 31 s; cases/vanished-1.txt keeps it"), ("missing", "rare: cases/missing-1.txt keeps it"), ("behind", "rare: cases/behind-1.txt keeps it"), ("chosen", "rare: cases/chosen-1.txt keeps it"), ("base", "rare: cases/base-1.txt keeps it"), ("forget", "rare: cases/forget-1.txt keeps it"), ("sender", "rare: cases/sender-1.txt keeps it"), ("reuse+trust", "rare: cases/reuse+trust-1.txt keeps it"),
     ("fleeting", "rare: cases/fleeting-1.txt keeps it"), ("number", "rare: cases/number-1.txt keeps it"),
-    ("stuck", "rare: cases/stuck-1.txt keeps it"), ("half", "only when a rename is lost and its flush was not: whole/cases/cut-in-repair.ron keeps it"),
+    ("stuck", "rare: cases/stuck-1.txt keeps it"), ("half", "harmless now: such a file is asked about, and its good version is in history (`unkept`)"),
     ("list", "rare: cases/list-1.txt keeps it"), ("dropped", "rare: cases/dropped-1.txt keeps it"),
     ("landed", "rare: whole/cases/moved-while-it-landed.ron keeps it"), ("unkept", "rare: whole/cases/cut-on-both-in-a-row.ron keeps it"),
     ("outdated", "harmless now: both laptops must show the same question before an answer counts (`unshown`)"),
