@@ -211,16 +211,19 @@ fn main() {
 }
 #[cfg(unix)]
 /// The first step whose answers differ, or after which the simulated watcher heard more than the real one.
-fn differs(real: &[String], sim: &[String]) -> Option<usize> {
-    let more = |real: &str, sim: &str| {
+fn differs(steps: &[Step], real: &[String], sim: &[String]) -> Option<usize> {
+    // Windows tells of a write when the handle is closed (simulated), or before that when another one asks how long the file is, and
+    // then not again. Syncia hears of it after the last write either way, and tries again as long as it cannot read the file.
+    let before = |i: usize, c: &str| matches!(steps[i], Step::Close(_)) && (0..i).rev().take_while(|&j| j + 1 == i || matches!(steps[j + 1], Step::Len(..) | Step::Close(_))).any(|j| real[j].split_once('\t').is_some_and(|r| r.1.split(' ').any(|h| h == c)));
+    let more = |i: usize, real: &str, sim: &str| {
         let Some((real, heard)) = real.split_once('\t') else { return real != sim.split('\t').next().unwrap() };
         let (sim, claimed) = sim.split_once('\t').unwrap();
         // A file moved below itself, which Syncia never tries: Windows says one or the other.
         let real = if sim.starts_with("error 87 ") { real.replacen("error 3 ", "error 87 ", 1) } else { real.to_string() };
         let heard: Vec<&str> = heard.split(' ').collect();
-        real != sim || claimed.split(' ').any(|c| !c.is_empty() && !heard.contains(&c) && !heard.contains(&&format!("{c}*")[..]))
+        real != sim || claimed.split(' ').any(|c| !c.is_empty() && !heard.contains(&c) && !heard.contains(&&format!("{c}*")[..]) && !before(i, c))
     };
-    (0..real.len()).find(|&i| more(&real[i], &sim[i]))
+    (0..real.len()).find(|&i| more(i, &real[i], &sim[i]))
 }
 #[cfg(unix)]
 #[derive(Default)]
@@ -269,7 +272,7 @@ fn main() {
                     more.entry(kind).or_insert(format!("before: {before}\n  {step}\n  real {}\n  sim  {}", real[i], sim[i]));
                 }
             }
-            if let Some(i) = differs(&real, &sim) { steps.truncate(i + 1); kinds.add(&steps, &real, &sim) }
+            if let Some(i) = differs(&steps, &real, &sim) { steps.truncate(i + 1); kinds.add(&steps, &real, &sim) }
         }
         for (kind, text) in more { println!("More was heard, {kind}:\n  {text}") }
         kinds.end(n)
@@ -280,7 +283,7 @@ fn main() {
     while start.elapsed() < Duration::from_secs(num(0, 10)) {
         let mut all = steps(num(1, 1) * 1_000_000 + n as u64, LONG);
         n += 1;
-        let differ = |s: &[Step]| differs(&on_real(s), &on_sim(false, s));
+        let differ = |s: &[Step]| differs(s, &on_real(s), &on_sim(false, s));
         let Some(i) = differ(&all) else { continue };
         all.truncate(i + 1);
         // As few steps as possible.
