@@ -277,3 +277,81 @@ impl Draft {
 }
 
 use crate::message::Got;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Res;
+    /// Every path has this row.
+    struct One(Row);
+    impl Store for One {
+        fn head(&self) -> Head {
+            Head::default()
+        }
+        fn row(&self, _: &Path) -> Row {
+            self.0.clone()
+        }
+        fn rows(&self) -> Vec<(Path, Row)> {
+            vec![]
+        }
+        fn open_rows(&self) -> Vec<(Path, Row)> {
+            vec![]
+        }
+        fn had(&self, _: &Path, _: &Hash) -> bool {
+            false
+        }
+        fn past(&self) -> Vec<Past> {
+            vec![]
+        }
+        fn untold(&self, _: Option<Id>) -> Vec<Past> {
+            vec![]
+        }
+        fn points(&self) -> Vec<Id> {
+            vec![]
+        }
+        fn commit(&mut self, _: Change) -> Res<()> {
+            Ok(())
+        }
+        fn flush_records(&mut self) -> Res<()> {
+            Ok(())
+        }
+    }
+    fn hash(n: u8) -> Hash {
+        Hash([n; 32])
+    }
+    fn seen(n: u8, size: u64) -> Option<Seen> {
+        Some(Seen { sig: Some(Sig { size, modified: 0, changed: 0, file: 0 }), hash: hash(n) })
+    }
+    /// Agreed on 1, here is 2, there is 3, and a person answered "mine".
+    fn answered() -> One {
+        One(Row { seen: seen(2, 0), agreed: Some(Some(hash(1))), card: Some(Some(hash(3))), choice: Some(Keep::Mine), ..Row::default() })
+    }
+    fn after(store: &One, f: impl Fn(&mut Draft, &Path)) -> Row {
+        let (mut draft, path) = (Draft::new(store), Path::new(b"a"));
+        f(&mut draft, &path);
+        draft.row(store, &path)
+    }
+    fn recorded(store: &One, me: Side, notes: Vec<Note>, results: &[(Path, Version, Got)]) -> Row {
+        after(store, |d, _| d.record(store, me, &Offer { id: Id(1), whole: false, notes: notes.clone(), puts: vec![] }, results))
+    }
+    #[test]
+    fn an_answer_is_forgotten_when_a_version_changes() {
+        let store = answered();
+        let choice = |now| after(&store, |d, p| d.saw(&store, p, now)).choice;
+        assert_eq!([choice(seen(2, 9)), choice(seen(4, 0)), choice(None)], [Some(Keep::Mine), None, None]);
+        let changed = |n| recorded(&store, Side::Leader, vec![], &[(Path::new(b"a"), None, Got::Changed(Some(hash(n))))]);
+        assert_eq!([changed(3).choice, changed(4).choice], [Some(Keep::Mine), None]);
+        assert_eq!(changed(4).card, Some(Some(hash(4))));
+    }
+    #[test]
+    fn what_both_have_now_is_not_lost() {
+        let store = One(Row { lost: vec![hash(5), hash(6)], ..answered().0 });
+        let row = recorded(&store, Side::Leader, vec![Note::Same { path: Path::new(b"a"), version: Some(hash(5)) }], &[]);
+        assert_eq!((row.lost, row.card, row.choice), (vec![hash(6)], None, None));
+    }
+    #[test]
+    fn a_decision_goes_against_the_other_side() {
+        let loses = |me| recorded(&answered(), me, vec![Note::Decided { path: Path::new(b"a"), keep: Side::Leader, against: Some(hash(3)) }], &[]).loses;
+        assert_eq!([loses(Side::Leader), loses(Side::Follower)], [false, true]);
+    }
+}
