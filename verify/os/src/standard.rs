@@ -93,7 +93,7 @@ pub mod fs {
         pub fn open(at: impl AsRef<Path>) -> io::Result<File> { OpenOptions::new().read(true).open(at) }
         pub fn create(at: impl AsRef<Path>) -> io::Result<File> { OpenOptions::new().write(true).create(true).truncate(true).open(at) }
         pub fn create_new(at: impl AsRef<Path>) -> io::Result<File> { OpenOptions::new().read(true).write(true).create_new(true).open(at) }
-        fn flush(&self, name: &'static str) -> io::Result<()> { call(name, |c, _| { if *crate::SYNCS { println!("        sync {:?}", c.path(c.open[&self.0.id].node).map(|p| String::from_utf8_lossy(&p).into_owned())) } let n = c.open.get(&self.0.id).ok_or(Code::Broken)?.node; c.flush(n, true); Ok(()) }) }
+        fn flush(&self, name: &'static str) -> io::Result<()> { call(name, |c, now| { if *crate::SYNCS { println!("        sync {:?}", c.path(c.open[&self.0.id].node).map(|p| String::from_utf8_lossy(&p).into_owned())) } let n = c.open.get(&self.0.id).ok_or(Code::Broken)?.node; c.flush(n, true, now); Ok(()) }) }
         pub fn sync_all(&self) -> io::Result<()> { self.flush("sync") }
         pub fn sync_data(&self) -> io::Result<()> { self.flush("sync") }
         pub fn set_len(&self, n: u64) -> io::Result<()> { call("set_len", |c, now| c.set_len(self.0.id, n, now)) }

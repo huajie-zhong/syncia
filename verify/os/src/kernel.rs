@@ -71,6 +71,8 @@ struct Content {
     pending: Vec<Write>,
     /// Handed to the disk, but maybe only in its own cache.
     handed: usize,
+    /// When it was last written to.
+    wrote: i64,
 }
 #[derive(Clone, Debug)]
 enum Write { At(u64, Vec<u8>), Len(u64) }
@@ -87,7 +89,7 @@ impl Write {
     }
 }
 impl Content {
-    fn write(&mut self, w: Write) { w.play(&mut self.now); self.pending.push(w) }
+    fn write(&mut self, w: Write, now: i64) { w.play(&mut self.now); self.pending.push(w); self.wrote = now }
     fn settle(&mut self, n: usize) { for w in self.pending.drain(..n) { w.play(&mut self.safe) } self.handed -= n.min(self.handed); }
 }
 
@@ -485,7 +487,7 @@ impl Computer {
             self.content.insert(c, now);
             self.edit(id).what = What::File(c)
         }
-        self.content.get_mut(&c).unwrap().write(w);
+        self.content.get_mut(&c).unwrap().write(w, now);
         let t = self.time(now);
         let n = self.edit(id);
         (n.len, n.modified, n.changed) = (new, t, t);
@@ -522,7 +524,9 @@ impl Computer {
     pub fn catch_up_on(&mut self, id: u64) { let late = self.open.values_mut().filter(|o| o.node == id).fold(false, |all, o| std::mem::take(&mut o.late) | all); if late { self.report_node(id, How::Written) } }
 
     /// The disk. `through`: it empties its own cache too.
-    pub fn flush(&mut self, id: u64, through: bool) {
+    pub fn flush(&mut self, id: u64, through: bool, now: i64) {
+        // What is two minutes old the system wrote by itself. Whether the disk still has it in its cache is another matter.
+        for c in self.content.values_mut() { if now - c.wrote > 120_000_000_000 { c.handed = c.pending.len(); if !self.windows { let n = c.handed; c.settle(n) } } }
         if let What::File(c) = self.node(id).what { let c = self.content.get_mut(&c).unwrap(); c.handed = c.pending.len(); if through || !self.windows { let n = c.handed; c.settle(n) } }
         if through && self.windows { for c in self.content.values_mut() { let n = c.handed; c.settle(n) } }
         if !through && self.windows { return }

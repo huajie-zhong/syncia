@@ -78,7 +78,7 @@ pub unsafe fn MoveFileExW(from: *const u16, to: *const u16, _: u32) -> BOOL {
 /// # Safety
 /// None is needed.
 pub unsafe fn NtFlushBuffersFileEx(h: HANDLE, _: u32, _: *const c_void, _: u32, _: *mut IO_STATUS_BLOCK) -> NTSTATUS {
-    if call("sync", |c, _| { let n = c.open.get(&id(h)).ok_or(Code::Broken)?.node; c.flush(n, false); Ok(()) }).is_ok() { 0 } else { -1 }
+    if call("sync", |c, now| { let n = c.open.get(&id(h)).ok_or(Code::Broken)?.node; c.flush(n, false, now); Ok(()) }).is_ok() { 0 } else { -1 }
 }
 
 /// # Safety

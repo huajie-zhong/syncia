@@ -241,6 +241,8 @@ impl Now {
                 if self.judge.racing(l, p) || self.net.wires.borrow().slow { self.judge.excuse(p) }
                 self.judge.act(l, p, Some(&saw), None)
             }
+            // Into itself: only a link would let that happen, and it would end up inside the folder that it leads to.
+            Move { p, to, .. } if to.strip_prefix(p).is_some_and(|r| r.starts_with('/')) => return Err(Code::Invalid),
             Move { l, p, to } => {
                 let (before, from) = computer(l, |c, _| (files(c, ROOT), c.find(TOP, full(p).as_bytes(), false)));
                 from?;
@@ -250,7 +252,7 @@ impl Now {
                 // Other laptops see a link that is moved, and not what is behind it.
                 if link { self.judge.excuse_all(p); let there = computer(1 - l, |c, _| files(c, ROOT)); for q in before.keys().chain(there.keys()) { if let Some(rest) = q.strip_prefix(&format!("{p}/")) { self.judge.excuse(&format!("{to}/{rest}")) } } }
                 let below = format!("{p}/");
-                for (path, text) in &before { let new = if path == p { to.to_string() } else if let Some(rest) = path.strip_prefix(&below) { format!("{to}/{rest}") } else { continue }; if new.contains("~.swp") { continue } if self.judge.racing(l, path) { self.judge.excuse(&new); self.judge.excuse(path) } self.judge.act(l, path, Some(text), None); self.judge.act(l, &new, None, Some(text)); for h in &mut self.held { /* unless Syncia had just taken that one out, and this was saved in the gap */ if h.0 == l && h.1 == *path && computer(l, |c, _| c.path(h.3)).is_some_and(|at| at == format!("/{}", full(&new)).as_bytes()) { self.judge.excuse(path); self.judge.excuse(&new); h.1 = new.clone() } } }
+                for (path, text) in &before { let new = if path == p { to.to_string() } else if let Some(rest) = path.strip_prefix(&below) { format!("{to}/{rest}") } else { continue }; if new.contains("~.swp") { continue } if self.judge.racing(l, path) { self.judge.excuse(&new); self.judge.excuse(path) } self.judge.act(l, path, Some(text), None); self.judge.act(l, &new, None, Some(text)); for h in &mut self.held { /* unless Syncia had just taken that one out, and this was saved in the gap */ if h.0 == l && h.1 == *path && computer(l, |c, _| c.path(h.3)).is_some_and(|at| at == format!("/{}", full(&new)).as_bytes() || at.starts_with(ASIDE)) { self.judge.excuse(path); self.judge.excuse(&new); h.1 = new.clone() } } }
             }
             DeleteDir { l, p } => {
                 let below = format!("{p}/");
