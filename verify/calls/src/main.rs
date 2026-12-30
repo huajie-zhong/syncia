@@ -377,7 +377,7 @@ macro_rules! system { ($name:ident, $local:ident) => { mod $name {
         if let Some(p) = &place { if let Some(e) = p.error() { if talk { println!("  stops: {e}") } } else if stopped && !matches!(case.op, "close" | "open" | "records" | "pack") { bad("stops without a reason".into()) } }
         // Whatever was answered: nothing is gone that no person took away.
         let after = computer(0, |c, _| c.clone());
-        if after.boots == before.boots && after.nodes.contains_key(&top) {
+        if after.boots == before.boots && after.nodes.get(&top).is_some_and(|n| n.born == born) {
             for t in texts(&before, top).difference(&texts(&after, top)) { if !lost.borrow().contains(t) && FILES.iter().any(|f| f.1.as_bytes() == t) | [&b"new text"[..], b"saved again", b"a new file", b"a file now", b"in the folder", b"text elsewhere"].contains(&&t[..]) { bad(format!("{:?} is nowhere any more", String::from_utf8_lossy(t))) } }
         }
         // And nothing of it is somewhere outside. Windows moves by name: if somebody puts a link in the place of the folder
