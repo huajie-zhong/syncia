@@ -72,9 +72,15 @@ struct Relay {
     open: Arc<Mutex<Vec<TcpStream>>>,
 }
 impl Relay {
-    fn new(to: u16) -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
+    /// `taken`: nobody listens there yet, but a laptop will.
+    fn new(to: u16, taken: u16) -> Self {
+        let (listener, port) = loop {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            if port != to && port != taken {
+                break (listener, port);
+            }
+        };
         let open: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
         let all = open.clone();
         std::thread::spawn(move || {
@@ -119,7 +125,7 @@ fn pair(dir: &Path) -> ([Laptop; 2], Relay) {
     let said = a.say(&["pair", code, &format!("127.0.0.1:{port}")]);
     assert_eq!(said.0, 0, "{}", said.1);
     assert!(shows.wait().unwrap().success());
-    let relay = Relay::new(a.port);
+    let relay = Relay::new(a.port, v.port);
     assert_eq!(v.say(&["at", &format!("127.0.0.1:{}", relay.port)]).0, 0);
     assert_eq!(a.say(&["at", "127.0.0.1:1"]).0, 0);
     for l in [&v, &a] {
