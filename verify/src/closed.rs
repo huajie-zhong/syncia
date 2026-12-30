@@ -534,12 +534,12 @@ impl World {
     fn key(&self) -> u128 { let mut m = Mix::default(); self.hash(&mut m); (m.finish() as u128) << 64 | m.0 as u128 }
 }
 pub struct Found { pub why: String, pub steps: Vec<String> }
-struct Shared { todo: VecDeque<(World, u32)>, seen: HashSet<u128>, from: Vec<(u32, u32)>, busy: usize, found: Option<Found>, tried: u64 }
+struct Shared { todo: VecDeque<(World, u32)>, seen: HashSet<u128>, from: Vec<(u32, u32)>, busy: usize, found: Option<Found>, tried: u64, said: u64 }
 /// `Ok`: nothing new comes any more. The number of states, and of steps tried.
 pub fn close(bug: &'static str, may: May, most: usize, threads: usize) -> (Result<bool, Found>, usize, u64) {
     let (start, secs) = (std::time::Instant::now(), std::env::var("SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(u64::MAX));
     let first = World::new(may).plain();
-    let shared = Arc::new((Mutex::new(Shared { seen: [first.key()].into_iter().collect(), todo: [(first, 0)].into(), from: vec![(0, 0)], busy: 0, found: None, tried: 0 }), Condvar::new()));
+    let shared = Arc::new((Mutex::new(Shared { seen: [first.key()].into_iter().collect(), todo: [(first, 0)].into(), from: vec![(0, 0)], busy: 0, found: None, tried: 0, said: 0 }), Condvar::new()));
     std::thread::scope(|scope| for _ in 0..threads { let shared = shared.clone(); scope.spawn(move || {
         syncia_core::plant(bug);
         let (lock, more) = &*shared;
@@ -547,7 +547,9 @@ pub fn close(bug: &'static str, may: May, most: usize, threads: usize) -> (Resul
             let mut s = lock.lock().unwrap();
             let (w, id) = loop {
                 if s.found.is_some() || s.seen.len() > most || start.elapsed().as_secs() > secs { more.notify_all(); return }
-                if let Some(x) = s.todo.pop_front() { s.busy += 1; break x }
+                // The shortest way first, until there are too many of them for the memory.
+                let next = if s.todo.len() < 200_000 { s.todo.pop_front() } else { s.todo.pop_back() };
+                if let Some(x) = next { s.busy += 1; break x }
                 if s.busy == 0 { more.notify_all(); return }
                 s = more.wait(s).unwrap()
             };
@@ -562,6 +564,7 @@ pub fn close(bug: &'static str, may: May, most: usize, threads: usize) -> (Resul
             for (n, (name, mut w)) in out.into_iter().enumerate() { w.settle(); if let Some(why) = w.lost() { wrong.get_or_insert((why, name)); continue } let w = w.plain(); let k = w.key(); if here.insert(k) { new.push((k, n as u32, w)) } }
             let mut s = lock.lock().unwrap();
             s.busy -= 1; s.tried += tried;
+            if std::env::var("SHOW").is_err() && start.elapsed().as_secs() >= s.said + 30 { s.said = start.elapsed().as_secs(); eprintln!("  {} s: {} states, {} of them to do", s.said, s.seen.len(), s.todo.len()) }
             if let (Some((why, last)), None) = (wrong, &s.found) {
                 let mut way = vec![]; let mut at = id; while at != 0 { let (up, n) = s.from[at as usize]; way.push(n); at = up }
                 let mut w = World::new(may).plain(); let mut steps = vec![];
