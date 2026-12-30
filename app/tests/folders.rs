@@ -267,3 +267,59 @@ fn own_list() {
     assert_eq!(w.files(0), w.files(1));
     assert!(w.folders[0].done() && w.folders[1].done())
 }
+
+/// The folder is on another drive, which is taken away: while Syncia runs, or before it starts. The place where it was
+/// mounted is then an empty folder. `sudo -E cargo test -p syncia --test folders drive -- --ignored`
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "mounts, so only as root"]
+fn drive() {
+    let run = |args: &[&str]| assert!(std::process::Command::new(args[0]).args(&args[1..]).status().unwrap().success(), "{args:?}");
+    for restart in [false, true] {
+        for early in [false, true] {
+            let mut w = World::new(1 << 20);
+            let top = w._dir.path().to_path_buf();
+            let (drive, place) = (top.join("drive"), top.join("place"));
+            fs::create_dir(&drive).unwrap();
+            fs::create_dir(&place).unwrap();
+            for name in ["valeria", "valeria.side"] {
+                fs::rename(top.join(name), drive.join(name)).unwrap()
+            }
+            let text = |f: &File| f.to_str().unwrap().to_string();
+            let there = || run(&["mount", "--bind", &text(&drive), &text(&place)]);
+            there();
+            w.roots[0] = place.join("valeria");
+            w.folders[0] = folder(&w.roots[0].clone(), 0, 1 << 20);
+            w.connect(true);
+            for i in 0..5 {
+                w.save(i % 2, &format!("d/{i}"), &format!("{i}"))
+            }
+            w.wait(Duration::from_secs(100));
+            assert!(w.folders.iter().all(|f| f.done()));
+            let all = texts(&w.roots[1]);
+            assert_eq!(all.len(), 5);
+            if early {
+                w.save(1, "d/new", "new");
+                w.deliver(3)
+            }
+            run(&["umount", "-l", &text(&place)]);
+            if restart {
+                w.folders[0] = folder(&w.roots[0].clone(), 0, 1 << 20);
+                w.connect(true)
+            } else {
+                w.step(0, Event::Changed)
+            }
+            w.wait(Duration::from_secs(300));
+            assert_eq!(texts(&w.roots[1]).len(), 5 + early as usize, "restart {restart}, early {early}");
+            assert!(fs::read_dir(&place).unwrap().next().is_none(), "nothing is written beside the drive");
+            assert!(w.folders[0].error.is_some() && !w.folders[0].done(), "restart {restart}, early {early}");
+            there();
+            w.save(1, "d/later", "later");
+            w.wait(Duration::from_secs(1000));
+            assert!(w.folders[0].error.is_none() && w.folders.iter().all(|f| f.done()), "{:?}", w.folders[0].error);
+            assert_eq!(texts(&w.roots[0]), texts(&w.roots[1]));
+            assert_eq!(texts(&w.roots[0]).len(), 6 + early as usize);
+            run(&["umount", "-l", &text(&place)])
+        }
+    }
+}

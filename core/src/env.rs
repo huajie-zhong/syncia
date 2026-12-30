@@ -150,5 +150,9 @@ pub trait Env: Disk + Store {
     fn many(&self) -> usize {
         100
     }
+    /// The same if nothing at all is left. One project of several is deleted every day, but hardly ever everything.
+    fn few(&self) -> usize {
+        10
+    }
     fn event(&mut self, _: Event) {}
 }

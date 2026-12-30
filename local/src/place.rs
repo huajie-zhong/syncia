@@ -87,8 +87,10 @@ impl Place {
     }
     fn open_as(root: &File, side: &File, options: Options, adopt: bool) -> Result<Self> {
         prepare_program();
+        // First, so that nothing is made in the place of a drive that is not there.
+        let root = absolute(root).map_err(|e| Error::new(format!("{} is not there: {e}", root.display())))?;
         fs::create_dir_all(side)?;
-        let (root, side) = (absolute(root)?, absolute(side)?);
+        let side = absolute(side)?;
         if side.starts_with(&root) || root.starts_with(&side) {
             return Err(Error::new("Syncia's own folder must be beside the synced one"));
         }

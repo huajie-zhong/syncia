@@ -201,7 +201,8 @@ impl Engine {
             let lines = mine.iter().map(|(path, l)| (path, l, theirs.get(path)));
             let gone = missing(lines, &notes);
             let all = || env.rows().iter().filter(|r| matches!(r.1.agreed, Some(Some(_)))).count();
-            if gone.len() >= env.many() && gone.len() * 2 >= all() {
+            let n = gone.len();
+            if n >= env.many() && n * 2 >= all() || n >= env.few() && n == all() {
                 notes.extend(gone)
             }
         }
