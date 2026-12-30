@@ -204,6 +204,43 @@ fn added_again() {
     })
 }
 
+/// Whatever broke the database, both laptops compare their files again, and nothing is lost.
+#[test]
+fn broken_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut laptops, _relay) = pair(dir.path());
+    for i in 0..2000 {
+        fs::write(laptops[1].root.join(format!("{i}")), format!("{i}")).unwrap()
+    }
+    let mut dice = Dice(3);
+    for round in 0..12 {
+        settle_with(&mut laptops, "there");
+        assert_eq!((laptops[0].files().len(), laptops[0].files() == laptops[1].files()), (2000, true), "round {round}");
+        let side = dir.path().join("valeria/.syncia/Coding");
+        if round % 2 == 0 {
+            laptops[0].kill();
+        } else {
+            assert_eq!(laptops[0].say(&["stop"]).0, 0);
+            laptops[0].on.take().unwrap().wait().unwrap();
+        }
+        fs::write(laptops[1].root.join("7"), format!("new {round}")).unwrap();
+        for name in ["records.db", "records.db-wal"] {
+            let mut bytes = fs::read(side.join(name)).unwrap();
+            // A clean end is trusted, so then the damage is where every start looks.
+            let from = if round % 2 == 0 { dice.roll(bytes.len().max(1) as u64) as usize } else { 0 };
+            for b in bytes.iter_mut().skip(from).take(20_000) {
+                *b = dice.roll(256) as u8
+            }
+            fs::write(side.join(name), bytes).unwrap()
+        }
+    }
+    settle_with(&mut laptops, "there");
+    assert_eq!(laptops[0].files(), laptops[1].files());
+    assert_eq!(laptops[0].files()["7"], "new 11");
+    let all = laptops[0].anywhere(); // what the other one gave it was replaced here, and is kept
+    assert!((0..12).all(|i| all.contains(&format!("new {i}"))))
+}
+
 #[test]
 fn killed_and_cut() {
     let steps = std::env::var("STEPS").map_or(150, |s| s.parse().unwrap());

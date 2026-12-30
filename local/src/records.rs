@@ -1,7 +1,7 @@
 //! The database: SQLite with a write-ahead log. Commits are not flushed; a power cut takes the newest ones, never one
 //! in the middle. The queries name their indexes, or SQLite reads the whole log once it is long.
 use crate::{os, Error, Result};
-use rusqlite::{config::DbConfig, params, Connection, OptionalExtension, Row as Found};
+use rusqlite::{config::DbConfig, params, Connection, ErrorCode, OptionalExtension, Row as Found};
 use std::path::Path as File;
 use syncia_core::{Change, Hash, Head, Id, Keep, LogOp, Past, Path, Row, Seen, Sig, Version};
 
@@ -26,22 +26,39 @@ const PAST: &str = "SELECT path, hash, id FROM log WHERE path IS NOT NULL";
 pub struct Records(Connection);
 
 /// SQLite would move its log into the database by itself after some commits and when it is closed.
-fn start(db: &Connection) -> Result<()> {
+fn start(db: &Connection) -> rusqlite::Result<()> {
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.pragma_update(None, "wal_autocheckpoint", 0)?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     Ok(())
 }
+/// Everything is read only if it was not closed: that is so after any error too.
+fn trusted(db: &Connection) -> rusqlite::Result<u32> {
+    start(db)?;
+    db.pragma_update(None, "synchronous", "NORMAL")?;
+    let version = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version == 1 && db.prepare("SELECT 1 FROM meta WHERE name = 'running'")?.exists([])? {
+        let found: String = db.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+        return Ok(if found == "ok" { 1 } else { 0 });
+    }
+    Ok(version)
+}
+fn broken(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
+}
 impl Records {
-    /// `None`: there is no database yet, or it was never finished.
+    /// `None`: there is no database yet, or it was never finished, or it is broken. Then nothing in it can be trusted,
+    /// and without it both laptops compare their files.
     pub fn open(at: &File) -> Result<Option<Self>> {
         if !os::fs::exists(at)? {
             return Ok(None);
         }
         let db = os::database(at)?;
-        start(&db)?;
-        db.pragma_update(None, "synchronous", "NORMAL")?;
-        match db.pragma_query_value(None, "user_version", |r| r.get(0))? {
+        let version = match trusted(&db) {
+            Err(e) if broken(&e) => 0,
+            r => r?,
+        };
+        match version {
             0 => Ok(None),
             1 => Ok(Some(Records(db))),
             n => Err(Error::new(format!("database: version {n} is newer than this program"))),
