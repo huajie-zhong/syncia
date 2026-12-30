@@ -117,6 +117,15 @@ impl Records {
         let rows = s.query_map([[dir, b"/"].concat(), [dir, b"0"].concat()], |r| path(r, 0))?; // '0' comes right after '/'
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+    /// Of all files: when each was saved, by the system's own clock, its size and its path.
+    pub fn each_time(&self, mut tell: impl FnMut(i64, u64, &[u8])) -> Result<()> {
+        let mut s = self.0.prepare_cached("SELECT modified, size, path FROM files WHERE hash IS NOT NULL AND modified IS NOT NULL")?;
+        let mut rows = s.query([])?;
+        while let Some(r) = rows.next()? {
+            tell(r.get(0)?, r.get::<_, i64>(1)? as u64, r.get_ref(2)?.as_blob().map_err(rusqlite::Error::from)?)
+        }
+        Ok(())
+    }
     pub fn open_rows(&self) -> Result<Vec<(Path, Row)>> {
         self.files("WHERE open ORDER BY path", [])
     }

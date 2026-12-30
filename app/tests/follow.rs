@@ -1,6 +1,6 @@
 //! Following the running program, as the window does.
 use std::{fs, net::TcpListener, process::{Child, Command, Stdio}, sync::mpsc, time::{Duration, Instant}};
-use syncia::{config::{self, Config, FolderConfig, Pair}, daemon::{self, Ask, Status}};
+use syncia::{compare::{self, Compared}, config::{self, Config, FolderConfig, Pair}, daemon::{self, Ask, Status}};
 
 struct Kill(Child);
 impl Drop for Kill {
@@ -57,12 +57,33 @@ fn follow() {
     until("a save", &|s| !done(s));
     until("the same again", &done);
     assert_eq!(fs::read(dir.path().join("laptop1/a/f")).unwrap(), b"x");
+    let s = daemon::ask::<Status>(&home, &Ask::Status).unwrap().unwrap();
+    assert_eq!(s.other, Some(config::name()));
+    assert_eq!(config::other(&home), s.other);
+    let files: Vec<daemon::File> = daemon::ask(&home, &Ask::Recent("F".into(), 5)).unwrap().unwrap();
+    assert_eq!(files.iter().map(|f| (&*f.folder, &*f.path, f.size)).collect::<Vec<_>>(), [("a", "f", 1)]);
     drop(two);
     let s = until("away", &|s| !s.connected);
     assert!(s.same.is_some());
+    // Both changed the same file while they were apart.
+    for i in 0..2 {
+        fs::write(dir.path().join(format!("laptop{i}/a/f")), format!("same\nfrom {i}\n")).unwrap()
+    }
+    let two = start(1);
+    let s = until("a question", &|s| s.connected && !s.folders[0].questions.is_empty() && !s.folders[0].here.busy);
+    let ask = || daemon::ask::<Compared>(&home, &Ask::Compare("a".into(), s.folders[0].questions[0].clone())).unwrap().unwrap();
+    let seen = ask();
+    let only = |s: &Option<compare::Side>| s.as_ref().and_then(|s| Some((s.lines?, s.first.clone()?)));
+    assert_eq!([only(&seen.here), only(&seen.there)], [Some((1, "from 0".into())), Some((1, "from 1".into()))]);
+    drop(two);
+    let same = until("away again", &|s| !s.connected).same;
+    let begin = Instant::now();
+    let seen = ask();
+    assert!(seen.here.is_some() && seen.there.is_none() && begin.elapsed() < Duration::from_secs(2));
+
     daemon::ask::<()>(&home, &Ask::Stop).unwrap().unwrap();
     follower.join().unwrap().unwrap();
     // For the next start.
     drop(config::alone(&home).unwrap());
-    assert_eq!(config::same(&home), s.same)
+    assert_eq!(config::same(&home), same)
 }

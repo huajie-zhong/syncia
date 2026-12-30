@@ -77,6 +77,27 @@ pub fn address(home: &Path) -> Option<SocketAddr> {
 pub fn save_address(home: &Path, at: SocketAddr) -> io::Result<()> {
     private(&home.join("address"), at.to_string().as_bytes())
 }
+/// What the other laptop is called.
+pub fn other(home: &Path) -> Option<String> {
+    fs::read_to_string(home.join("other")).ok()
+}
+pub fn save_other(home: &Path, name: &str) -> io::Result<()> {
+    private(&home.join("other"), name.as_bytes())
+}
+/// What this one is called.
+#[cfg(windows)]
+pub fn name() -> String {
+    use windows_sys::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
+    let mut name = [0; 256];
+    let mut len = name.len() as u32;
+    // SAFETY: the length is that of the buffer.
+    let ok = unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, name.as_mut_ptr(), &mut len) } != 0;
+    String::from_utf16_lossy(&name[..if ok { len as usize } else { 0 }])
+}
+#[cfg(not(windows))]
+pub fn name() -> String {
+    fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().into()
+}
 /// When both laptops had the same files last, in seconds since 1970.
 pub fn same(home: &Path) -> Option<u64> {
     fs::read_to_string(home.join("same")).ok()?.parse().ok()

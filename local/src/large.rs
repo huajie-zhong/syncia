@@ -149,10 +149,14 @@ impl Place {
     }
     /// The person's file, if it still is what was offered.
     fn offered(&mut self, want: &Want) -> Result<Option<crate::files::Open>> {
-        let Some(Seen { sig: Some(sig), hash }) = self.records.row(&want.path)?.seen else { return Ok(None) };
-        let file = self.readable_now(&want.path)?;
+        self.version(&want.path, want.hash)
+    }
+    /// The person's file, if it still is this version.
+    pub(crate) fn version(&mut self, path: &Path, version: Hash) -> Result<Option<crate::files::Open>> {
+        let Some(Seen { sig: Some(sig), hash }) = self.records.row(path)?.seen else { return Ok(None) };
+        let file = self.readable_now(path)?;
         Ok(match file {
-            Some(file) if hash == want.hash && file.sig()? == sig => Some(file),
+            Some(file) if hash == version && file.sig()? == sig => Some(file),
             _ => None,
         })
     }

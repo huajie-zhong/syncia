@@ -1,5 +1,6 @@
 //! The part that always runs: a thread for each folder, the connection, and the answers for the command line.
 use crate::{
+    compare::{self, Compared},
     config::{self, private, Config, FolderConfig},
     folder::{Event, Folder, Question, State, Time},
     hub::{Class, Line, LinkEvent, Route, Routes},
@@ -9,7 +10,7 @@ use std::{
     collections::BTreeSet,
     io::{self, BufRead, BufReader, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
-    path::{Path as File, PathBuf},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
@@ -34,6 +35,9 @@ struct Room {
     thread: thread::JoinHandle<()>,
 }
 
+/// So long a person waits to see the other laptop's version. An older Syncia never answers.
+const SHOWN: Duration = Duration::from_secs(8);
+
 /// Counts what happened, for those who wait for it.
 #[derive(Default)]
 struct Bell(Mutex<u64>, Condvar);
@@ -43,8 +47,8 @@ impl Bell {
         self.1.notify_all()
     }
     /// Waits for more than `seen`, but not for ever.
-    fn wait(&self, seen: u64) -> u64 {
-        *self.1.wait_timeout_while(lock(&self.0), Duration::from_secs(60), |n| *n == seen).unwrap_or_else(|e| e.into_inner()).0
+    fn wait(&self, seen: u64, most: Duration) -> u64 {
+        *self.1.wait_timeout_while(lock(&self.0), most, |n| *n == seen).unwrap_or_else(|e| e.into_inner()).0
     }
 }
 /// All that a status is made of.
@@ -53,6 +57,8 @@ struct Known {
     rooms: Arc<Vec<Room>>,
     current: Arc<Mutex<Option<u32>>>,
     bell: Arc<Bell>,
+    /// What the other laptop is called.
+    other: Arc<Mutex<Option<String>>>,
     /// When both laptops had the same last, and what of that is on disk.
     same: Mutex<[Option<u64>; 2]>,
 }
@@ -66,6 +72,10 @@ pub enum Ask {
     Now,
     /// Folder, question as `Status` showed it, `true`: keep the version on this laptop.
     Answer(String, Vec<Shown>, bool),
+    /// Folder and question: what is in the two versions? Waits for the other laptop, but not for long.
+    Compare(String, Shown),
+    /// The files that were saved last: with this in their path, and at most so many.
+    Recent(String, usize),
     Stop,
 }
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -74,6 +84,9 @@ pub struct Status {
     /// If it is not so now: when both laptops had the same files last, in seconds since 1970.
     #[serde(default)]
     pub same: Option<u64>,
+    /// What the other laptop is called, if it ever said so.
+    #[serde(default)]
+    pub other: Option<String>,
     pub folders: Vec<FolderStatus>,
 }
 #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -89,6 +102,15 @@ pub struct FolderStatus {
     pub questions: Vec<Shown>,
     /// Files that are locked or belong to somebody else.
     pub denied: Vec<String>,
+}
+/// A file that was saved, for people.
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct File {
+    pub folder: String,
+    pub path: String,
+    /// Seconds since 1970.
+    pub time: i64,
+    pub size: u64,
 }
 /// A question, for people. The versions are the first digits of their hash; no file is `None`.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
@@ -109,7 +131,7 @@ impl Shown {
 }
 
 /// Runs until somebody asks it to stop. If it cannot, the file `stopped` says why.
-pub fn run(home: &File, port: Option<u16>) -> io::Result<()> {
+pub fn run(home: &Path, port: Option<u16>) -> io::Result<()> {
     let why = home.join("stopped");
     let _ = std::fs::remove_file(&why);
     // One thread that is gone would leave a folder that is never synced again, and nobody would know.
@@ -122,10 +144,10 @@ pub fn run(home: &File, port: Option<u16>) -> io::Result<()> {
     run_until(home, port).inspect_err(|e| drop(std::fs::write(why, e.to_string())))
 }
 /// Why it is not running, as far as it knew.
-pub fn stopped(home: &File) -> Option<String> {
+pub fn stopped(home: &Path) -> Option<String> {
     std::fs::read_to_string(home.join("stopped")).ok()
 }
-fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
+fn run_until(home: &Path, port: Option<u16>) -> io::Result<()> {
     if ask::<Status>(home, &Ask::Status)?.is_some() {
         return Err(io::Error::other("Syncia is running already"));
     }
@@ -140,6 +162,7 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
     let link: Arc<OnceLock<Link>> = Arc::default();
     let current: Arc<Mutex<Option<u32>>> = Arc::default();
     let waiting = Arc::new(AtomicUsize::new(0));
+    let other = Arc::new(Mutex::new(config::other(home)));
 
     let bell: Arc<Bell> = Arc::default();
     let mut rooms = vec![];
@@ -149,9 +172,10 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
     let rooms = Arc::new(rooms);
 
     let on = {
-        let (rooms, link, current, home, bell) = (rooms.clone(), link.clone(), current.clone(), home.to_path_buf(), bell.clone());
-        let routes = Mutex::new(Routes::new(rooms.iter().map(|r| r.config.name.clone()).collect()));
+        let (rooms, link, current, home, bell, other) = (rooms.clone(), link.clone(), current.clone(), Arc::new(home.to_path_buf()), bell.clone(), other.clone());
+        let routes = Mutex::new(Routes::new(rooms.iter().map(|r| r.config.name.clone()).collect(), config::name()));
         let mut at = address;
+        let beside = home.clone();
         let address = Mutex::new(move |new| {
             if at != Some(new) {
                 at = Some(new);
@@ -176,6 +200,17 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
                         link.wait().send(n, Class::Ordered, folder, bytes);
                         continue;
                     }
+                    Route::Name(name) => {
+                        let mut other = lock(&other);
+                        if other.as_ref() != Some(&name) {
+                            if let Err(e) = config::save_other(&beside, &name) {
+                                eprintln!("could not remember what the other laptop is called: {e}")
+                            }
+                            *other = Some(name);
+                            bell.ring()
+                        }
+                        continue;
+                    }
                     Route::Up(room, n) => (room, Do::Event(Event::Up(n))),
                     Route::Down(room) => (room, Do::Event(Event::Down)),
                     Route::Talk(room, bytes) => (room, Do::Talk(bytes)),
@@ -188,7 +223,7 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
     let started = Link::start(config, on)?;
     let _ = link.set(started.clone());
 
-    let known = Arc::new(Known { home: home.into(), rooms: rooms.clone(), current, bell, same: Mutex::new([config::same(home); 2]) });
+    let known = Arc::new(Known { home: home.into(), rooms: rooms.clone(), current, bell, other, same: Mutex::new([config::same(home); 2]) });
     control(&known)?;
     known.remember();
     drop(known);
@@ -313,6 +348,25 @@ fn control(known: &Arc<Known>) -> io::Result<()> {
                     thread::Builder::new().name("follow".into()).spawn(move || drop(known.follow(stream)))?;
                     return Ok(true);
                 }
+                Ask::Compare(folder, shown) => {
+                    let (known, mut stream) = (known.clone(), stream.try_clone()?);
+                    thread::Builder::new().name("compare".into()).spawn(move || {
+                        let answer = serde_json::to_string(&known.compare(&folder, &shown)).unwrap_or_default();
+                        drop(stream.write_all((answer + "\n").as_bytes()))
+                    })?;
+                    return Ok(true);
+                }
+                Ask::Recent(find, most) => {
+                    let find = find.to_lowercase();
+                    let mut files: Vec<File> = rooms.iter().flat_map(|room| {
+                        let (folder, find) = (room.config.name.clone(), find.clone());
+                        let files = ask_room(room, move |f| f.recent(&find, most)).unwrap_or_default();
+                        files.into_iter().map(move |r| File { folder: folder.clone(), path: String::from_utf8_lossy(r.path.bytes()).into(), time: r.time, size: r.size })
+                    }).collect();
+                    files.sort_by(|a, b| (b.time, &a.path).cmp(&(a.time, &b.path)));
+                    files.truncate(most);
+                    serde_json::to_string(&files)?
+                }
                 Ask::Answer(name, shown, mine) => {
                     let count = shown.len();
                     let shown: BTreeSet<Shown> = shown.into_iter().collect();
@@ -372,12 +426,34 @@ impl Known {
         }
         // Not for every save. After a power cut it may say too early a time, but never too late a one.
         let write = !now && same[0].is_some_and(|t| t >= same[1].unwrap_or(0) + 60);
-        let status = Status { connected, same: same[0].filter(|_| !now), folders };
+        let status = Status { connected, same: same[0].filter(|_| !now), other: lock(&self.other).clone(), folders };
         drop(same);
         if write {
             self.remember()
         }
         status
+    }
+    fn compare(&self, folder: &str, shown: &Shown) -> Compared {
+        let Some(room) = self.rooms.iter().find(|r| r.config.name == folder) else { return Compared::default() };
+        let which = shown.clone();
+        let asked = ask_room(room, move |f| {
+            let q = f.questions().into_iter().find(|q| Shown::new(q) == which)?;
+            let here = q.here.and_then(|h| f.saved(&q.path, h));
+            Some((q, here))
+        });
+        let Some((q, here)) = asked.flatten() else { return Compared::default() };
+        let Some(hash) = q.there else { return compare::compare(here, None) };
+        let _ = room.to.send(Do::Event(Event::Show(q.path.clone(), hash)));
+        let end = Instant::now() + SHOWN;
+        let there = loop {
+            let (seen, path) = (*lock(&self.bell.0), q.path.clone());
+            match ask_room(room, move |f| f.shown(&path, hash)) {
+                Some(Some(there)) => break there,
+                _ if Instant::now() >= end => break None,
+                _ => self.bell.wait(seen, end.saturating_duration_since(Instant::now())),
+            };
+        };
+        compare::compare(here, there)
     }
     /// For the next start.
     fn remember(&self) {
@@ -401,12 +477,12 @@ impl Known {
             last = new;
             // Many open files take long to list, and to tell of them must not cost more than to sync them.
             thread::sleep(Duration::from_millis(250).max(start.elapsed() * 20));
-            seen = self.bell.wait(seen)
+            seen = self.bell.wait(seen, Duration::from_secs(60))
         }
     }
 }
 /// Calls `tell` with every new status, until it returns `false`. Returns when the program has ended, or none is running.
-pub fn follow(home: &File, mut tell: impl FnMut(Status) -> bool) -> io::Result<()> {
+pub fn follow(home: &Path, mut tell: impl FnMut(Status) -> bool) -> io::Result<()> {
     let Some(stream) = say(home, &Ask::Follow)? else { return Ok(()) };
     // It writes something once a minute. If it does not, it hangs, and what it said last may not be true any more.
     stream.set_read_timeout(Some(Duration::from_secs(150)))?;
@@ -421,7 +497,7 @@ pub fn follow(home: &File, mut tell: impl FnMut(Status) -> bool) -> io::Result<(
     }
     Ok(())
 }
-fn say(home: &File, ask: &Ask) -> io::Result<Option<TcpStream>> {
+fn say(home: &Path, ask: &Ask) -> io::Result<Option<TcpStream>> {
     let Ok(at) = std::fs::read_to_string(home.join("control")) else { return Ok(None) };
     let (port, secret) = at.split_once(' ').ok_or_else(|| io::Error::other("the file `control` is damaged"))?;
     let port = port.parse().map_err(io::Error::other)?;
@@ -430,7 +506,7 @@ fn say(home: &File, ask: &Ask) -> io::Result<Option<TcpStream>> {
     Ok(Some(stream))
 }
 /// Asks the running program. `None`: none is running.
-pub fn ask<T: serde::de::DeserializeOwned>(home: &File, ask: &Ask) -> io::Result<Option<T>> {
+pub fn ask<T: serde::de::DeserializeOwned>(home: &Path, ask: &Ask) -> io::Result<Option<T>> {
     let Some(stream) = say(home, ask)? else { return Ok(None) };
     stream.set_read_timeout(Some(Duration::from_secs(60)))?;
     let mut line = String::new();

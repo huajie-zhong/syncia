@@ -290,9 +290,12 @@ impl<C: Conn> Open<C> {
 
 /// Messages about the connection itself, not about a folder.
 const NAMES: u16 = u16::MAX;
+/// What people call the laptop. An older Syncia has no folder with this number, and does not listen.
+const NAME: u16 = u16::MAX - 1;
 
 /// Which folder of this laptop is which one of the other: they have the same name.
 pub struct Routes {
+    me: String,
     names: Vec<String>,
     current: Option<u32>,
     numbers: BTreeMap<u16, usize>,
@@ -300,27 +303,37 @@ pub struct Routes {
 pub enum Route {
     /// For the other laptop.
     Send { link: u32, folder: u16, bytes: Vec<u8> },
+    /// What the other laptop is called.
+    Name(String),
     Up(usize, u32),
     Down(usize),
     /// A message for this folder.
     Talk(usize, Vec<u8>),
 }
 impl Routes {
-    pub fn new(names: Vec<String>) -> Self {
-        Routes { names, current: None, numbers: BTreeMap::new() }
+    pub fn new(names: Vec<String>, me: String) -> Self {
+        Routes { me, names, current: None, numbers: BTreeMap::new() }
     }
     pub fn step(&mut self, event: LinkEvent) -> Vec<Route> {
         match event {
             LinkEvent::Up(link) => {
                 self.current = Some(link);
                 self.numbers.clear();
-                vec![Route::Send { link, folder: NAMES, bytes: postcard::to_stdvec(&self.names).unwrap_or_default() }]
+                vec![
+                    Route::Send { link, folder: NAME, bytes: self.me.clone().into() },
+                    Route::Send { link, folder: NAMES, bytes: postcard::to_stdvec(&self.names).unwrap_or_default() },
+                ]
             }
             LinkEvent::Down => {
                 self.current = None;
                 (0..self.names.len()).map(Route::Down).collect()
             }
             LinkEvent::Address(_) => vec![],
+            LinkEvent::Message(NAME, bytes) => {
+                let name: String = String::from_utf8_lossy(&bytes).chars().filter(|c| !c.is_control()).take(40).collect();
+                let name = name.trim();
+                (!name.is_empty()).then(|| Route::Name(name.into())).into_iter().collect()
+            }
             LinkEvent::Message(NAMES, bytes) => {
                 let (Ok(theirs), Some(link)) = (postcard::from_bytes::<Vec<String>>(&bytes), self.current) else { return vec![] };
                 self.numbers = theirs.iter().enumerate().filter_map(|(there, name)| Some((there as u16, self.names.iter().position(|n| n == name)?))).collect();

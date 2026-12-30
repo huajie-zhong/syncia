@@ -182,7 +182,7 @@ impl Network {
         self.wires.borrow_mut().runs[l] = true;
         let known: Vec<_> = self.known[l].into_iter().collect();
         let hub = Hub::new(Here { l, wires: self.wires.clone() }, [Side::Leader, Side::Follower][l], &known, sim_os::kernel::random() as u32 >> 1, now);
-        self.on[l] = Some(One { hub, routes: Routes::new(names(l)), line: Line::default() })
+        self.on[l] = Some(One { hub, routes: Routes::new(names(l), format!("laptop {l}")), line: Line::default() })
     }
     /// The program ends. `dead`: the computer too, and nobody is told.
     pub fn stop(&mut self, l: usize, dead: bool) {

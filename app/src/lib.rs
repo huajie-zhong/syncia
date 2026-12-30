@@ -1,4 +1,5 @@
 //! The program: one `Folder` for each synced folder, and the connection to the other laptop.
+pub mod compare;
 pub mod config;
 pub mod daemon;
 pub mod folder;
