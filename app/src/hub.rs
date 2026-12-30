@@ -115,7 +115,7 @@ impl<N: Net> Hub<N> {
             Some(at) => at + ANSWER,
             None => c.heard + self.silent(),
         });
-        let look = self.tries.map(|(since, n)| since + Duration::from_secs(TRIES.get(n).copied().unwrap_or((n - TRIES.len() + 3) as u64 * 60)));
+        let look = self.tries.map(|(since, n)| since + Duration::from_secs(TRIES.get(n).copied().unwrap_or_else(|| (n - TRIES.len() + 3) as u64 * 60)));
         [link, look].into_iter().flatten().min()
     }
     pub fn step(&mut self, now: Time, event: Option<In<N::Conn>>) {
