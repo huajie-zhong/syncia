@@ -1,0 +1,1 @@
+(windows:(true,true),steps:[(92,Empty(l:0)),(4294967295,Move(l:1,p:"b",to:"a")),(4294967295,Runnable(l:0,p:"d/b")),(4294967295,Close(l:0)),(4294967295,Delete(l:1,p:"d/c")),(24,Fail(l:0))],seed:0)

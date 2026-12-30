@@ -11,6 +11,7 @@
 //! <side>/history/<date>/...       older versions
 //! <side>/packs                    batches as they arrived
 //! <side>/records.db               the database
+//! <side>/records.broken           an earlier one that turned out to be broken
 //! ```
 //! `<side>` must be on the same file system as `<root>`, because every move is a rename.
 

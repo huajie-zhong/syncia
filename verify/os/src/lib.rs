@@ -33,7 +33,7 @@ pub mod windows_sys {
         pub use windows_sys::Win32::Foundation;
         pub mod Storage { pub mod FileSystem { pub use crate::win::{GetFileInformationByHandleEx, GetFinalPathNameByHandleW, MoveFileExW, ReadDirectoryChangesW}; pub use windows_sys::Win32::Storage::FileSystem::*; } }
         pub mod System {
-            pub mod Threading { pub use crate::win::{CreateEventW, SetEvent, WaitForSingleObject}; pub use windows_sys::Win32::System::Threading::INFINITE; }
+            pub mod Threading { pub use crate::win::{CreateEventW, ResetEvent, SetEvent, WaitForSingleObject}; pub use windows_sys::Win32::System::Threading::INFINITE; }
             pub mod IO { pub use crate::win::{CancelIoEx, GetOverlappedResult}; pub use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED}; }
         }
     }

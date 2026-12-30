@@ -344,8 +344,9 @@ impl Now {
                 if self.judge.went[l] { let new = computer(l, |c, _| files(c, ROOT)).into_keys().filter(|p| before.iter().any(|b| p.strip_suffix(b.as_str()).is_some_and(|d| d.ends_with('/')))).collect(); self.judge.unseen(l, new) }
             }
             Back { l } => {
-                // Gone and back within one batch: Syncia looks before and after each.
-                if self.calls - self.left_at < 40 && computer(l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { self.judge.adrift.extend(computer(l, |c, _| files(c, ROOT)).into_keys()) }
+                // Gone and back within one batch or one look, a few thousandths of a second: Syncia looks for the folder
+                // before and after each. What it then takes for missing is found by the daily look at everything.
+                if self.calls - self.left_at < 40 && computer(l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { for at in [ROOT, AWAY] { self.judge.adrift.extend(computer(l, |c, _| files(c, at)).into_keys()) } }
                 computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; c.child(home, b"away")?; if c.child(home, b"files").is_ok() { if c.remove(home, b"files", true, now).is_err() { c.rename((home, b"files"), (home, b"other"), false, now)? } } c.rename((home, b"away"), (home, b"files"), false, now) })?
             }
         }
@@ -581,6 +582,7 @@ fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
     all.until(now, trace, Duration::from_secs(100), real() + Duration::from_secs(300));
     let f = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));
     let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c)));
+    for l in 0..2 { if computer(l, |c, _| c.find(TOP, format!("{BESIDE}/records.broken").as_bytes(), false).is_ok()) { return Err(format!("BROKEN: laptop {l} no longer trusts its database")) } }
     let mut odd = impossible();
     // A link that both have, and only one of them has the folder behind it.
     for l in 0..2 { if let Some(at) = computer(l, |c, _| linked(c).and_then(|n| c.path(n))) { if computer(1 - l, |c, _| c.find(TOP, &at[1..], false).is_ok_and(|n| matches!(c.node(n).what, kernel::What::Link(_)))) { let at = String::from_utf8_lossy(&at).replacen(&format!("/{ROOT}/"), "", 1) + "/"; odd.extend(f[l].keys().filter(|p| p.starts_with(&at)).cloned()) } } }

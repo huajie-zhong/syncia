@@ -1,15 +1,17 @@
-# For one question only, then it goes: can a folder that is removed and added again leave a broken database on Windows?
+# For one question only, then it goes: does the new test see that Windows still writes after a watcher is gone?
 name: again
 on: { push: { paths: [".github/workflows/again.yml"] } }
 permissions: { contents: read }
 jobs:
   again:
     runs-on: windows-latest
-    timeout-minutes: 25
-    strategy: { fail-fast: false, matrix: { files: [300, 1000, 3000], n: [1, 2] } }
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with: { path: "~/.cargo/registry\ntarget", key: "windows-${{ hashFiles('Cargo.lock') }}" }
-      - run: cargo test --release -p syncia --test program -- --nocapture added_again
-        env: { FILES: "${{ matrix.files }}", AGAIN: "${{ matrix.files == 3000 && 25 || 80 }}" }
+      - run: cargo test --release -p syncia-local --lib -- --nocapture ended_before
+      - shell: bash
+        run: |
+          sed -i '/^            ResetEvent/d' local/src/watch/windows.rs
+          ! cargo test --release -p syncia-local --lib -- --nocapture ended_before

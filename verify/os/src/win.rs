@@ -145,6 +145,7 @@ fn encode(all: &[Report]) -> Vec<u32> {
 pub unsafe fn CreateEventW(_: *const c_void, _: BOOL, _: BOOL, _: *const u16) -> HANDLE { handle() as usize as HANDLE }
 /// # Safety
 /// None is needed.
+pub unsafe fn ResetEvent(_: HANDLE) -> BOOL { 1 }
 pub unsafe fn SetEvent(_: HANDLE) -> BOOL { kernel::wake(me()); 1 }
 /// # Safety
 /// None is needed.

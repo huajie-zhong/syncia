@@ -32,16 +32,17 @@ fn start(db: &Connection) -> rusqlite::Result<()> {
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     Ok(())
 }
-/// Everything is read only if it was not closed: that is so after any error too.
-fn trusted(db: &Connection) -> rusqlite::Result<u32> {
+/// The version, or `None` if it is broken. Everything is read only if it was not closed: that is so after any error too.
+fn trusted(db: &Connection) -> rusqlite::Result<Option<u32>> {
     start(db)?;
     db.pragma_update(None, "synchronous", "NORMAL")?;
     let version = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version == 1 && db.prepare("SELECT 1 FROM meta WHERE name = 'running'")?.exists([])? {
-        let found: String = db.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
-        return Ok(if found == "ok" { 1 } else { 0 });
+        let sound = || db.query_row("PRAGMA integrity_check(1)", [], |r| Ok(r.get::<_, String>(0)? == "ok"));
+        // Twice, because a page that could not be read just now looks broken too.
+        return Ok((sound()? || sound()?).then_some(1));
     }
-    Ok(version)
+    Ok(Some(version))
 }
 fn broken(e: &rusqlite::Error) -> bool {
     matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
@@ -55,8 +56,15 @@ impl Records {
         }
         let db = os::database(at)?;
         let version = match trusted(&db) {
-            Err(e) if broken(&e) => 0,
+            Err(e) if broken(&e) => None,
             r => r?,
+        };
+        let Some(version) = version else {
+            drop(db);
+            // Kept, because it should not have happened. The log goes with it if there is one.
+            os::fs::rename(at, at.with_extension("broken"))?;
+            let _ = os::fs::rename(at.with_extension("db-wal"), at.with_extension("broken-wal"));
+            return Ok(None);
         };
         match version {
             0 => Ok(None),

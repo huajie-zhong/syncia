@@ -3,7 +3,7 @@ use crate::{os::{fs::{File, OpenOptions}, system::*, windows_sys::Win32::{
     Foundation::*,
     Storage::FileSystem::*,
     System::{
-        Threading::{CreateEventW, SetEvent, WaitForSingleObject, INFINITE},
+        Threading::{CreateEventW, ResetEvent, SetEvent, WaitForSingleObject, INFINITE},
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
     },
 }}, Result};
@@ -117,16 +117,51 @@ impl Source {
         }
     }
 }
-impl Drop for Source {
-    fn drop(&mut self) {
-        if self.dead {
-            return;
-        }
+impl Source {
+    /// After this Windows writes neither into the buffer nor into the request.
+    fn end(&mut self) {
         let mut n = 0;
-        // SAFETY: after this Windows does not write into the buffer any more.
+        // SAFETY: the request was made with this handle; it may have ended already. `wake` sets the event too, and then
+        // Windows would not wait for the end of the request, but that sets it once more.
         unsafe {
+            ResetEvent(self.event.as_raw_handle());
             CancelIoEx(self.root.as_raw_handle(), &*self.request);
             GetOverlappedResult(self.root.as_raw_handle(), &*self.request, &mut n, 1);
         }
     }
+}
+impl Drop for Source {
+    fn drop(&mut self) {
+        if !self.dead {
+            self.end()
+        }
+    }
+}
+
+/// The thread that made the request is busy, so Windows takes a while to end it.
+#[cfg(all(test, windows))]
+#[test]
+fn ended_before_it_goes() {
+    use std::sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::channel, Arc};
+    let dir = tempfile::tempdir().unwrap();
+    let mut early = 0;
+    for _ in 0..500 {
+        let (give, take) = channel();
+        let (root, done) = (dir.path().to_path_buf(), Arc::new(AtomicBool::new(false)));
+        let over = done.clone();
+        let busy = std::thread::spawn(move || {
+            give.send(Source::new(&root).unwrap()).unwrap();
+            while !over.load(SeqCst) {
+                std::hint::spin_loop()
+            }
+        });
+        let mut source = take.recv().unwrap();
+        source.wake();
+        source.end();
+        // SAFETY: Windows may still write there: that is the question.
+        early += (unsafe { std::ptr::read_volatile(&source.request.Internal) } == STATUS_PENDING as usize) as u32;
+        done.store(true, SeqCst);
+        busy.join().unwrap()
+    }
+    assert_eq!(early, 0)
 }

@@ -195,6 +195,7 @@ fn added_again() {
                         std::thread::sleep(Duration::from_millis(dice.roll(1500)))
                     }
                     laptops[0].kill();
+                    assert!(!fs::exists(dir.path().join("valeria/.syncia/Coding/records.broken")).unwrap(), "seed {seed}, round {round}");
                     assert_eq!(laptops[0].say(&["remove", "Coding"]).0, 0);
                     let said = laptops[0].say(&["add", "Coding", laptops[0].root.to_str().unwrap()]);
                     assert_eq!(said.0, 0, "seed {seed}, round {round}: {}", said.1)
@@ -237,6 +238,7 @@ fn broken_database() {
     settle_with(&mut laptops, "there");
     assert_eq!(laptops[0].files(), laptops[1].files());
     assert_eq!(laptops[0].files()["7"], "new 11");
+    assert!(fs::exists(dir.path().join("valeria/.syncia/Coding/records.broken")).unwrap());
     let all = laptops[0].anywhere(); // what the other one gave it was replaced here, and is kept
     assert!((0..12).all(|i| all.contains(&format!("new {i}"))))
 }
@@ -290,6 +292,9 @@ fn killed(seed: u64, steps: u64) {
         }
         if i % 25 == 24 {
             settle(&mut laptops);
+            for l in &laptops {
+                assert!(!fs::exists(l.root.join("../.syncia/Coding/records.broken")).unwrap(), "seed {seed}, step {i}")
+            }
             assert_eq!(laptops[0].files(), laptops[1].files(), "seed {seed}, step {i}");
             for l in 0..2 {
                 let all = laptops[l].anywhere();
