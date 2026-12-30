@@ -1,0 +1,14 @@
+# The program of an earlier version, built by Microsoft's tools, printed so that it can be fetched from the log.
+name: program
+on: { push: { paths: [".github/workflows/program.yml"] } }
+permissions: { contents: read }
+jobs:
+  program:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: 87ce898bfb708091dcd37c803aa65c7fde2105f2 }
+      - run: RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p syncia && sha256sum target/release/syncia.exe && rustc -Vv
+      - run: gzip -9c target/release/syncia.exe | base64 -w 4000 | sed 's/^/EXE:/'
