@@ -81,6 +81,13 @@ impl Shown {
 pub fn run(home: &File, port: Option<u16>) -> io::Result<()> {
     let why = home.join("stopped");
     let _ = std::fs::remove_file(&why);
+    // One thread that is gone would leave a folder that is never synced again, and nobody would know.
+    let (tell, before) = (why.clone(), std::panic::take_hook());
+    std::panic::set_hook(Box::new(move |p| {
+        let _ = std::fs::write(&tell, format!("a mistake in Syncia: {p}"));
+        before(p);
+        std::process::exit(101)
+    }));
     run_until(home, port).inspect_err(|e| drop(std::fs::write(why, e.to_string())))
 }
 /// Why it is not running, as far as it knew.
