@@ -20,6 +20,8 @@ fn main() {
     std::panic::set_hook(Box::new(|p| if std::env::var("CALLS").is_ok() || p.location().is_none_or(|l| !l.file().contains("local/src")) { println!("{p}") }));
     let bad = match args.iter().map(|s| s.as_str()).collect::<Vec<_>>()[..] {
         ["find", seconds] => { let s = seconds.parse().unwrap(); if random(s, 7, 1) == 1 { 1 } else { every(false, 4 * s, 1) | every(true, 4 * s, 1) } }
+        ["near"] => near(u32::MAX),
+        ["near", most] => near(most.parse().unwrap()),
         ["every"] => every(false, u64::MAX, u32::MAX),
         ["others"] => every(true, u64::MAX, u32::MAX),
         ["others", seconds] => every(true, seconds.parse().unwrap(), u32::MAX),
@@ -50,6 +52,19 @@ fn every(others: bool, seconds: u64, most: u32) -> i32 {
     let len = cases.len() as u64;
     // Not one story after the other: 7919 is prime, so each comes once.
     all(if others { "others" } else { "every" }, most, |n| (n < len && start.elapsed().as_secs() < seconds).then(|| cases[(n * 7919 % len) as usize].clone()))
+}
+/// The kept cases, with each step a few calls earlier or later: the calls change with the code, and the case with them.
+fn near(most: u32) -> i32 {
+    let mut cases = vec![];
+    for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/cases")).unwrap() {
+        let case = read(&f.unwrap().path());
+        for i in 0..case.steps.len() { if case.steps[i].0 != u32::MAX { for by in -60..=60 {
+            let at = case.steps[i].0 as i64 + by;
+            if at >= 0 { let mut c = case.clone(); c.steps[i].0 = at as u32; cases.push((by.abs(), c)) }
+        } } }
+    }
+    cases.sort_by_key(|c| c.0);
+    all("near", most, |n| cases.get(n as usize).map(|c| c.1.clone()))
 }
 fn twice(seconds: u64, seed: u64) -> i32 {
     let start = Instant::now();

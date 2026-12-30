@@ -96,6 +96,8 @@ struct Now {
     /// Which folder is somewhere else.
     aside: [Name; 2],
     fail: [bool; 2],
+    /// Both laptops were done for some seconds, and nothing has happened since. A power cut now takes nothing at all.
+    calm: bool,
     /// For the driver, after the call.
     kill: [Option<Op>; 2],
     net: Network,
@@ -286,13 +288,15 @@ impl Now {
             Overflow { l } => computer(l, |c, _| { let w = c.windows; for r in c.reports.values_mut() { r.overflow(w) } }),
             Late { l } => computer(l, |c, _| c.late = true),
             Tell { l } => computer(l, |c, _| { c.late = false; c.answer(); c.catch_up() }),
+            Empty { .. } if self.judge.wiped => return Err(Code::NoEntry),
             Gone { l } | Empty { l } => computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; if c.child(home, b"away").is_ok() { return Err(Code::Exists) } c.rename((home, b"files"), (home, b"away"), false, now)?; if matches!(op, Empty { .. }) { self.judge.cut = true; c.add(home, b"files", kernel::What::Dir(Default::default()), 0o755, now)?; } Ok(()) })?,
             Wipe { l } => {
                 if computer(l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { return Err(Code::NoEntry) } // it would take the other folder for the right one, and copy everything into it
                 let (_, before) = left_on(l);
                 computer(l, |c, now| { let mut left = vec![c.find(TOP, BESIDE.as_bytes(), true)?]; let mut dirs = vec![]; while let Some(d) = left.pop() { dirs.push(d); let all: Vec<(Vec<u8>, u64)> = c.dir(d)?.iter().map(|x| (x.0.clone(), *x.1)).collect(); for (name, n) in all { if c.dir(n).is_ok() { left.push(n) } else { let _ = c.remove(d, &name, false, now); } } } for d in dirs.into_iter().rev() { if let Some((a, name)) = c.parent(d) { let _ = c.remove(a, &name, true, now); } } Ok(()) })?;
                 let (own, left) = left_on(l);
-                self.judge.wipe(l, &before, &own, &left)
+                let here = computer(l, |c, _| files(c, ROOT));
+                self.judge.wipe(l, &here, &before, &own, &left)
             }
             Aside { l, p } => {
                 let here = computer(l, |c, now| { let was = files(c, ROOT); let home = c.find(TOP, b"home", true)?; let n = c.find(TOP, full(p).as_bytes(), true)?; c.dir(n)?; let (d, name) = c.parent(n).unwrap(); if c.child(home, b"aside").is_ok() || matches!(op, Aside { .. }) && linked(c).is_some() { return Err(Code::Exists) } c.rename((d, &name), (home, b"aside"), false, now)?; c.add(d, &name, kernel::What::Link(ASIDE.to_vec()), 0o777, now)?; Ok(was) })?;
@@ -307,6 +311,7 @@ impl Now {
         Ok(())
     }
     fn happen(&mut self, op: Op) {
+        self.calm &= matches!(op, Power { .. });
         let r = self.act(&op);
         if self.trace { println!("    @{} {op:?}{}", self.calls, match &r { Ok(()) => String::new(), Err(e) => format!(": {e:?}") }) }
         // Syncia reads the file: the program that saves tries again.
@@ -324,7 +329,7 @@ pub struct Outcome { pub calls: u64, pub seconds: u64, pub log: Vec<(usize, &'st
 pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
     for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| c.settle()) }
-    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::default(), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], aside: [""; 2], waits: vec![], fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && std::env::var("TALK").is_ok()), asleep: [None, None], log: vec![], begun: vec![], trace, quiet: false, endless: false }));
+    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::default(), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], aside: [""; 2], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && std::env::var("TALK").is_ok()), asleep: [None, None], log: vec![], begun: vec![], trace, quiet: false, endless: false }));
     let hooked = shared.clone();
     kernel::hook(Some(Rc::new(move |m, name| {
         let mut n = hooked.borrow_mut();
@@ -362,7 +367,7 @@ impl Laptops {
             let program = self.on[l].take();
             now.borrow_mut().net.stop(l, matches!(op, Power { .. }));
             match op {
-                Restart { .. } => if let Some(p) = program { if let Err(e) = p.close() { if trace { println!("    laptop {l}: {e}") } } },
+                Restart { .. } => if let Some(p) = program { now.borrow_mut().judge.opened[l] = false; if let Err(e) = p.close() { if trace { println!("    laptop {l}: {e}") } } },
                 _ => if let Some(p) = program { p.kill() },
             }
             if let Power { names, blocks, .. } = op {
@@ -378,7 +383,8 @@ impl Laptops {
                 });
                 let (own, left) = left_on(l);
                 if trace { computer(l, |c, _| println!("    after the cut: {:?} {:?}", files(c, ROOT), files(c, BESIDE))) }
-                n.judge.power(l, &before, &after, &own, &left);
+                let calm = std::mem::take(&mut n.calm);
+                n.judge.power(l, &before, &after, &own, &left, calm);
                 self.cut[l].get_or_insert(was);
             }
             self.start(now, l);
@@ -388,7 +394,7 @@ impl Laptops {
             { let mut n = now.borrow_mut(); if n.asleep[l].is_some_and(|t| t <= real()) { n.asleep[l] = None; n.net.wires.borrow_mut().awake[l] = true } if n.asleep[l].is_some() { continue } }
             kernel::run_background(l);
             if self.on[l].is_none() { self.start(now, l); return true }
-            if self.on[l].as_ref().is_some_and(|p| p.open()) { if let Some(was) = self.cut[l].take() { let (own, left) = left_on(l); if trace { println!("    after the repair: {own:?}") } now.borrow_mut().judge.repaired(l, &was, &own, &left) } }
+            if self.on[l].as_ref().is_some_and(|p| p.open()) { now.borrow_mut().judge.opened[l] = true; if let Some(was) = self.cut[l].take() { let (own, left) = left_on(l); if trace { println!("    after the repair: {own:?}") } now.borrow_mut().judge.repaired(l, &was, &own, &left) } }
         }
         for l in 0..2 { if std::mem::take(&mut self.failed[l]) { now.borrow_mut().judge.stops(l) } }
         let awake = { let mut n = now.borrow_mut(); let some = n.net.flow(real(), [clock(0), clock(1)]); if some { return true } [0, 1].map(|l| n.asleep[l].is_none()) };
@@ -453,6 +459,7 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
         let rest = std::mem::take(&mut now.borrow_mut().rest).max(5) as u64;
         all.until(now, trace, Duration::from_secs(rest), real() + Duration::from_secs(600));
         let done = all.done();
+        { let mut n = now.borrow_mut(); n.calm = done && n.held.is_empty() && !n.judge.shut && n.waits.is_empty(); }
         for l in 0..2 { if computer(l, |c, _| c.find(TOP, ROOT.as_bytes(), true).is_err()) { if let Some(e) = &all.said[l] { if !e.contains(" is not there") && ["(os error 2)", "(os error 3)"].iter().any(|c| e.contains(c)) { return Err(format!("UNCLEAR: the folder is gone, and Syncia says {e:?}")) } } } }
         let mut n = now.borrow_mut();
         for l in 0..2 { let f = computer(l, |c, _| own(c)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f); n.judge.unsure[l] = all.said[l].is_some() } }

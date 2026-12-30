@@ -12,7 +12,7 @@ ALL = [
     ("folder-gone", "by accident: the deletion of the whole folder was sent", [(PLACE, "            Ok(id) if id == self.id => Ok(()),", "            _ => Ok(()),")]),
     ("one-shut-folder", "by accident: a file that cannot be read stops the whole folder", [(PLACE, "            (Err(e), At::Live(path)) if e.one_file => self", "            (Err(e), At::Live(path)) if false && e.one_file => self")]),
     ("packs-gone", "two real Windows machines: Syncia's own folder was deleted while it ran, and Windows let go of all but the records", [(PLACE, "|_| whole && !another", "|_| !another")]),
-    ("elsewhere-is-gone", "by reading: a folder that is a link now, or on another disk", [("local/src/files/linux.rs", "None if found(statat(", "None if false && found(statat("), ("local/src/files/windows.rs", "            Err(Error::elsewhere())\n        }", "            Ok(None)\n        }")]),
+    ("elsewhere-is-gone", "by reading: a folder that is a link now, or on another disk", [("local/src/files/linux.rs", "None if leaves(", "None if false && leaves("), ("local/src/files/windows.rs", "!= 0 => return Err(Error::elsewhere()),", "!= 0 => return Ok(None),"), ("local/src/files/windows.rs", "        Err(Error::elsewhere())\n    }", "        Ok(None)\n    }")]),
     # Not here: a report of Windows that comes late (`drain` for `drain_all`). It is only acted on later, and all ends well.
     ("same-time", "by accident: two saves within one tick of the clock", [(PLACE, "(self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig)", "Some(sig)")]),
     ("future-date", "two real Windows machines after a wrong clock: a file with a date in the future is never done", [(PLACE, "(self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig)", "(self.fine || sig.modified.max(sig.changed) < self.clock.now()?).then_some(sig)")]),
@@ -22,11 +22,13 @@ ALL = [
     ("busy-round", "simulator", [(FOLDER, "        if self.running {\n            return [t.reopen, t.walk]", "        if false {\n            return [t.reopen, t.walk]")]),
     ("seen-by-checkpoint", "simulator", [(FOLDER, "        if place.open_rows() != self.left || check(place.new_rules(&self.left), &mut self.error)? {\n            self.timers.look = Some(now)", "        if false {\n            self.timers.look = Some(now)")]),
     ("denied-for-ever", "simulator", [(PLACE, "for path in std::mem::take(&mut self.denied) {", "for path in std::collections::BTreeSet::<Path>::new() {")]),
+    ("list-hides-damage", "simulator", [(PLACE, "if self.stale && !self.crashed {", "if self.stale {")]),
     ("silent-watcher", "simulator", [(PLACE, "        if marks.over {", "        if false {")]),
     ("no-answer", "simulator", [(FOLDER, "                self.out.push(Talk::Sums(want, first, sums.as_ref().map_or(None, |s| s.clone().flatten())));", "                if let Ok(Some(s)) = &sums {\n                    self.out.push(Talk::Sums(want, first, s.clone()))\n                }")]),
     ("old-version-shown", "simulator, twice", [(FOLDER, "left != self.left && (news || left.iter().any(|r| r.1.card.is_some()))", "left != self.left && news")]),
     ("question-for-shut-folder", "simulator", [("core/src/land.rs", "return Ok(if here == slot.base { Swap::Busy } else { Swap::Edited });", "let _ = here;\n                    return Ok(Swap::Edited);")]),
-    ("large-again-and-again", "simulator", [(FOLDER, "                self.timers.retry = Some(now + RETRY)\n", "                self.again = true\n")]),
+    # Not here: a large file that was received wrong is asked for again at once and not after 30 s. That ends by itself, because
+    # the sender hears of every change of its file, so the second try is right.
     ("other-folder-recorded", "simulator", [(PLACE, "self.still_there().and_then(|_| self.records.commit(change))", "self.records.commit(change)")]),
     ("rounds-while-in-use", "simulator", [(FOLDER, "!place.untold(None).is_empty() || place.open_rows() != self.left;", "news(place) || place.open_rows() != self.left;")]),
     ("unread-after-cut", "simulator", [(PLACE, "if let (true, At::Live(path), Err(e)) = (self.crashed, at, &r)", "if let (true, At::Live(path), Err(e)) = (false, at, &r)")]),
@@ -56,9 +58,12 @@ def main():
         src, dst = TOP / name, copy / name
         if src.is_dir():
             shutil.rmtree(dst, ignore_errors=True)
-            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("target", "bad"))
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("target", "bad"), copy_function=shutil.copy)      # new times, or cargo takes what an earlier run left
         else:
-            shutil.copy2(src, dst)
+            shutil.copy(src, dst)
+    build = ["cargo", "build", "--release", "-q", "-p", "whole"]
+    subprocess.run(build, cwd=copy, check=True)
+    correct = shutil.copy2(copy / "target/release/whole", copy / "correct")
     left = []
     for name, _, changes in chosen:
         before = {}
@@ -68,9 +73,9 @@ def main():
             now = at.read_text()
             assert now.count(old) == 1, f"{name}: this is {now.count(old)} times in {file}, not once: {old!r}"
             at.write_text(now.replace(old, new))
-        build = subprocess.run(["cargo", "build", "--release", "-q", "-p", "whole"], cwd=copy, capture_output=True, text=True, env={**os.environ, "RUSTFLAGS": "-Awarnings"})
-        if build.returncode:
-            print(f"{name}: does not compile\n{build.stderr}")
+        built = subprocess.run(build, cwd=copy, capture_output=True, text=True, env={**os.environ, "RUSTFLAGS": "-Awarnings"})
+        if built.returncode:
+            print(f"{name}: does not compile\n{built.stderr}")
             left.append(name)
         else:
             kept = subprocess.run([copy / "target/release/whole", "cases"], cwd=copy, capture_output=True, text=True).stdout
@@ -81,7 +86,18 @@ def main():
                     at.write_text(text)
                 continue
             start = time.time()
-            run = subprocess.run([copy / "target/release/whole", "find", seconds], cwd=copy, capture_output=True, text=True)
+            for old in pathlib.Path(tempfile.gettempdir()).glob("whole-*.ron"):
+                if re.match(r"whole-(near|7|every|others)-", old.name):
+                    old.unlink()
+            for how in [["near", "1"], ["find", seconds]]:
+                run = subprocess.run([copy / "target/release/whole", *how], cwd=copy, capture_output=True, text=True)
+                if run.returncode:
+                    break
+            for new in pathlib.Path(tempfile.gettempdir()).glob("whole-*-1.ron"):
+                if run.returncode and re.match(r"whole-(near|7|every|others)-", new.name):
+                    shutil.copy2(new, copy / f"{name}.ron")
+                    if subprocess.run([correct, "case", new], capture_output=True).returncode:
+                        print(f"NOT THIS MISTAKE: {new.name} goes wrong without it too", flush=True)
             lines = run.stdout.strip().splitlines()
             shown = ', '.join(kept) or 'none'
             found = ' | '.join(l.strip() for l in lines)[:330] if run.returncode else f'NOT FOUND: {lines[-1]}'

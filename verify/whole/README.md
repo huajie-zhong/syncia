@@ -4,13 +4,14 @@
 
 | Command | What it does |
 |---|---|
-| `cargo run --release -p whole -- cases` | all kept cases, 1 s |
+| `cargo run --release -p whole -- cases` | all kept cases, 1 s. Each once showed a mistake, real or planted |
 | `cargo run --release -p whole -- random 60 [seed]` | random cases on all processors, about 200 a second. What goes wrong is made small and saved in the folder for temporary files |
-| `cargo run --release -p whole -- every` | nine small stories on two Windows and on two Linux laptops, and before every single call of each: the call fails, the program ends, or the power fails in one of six ways; also a power cut after a failed call, a crash or an orderly end. 117,000 cases |
+| `cargo run --release -p whole -- every` | nine small stories on two Windows and on two Linux laptops, and before every single call of each: the call fails, the program ends, or the power fails in one of six ways; also a power cut after a failed call, a crash or an orderly end. 127,620 cases |
+| `cargo run --release -p whole -- near [most]` | every kept case again, with each of its steps up to 60 calls earlier or later. 4,000 cases, 1 min |
 | `… -- twice 120 [seed]` | one of the cases of `every`, and a second fault soon after the first, most of the time in the repair |
 | `… -- others` | the same stories, and before every call one of 18 things that a person, a program, the clock or the network does. 450,000 cases |
 | `TALK=1 cargo run --release -p whole -- case <file>` | one case, step by step. `CALLS=1`: also every call to the system |
-| `python3 verify/whole/mistakes.py [seconds]` | puts real mistakes back in, one at a time, and says how long the search needs to find each |
+| `python3 verify/whole/mistakes.py [seconds]` | puts 34 real mistakes back in, one at a time. Most are shown by a kept case at once; for the others, how long the search needs |
 
 ## How it works
 
