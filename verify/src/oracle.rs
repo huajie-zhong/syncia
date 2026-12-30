@@ -113,6 +113,8 @@ impl Oracle {
     /// The power went right after a person had answered, and took the answer: the version of w counts as it did before.
     /// The other laptop still knows the answer that keeps the version of w.
     pub fn still_answered(&mut self, w: usize, p: usize) { let (now, other) = (self.side[w].now[p], self.side[1 - w].now[p]); if let Some(v) = (0..self.all.len() as u16).rev().find(|&v| { let x = &self.all[v as usize]; x.path == p && x.joined && x.parents.contains(&now) && self.content(v) == self.content(now) && self.from(v, other) }) { self.side[w].now[p] = v; self.all[v as usize].seen[w] = true } }
+    /// The question about the file of the other laptop was only shown there, and so was the answer. `w` has no such file and never heard of either.
+    pub fn never_heard(&mut self, w: usize, p: usize) { let now = self.side[w].now[p]; let v = &self.all[now as usize]; if v.joined && v.content == 0 { self.unanswered(w, p); if self.side[w].now[p] != now { self.side[w].deleted[p].retain(|d| d.0 != now) } } }
     pub fn unanswered(&mut self, w: usize, p: usize) { let v = &self.all[self.side[w].now[p] as usize]; if v.joined && v.parents.len() == 2 && self.content(v.parents[0]) != self.content(v.parents[1]) { self.side[w].now[p] = v.parents[0]; self.excused[p] = true } }
     /// Syncia's own records and packs on l are gone: it can keep no promise made there.
     /// `l` was told of a version that is on neither laptop, and it was not `l` that lost it: the disk of `l` was set back too, and what is there now is from before, or was made since without it.
