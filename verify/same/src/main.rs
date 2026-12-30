@@ -80,11 +80,13 @@ macro_rules! system { ($name:ident, $fs:path, $calls:ident, $watch:path) => { mo
             }
         }
     }
-    pub fn run(top: &Path, steps: &[Step]) -> Vec<String> {
+    /// `before` is called with the number of each step.
+    pub fn run(top: &Path, steps: &[Step], before: impl Fn(usize)) -> Vec<String> {
         let mut slots: [Option<fs::File>; 3] = [None, None, None];
         let mut log = vec![];
         let watch = <$watch>::new(top, || ()).ok().unwrap();
-        for step in steps {
+        for (i, step) in steps.iter().enumerate() {
+            before(i);
             let mut answer = match *step {
                 Step::Open { slot, name, access, share, kind } => { slots[slot] = None; told(open(&top.join(name), access, share, kind), |f| { slots[slot] = Some(f); "open".into() }) }
                 Step::Close(s) => { slots[s] = None; "closed".into() }
@@ -183,15 +185,19 @@ system!(sim_windows, sim_os::fs, sim_windows_calls, sim_local_windows::Watch);
 const LONG: usize = 25;
 fn on_real(steps: &[Step]) -> Vec<String> {
     let dir = tempfile::tempdir().unwrap();
-    real::run(&std::fs::canonicalize(dir.path()).unwrap(), steps)
+    real::run(&std::fs::canonicalize(dir.path()).unwrap(), steps, |_| ())
 }
 #[cfg(unix)]
-fn on_sim(windows: bool, steps: &[Step]) -> Vec<String> {
+/// `told`: before which step the system gets around to telling of what was written to a file that is still open.
+fn on_sim(windows: bool, steps: &[Step], told: &[(usize, String)]) -> Vec<String> {
     sim_os::kernel::start(&[windows], 1);
     let r = sim_os::kernel::on(0, || {
         let top = PathBuf::from(if windows { r"\\?\C:\same" } else { "/same" });
         sim_os::fs::create_dir_all(&top).unwrap();
-        if windows { sim_windows::run(&top, steps) } else { sim_linux::run(&top, steps) }
+        let before = |i| for (_, name) in told.iter().filter(|t| t.0 == i) {
+            sim_os::kernel::computer(0, |c, _| if let Ok(id) = c.find(sim_os::kernel::TOP, format!("same/{name}").as_bytes(), false) { c.catch_up_on(id) })
+        };
+        if windows { sim_windows::run(&top, steps, before) } else { sim_linux::run(&top, steps, before) }
     });
     sim_os::kernel::stop();
     r
@@ -256,7 +262,20 @@ fn main() {
             let (seed, long) = head.split_once(' ').unwrap();
             let mut steps = steps(seed.parse().unwrap(), long.parse().unwrap());
             let real: Vec<String> = lines.by_ref().take(steps.len()).map(String::from).collect();
-            let sim = on_sim(true, &steps);
+            // Windows tells of what is written to an open file whenever it likes. Told early, it is not told again when the file is closed.
+            let mut told = vec![];
+            let sim = loop {
+                let sim = on_sim(true, &steps, &told);
+                let early = (0..steps.len()).find_map(|i| {
+                    let (_, heard) = real[i].split_once('\t')?;
+                    let (_, claimed) = sim[i].split_once('\t')?;
+                    heard.split(' ').filter(|h| !h.is_empty() && !h.ends_with('*') && !claimed.split(' ').any(|s| s.trim_end_matches('*') == *h)).map(|h| (i, h.to_string())).find(|t| !told.contains(t))
+                });
+                match early {
+                    Some(early) => told.push(early),
+                    None => break sim,
+                }
+            };
             n += 1;
             // Good to know, and no mistake.
             for i in 0..steps.len() {
@@ -280,13 +299,13 @@ fn main() {
     while start.elapsed() < Duration::from_secs(num(0, 10)) {
         let mut all = steps(num(1, 1) * 1_000_000 + n as u64, LONG);
         n += 1;
-        let differ = |s: &[Step]| differs(&on_real(s), &on_sim(false, s));
+        let differ = |s: &[Step]| differs(&on_real(s), &on_sim(false, s, &[]));
         let Some(i) = differ(&all) else { continue };
         all.truncate(i + 1);
         // As few steps as possible.
         let mut i = 0;
         while i + 1 < all.len() { let mut fewer = all.clone(); fewer.remove(i); if differ(&fewer) == Some(fewer.len() - 1) { all = fewer } else { i += 1 } }
-        kinds.add(&all, &on_real(&all), &on_sim(false, &all))
+        kinds.add(&all, &on_real(&all), &on_sim(false, &all, &[]))
     }
     kinds.end(n)
 }
