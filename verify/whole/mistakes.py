@@ -20,7 +20,7 @@ ALL = [
     ("not-watched-again", "by accident: a folder that can be read again is not looked at", [(PLACE, "marks.names.extend(std::mem::take(&mut self.root.unread).into_iter().map(|name| (name, true)));", "")]),
     ("list-too-early", "by accident: lines that leave the list while changes wait", [(PLACE, "self.stale || self.rules.len() > 1 && looked &&", "self.stale || self.rules.len() > 1 ||")]),
     ("flush-nothing", "simulator", [("local/src/records.rs", "randomblob(16)", "1")]),
-    ("one-bad-read", "simulator: one page that cannot be read just now, and a good database was thrown away", [("local/src/records.rs", "(sound()? || sound()?)", "(sound()?)")]),
+    ("one-bad-read", "simulator: one page that cannot be read just now, and a good database was thrown away", [("local/src/records.rs", 'if found.contains("get the page")', 'if false && found.contains("get the page")'), ("local/src/records.rs", '|| found.contains("failed to get")', "")]),
     ("busy-round", "simulator", [(FOLDER, "        if self.running {\n            return [t.reopen, t.walk]", "        if false {\n            return [t.reopen, t.walk]")]),
     ("seen-by-checkpoint", "simulator", [(FOLDER, "        if place.open_rows() != self.left || check(place.new_rules(&self.left), &mut self.error)? {\n            self.timers.look = Some(now)", "        if false {\n            self.timers.look = Some(now)")]),
     ("denied-for-ever", "simulator", [(PLACE, "for path in std::mem::take(&mut self.denied) {", "for path in std::collections::BTreeSet::<Path>::new() {")]),

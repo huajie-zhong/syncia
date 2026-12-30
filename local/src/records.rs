@@ -1,7 +1,7 @@
 //! The database: SQLite with a write-ahead log. Commits are not flushed; a power cut takes the newest ones, never one
 //! in the middle. The queries name their indexes, or SQLite reads the whole log once it is long.
 use crate::{os, Error, Result};
-use rusqlite::{config::DbConfig, params, Connection, ErrorCode, OptionalExtension, Row as Found};
+use rusqlite::{config::DbConfig, ffi, params, Connection, ErrorCode, OptionalExtension, Row as Found};
 use std::path::Path as File;
 use syncia_core::{Change, Hash, Head, Id, Keep, LogOp, Past, Path, Row, Seen, Sig, Version};
 
@@ -38,9 +38,11 @@ fn trusted(db: &Connection) -> rusqlite::Result<Option<u32>> {
     db.pragma_update(None, "synchronous", "NORMAL")?;
     let version = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version == 1 && db.prepare("SELECT 1 FROM meta WHERE name = 'running'")?.exists([])? {
-        let sound = || db.query_row("PRAGMA integrity_check(1)", [], |r| Ok(r.get::<_, String>(0)? == "ok"));
-        // Twice, because a page that could not be read just now looks broken too.
-        return Ok((sound()? || sound()?).then_some(1));
+        let found: String = db.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+        if found.contains("get the page") || found.contains("failed to get") {
+            return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_IOERR), Some(found))); // the disk's fault
+        }
+        return Ok((found == "ok").then_some(1));
     }
     Ok(Some(version))
 }
