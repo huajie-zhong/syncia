@@ -1,0 +1,1 @@
+(windows:(true,true),steps:[(4294967295,Save(l:0,p:"d/c",how:Over)),(4294967295,Save(l:1,p:"d/c",how:New)),(313,Delete(l:1,p:"d/c")),(42,Clock(l:1,seconds:28800)),(0,Power(l:0,names:3,blocks:0))],seed:1)
