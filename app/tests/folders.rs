@@ -192,13 +192,13 @@ fn both_versions() {
     assert!(w.folders[0].done() && w.folders[1].done());
     // What was saved last.
     let old = std::time::SystemTime::now() - Duration::from_secs(100);
-    for (name, age) in [("B/New.txt", 1), ("b/older", 2), ("c", 3)] {
+    for (name, age) in [("B/New.txt", 1), ("d/older", 2), ("c", 3)] {
         w.save(0, name, "text");
         fs::File::options().write(true).open(w.roots[0].join(name)).unwrap().set_modified(old - Duration::from_secs(age)).unwrap()
     }
     w.wait(Duration::from_secs(5));
     let recent = |l: usize, find: &str, most| w.folders[l].recent(find, most).iter().map(|r| String::from_utf8_lossy(r.path.bytes()).into_owned()).collect::<Vec<_>>();
-    assert_eq!(recent(0, "", 9), ["a", "B/New.txt", "b/older", "c"]);
+    assert_eq!(recent(0, "", 9), ["a", "B/New.txt", "d/older", "c"]);
     assert_eq!(recent(0, "", 2), ["a", "B/New.txt"]);
     assert_eq!(recent(0, "new", 9), ["B/New.txt"]);
     assert_eq!(recent(1, "", 9).len(), 4);
