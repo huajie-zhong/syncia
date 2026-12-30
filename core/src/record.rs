@@ -210,7 +210,7 @@ impl Draft {
         let mut row = self.row(store, path);
         if let Some(Some(old)) = row.agreed {
             if version != Some(Some(old)) {
-                self.lost_version(store, path, old, told)
+                self.lost_version(store, path, old, told.filter(|_| row.card.is_none()))
             }
         }
         row.agreed = version;
@@ -222,7 +222,8 @@ impl Draft {
 
     /// Both laptops call this with the same batch, each for its own side.
     pub fn record(&mut self, store: &impl Store, me: Side, offer: &Offer, results: &[(Path, Version, Got)]) {
-        // Only if the records fitted together did both replace the same version.
+        // Only if the records fitted together did both replace the same version, and not if there was a question: a power
+        // cut may have taken the record of one of them.
         let told = (!offer.whole).then_some(offer.id);
         for note in &offer.notes {
             match note {

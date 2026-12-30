@@ -83,7 +83,7 @@ LoseDb(l) ==
     /\ lap' = [lap EXCEPT ![l] = [@ EXCEPT !.agreed = None, !.point = None, !.count = 0, !.offer = None, !.offered = None, !.card = FALSE, !.ask = FALSE, !.past = FALSE, !.chain = {}]]
     /\ faults' = faults + 1 /\ Remember /\ Only(l) /\ UNCHANGED <<anc, dels, chose, fresh, points, saves, bad>>
 Prune(l) ==
-    /\ faults < MaxFaults /\ lap[l].past /\ lap[l].point # None
+    /\ faults < MaxFaults /\ lap[l].past /\ lap[l].point # None /\ lap[l].offer = None
     /\ lap' = [lap EXCEPT ![l].past = FALSE, ![l].chain = IF NoteLocal THEN {} ELSE {lap[l].point}]
     /\ faults' = faults + 1 /\ Remember /\ Only(l) /\ UNCHANGED <<anc, dels, chose, fresh, points, saves, bad>>
 

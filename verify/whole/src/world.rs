@@ -49,6 +49,8 @@ pub enum Op {
     Address { l: usize },
     /// The lid is closed for so many seconds.
     Sleep { l: usize, seconds: u32 },
+    /// Nobody does anything for so many seconds.
+    Pause { seconds: u32 },
     Overflow { l: usize },
     /// Windows tells of changes late, until the next `Tell`.
     Late { l: usize },
@@ -85,6 +87,8 @@ struct Now {
     net: Network,
     /// Until when each of them sleeps.
     asleep: [Option<Duration>; 2],
+    /// How long nobody does anything, in seconds, once.
+    rest: u32,
     /// Which laptop called what, and after how many calls each step came.
     log: Vec<(usize, &'static str)>,
     begun: Vec<usize>,
@@ -121,6 +125,12 @@ fn own(c: &Computer) -> Files { files(c, if c.find(TOP, AWAY.as_bytes(), true).i
 fn everywhere(c: &Computer) -> BTreeSet<String> {
     let own = files(c, BESIDE).into_iter().filter(|(p, _)| p.starts_with("history/") || p.starts_with("work/") || p.starts_with("large/")).map(|x| x.1);
     files(c, ROOT).into_values().chain(files(c, AWAY).into_values()).chain(files(c, OTHER).into_values()).chain(own).collect()
+}
+
+/// Every version on laptop `l`, and every one on either.
+fn left_on(l: usize) -> (BTreeSet<String>, BTreeSet<String>) {
+    let left = (0..2).flat_map(|m| computer(m, |c, _| if m == l { everywhere(c) } else { let mut all = files(c, BESIDE); all.retain(|p, _| p.starts_with("history/") || p.ends_with(".old")); all.into_values().chain([ROOT, AWAY, OTHER].iter().flat_map(|t| files(c, t).into_values())).collect() })).collect();
+    (computer(l, |c, _| everywhere(c)), left)
 }
 
 impl Now {
@@ -215,6 +225,7 @@ impl Now {
             Mute => { let mut w = self.net.wires.borrow_mut(); w.mute = !w.mute }
             Wall { l } => { let mut w = self.net.wires.borrow_mut(); if w.wall[1 - l] { return Err(Code::Exists) } w.wall[l] = true }
             Address { l } => self.net.wires.borrow_mut().moved(l),
+            Pause { seconds } => self.rest = seconds,
             Sleep { l, seconds } => { if self.asleep[l].is_some() { return Err(Code::Exists) } self.asleep[l] = Some(real() + Duration::from_secs(seconds as u64)); self.net.wires.borrow_mut().awake[l] = false }
             Overflow { l } => computer(l, |c, _| { let w = c.windows; for r in c.reports.values_mut() { r.overflow(w) } }),
             Late { l } => computer(l, |c, _| c.late = true),
@@ -242,7 +253,7 @@ pub struct Outcome { pub calls: u64, pub seconds: u64, pub log: Vec<(usize, &'st
 pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
     for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| c.settle()) }
-    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::default(), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], waits: vec![], fail: [false; 2], kill: [None, None], net: Network::new(trace && std::env::var("TALK").is_ok()), asleep: [None, None], log: vec![], begun: vec![], trace, quiet: false, endless: false }));
+    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::default(), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], waits: vec![], fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && std::env::var("TALK").is_ok()), asleep: [None, None], log: vec![], begun: vec![], trace, quiet: false, endless: false }));
     let hooked = shared.clone();
     kernel::hook(Some(Rc::new(move |m, name| {
         let mut n = hooked.borrow_mut();
@@ -263,7 +274,7 @@ pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> {
     r.map(|_| Outcome { calls: n.calls, seconds: (world(|w| w.now) - START) as u64 / 1_000_000_000, log, steps })
 }
 
-struct Laptops { on: [Option<Program>; 2], said: [Option<String>; 2], failed: [bool; 2], trace: bool, turns: u32 }
+struct Laptops { on: [Option<Program>; 2], said: [Option<String>; 2], failed: [bool; 2], trace: bool, turns: u32, done: bool, /** What was on a laptop before the power went, until Syncia is open there again. */ cut: [Option<BTreeSet<String>>; 2] }
 fn real() -> Duration { Duration::from_nanos((world(|w| w.now) - START) as u64) }
 /// What the clock of this laptop's programs says.
 fn clock(l: usize) -> Duration { Duration::from_nanos((world(|w| w.now - w.all[l].slept) - START) as u64) }
@@ -294,9 +305,9 @@ impl Laptops {
                     c.off = false;
                     (was, before, own(c))
                 });
-                let left: BTreeSet<String> = (0..2).flat_map(|m| computer(m, |c, _| if m == l { everywhere(c) } else { let mut all = files(c, BESIDE); all.retain(|p, _| p.starts_with("history/") || p.ends_with(".old")); all.into_values().chain([ROOT, AWAY, OTHER].iter().flat_map(|t| files(c, t).into_values())).collect() })).collect();
-                let own = computer(l, |c, _| everywhere(c));
-                n.judge.power(l, &before, &after, &was, &own, &left);
+                let (own, left) = left_on(l);
+                n.judge.power(l, &before, &after, &own, &left);
+                self.cut[l].get_or_insert(was);
             }
             self.start(now, l);
             return true;
@@ -305,6 +316,7 @@ impl Laptops {
             { let mut n = now.borrow_mut(); if n.asleep[l].is_some_and(|t| t <= real()) { n.asleep[l] = None; n.net.wires.borrow_mut().awake[l] = true } if n.asleep[l].is_some() { continue } }
             kernel::run_background(l);
             if self.on[l].is_none() { self.start(now, l); return true }
+            if self.on[l].as_ref().is_some_and(|p| p.open()) { if let Some(was) = self.cut[l].take() { let (own, left) = left_on(l); now.borrow_mut().judge.repaired(l, &was, &own, &left) } }
         }
         for l in 0..2 { if std::mem::take(&mut self.failed[l]) { now.borrow_mut().judge.stops(l) } }
         let awake = { let mut n = now.borrow_mut(); let some = n.net.flow(real(), [clock(0), clock(1)]); if some { return true } [0, 1].map(|l| n.asleep[l].is_none()) };
@@ -326,13 +338,20 @@ impl Laptops {
         for l in 0..2 { if now.borrow().asleep[l].is_some() { computer(l, |c, _| if !c.windows { c.slept += step }) } }
     }
     /// Until nothing happens for `quiet`, at most until `limit`. `true`: it became quiet.
+    fn done(&self) -> bool { self.on.iter().all(|p| p.as_ref().is_some_and(|p| p.state().done)) }
+    /// Both say that all is synced: from this moment on it must be true, also for a power cut in the next one.
+    fn says_done(&mut self, now: &Shared) {
+        let done = self.done();
+        if done && !self.done { let mut n = now.borrow_mut(); let all = [0, 1].map(|l| computer(l, |c, _| (files(c, ROOT), everywhere(c)))); if n.held.is_empty() { for l in 0..2 { n.judge.seen(l, &all[l].0) } } n.judge.done([&all[0].1, &all[1].1]) }
+        self.done = done
+    }
     fn until(&mut self, now: &Shared, trace: bool, quiet: Duration, limit: Duration) -> bool {
         let mut last = real();
         loop {
             self.turns += 1;
             if self.turns > 200_000 { now.borrow_mut().endless = true }
             if now.borrow().endless { return true }
-            if self.turn(now, trace) { last = real(); if last > limit { return false } continue }
+            if self.turn(now, trace) { self.says_done(now); last = real(); if last > limit { return false } continue }
             let next = self.next(now).unwrap_or(Duration::MAX).max(real());
             let end = last + quiet;
             if next >= end { self.wait(now, end); return true }
@@ -343,13 +362,14 @@ impl Laptops {
 }
 
 fn drive(now: &Shared, trace: bool) -> Result<(), String> {
-    let mut all = Laptops { on: [None, None], said: [None, None], failed: [false; 2], trace, turns: 0 };
+    let mut all = Laptops { on: [None, None], said: [None, None], failed: [false; 2], trace, turns: 0, done: false, cut: [None, None] };
 
     // What a person does while all is quiet comes one after the other.
     while !now.borrow().endless {
         // All that was seen to finish within three seconds without news, and what waits for a quiet moment comes then.
-        all.until(now, trace, Duration::from_secs(5), real() + Duration::from_secs(600));
-        let done = all.on.iter().all(|p| p.as_ref().is_some_and(|p| p.state().done));
+        let rest = std::mem::take(&mut now.borrow_mut().rest).max(5) as u64;
+        all.until(now, trace, Duration::from_secs(rest), real() + Duration::from_secs(600));
+        let done = all.done();
         let mut n = now.borrow_mut();
         for l in 0..2 { let f = computer(l, |c, _| files(c, ROOT)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f); n.judge.unsure[l] = all.said[l].is_some() } }
         if done { let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c))); n.judge.done([&left[0], &left[1]]) }

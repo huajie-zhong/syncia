@@ -12,7 +12,7 @@ impl Disk for Lap<'_> {
     #[track_caller] fn write(&mut self, at: &At, body: &Blob) -> Res<()> { self.w.op(self.l)?; self.d().write(at, *body); Ok(()) }
     #[track_caller] fn ready(&mut self, no: u64, _: &[&Path]) -> Res<()> { self.w.op(self.l)?; let b = Blob { c: 1, tag: self.w.oracle.first(), n: 0 }; self.d().write(&At::Ready(no), b); Ok(()) }
     fn ready_paths(&mut self, no: u64) -> Res<Vec<Path>> { Ok(self.d().ready_paths(no)) }
-    #[track_caller] fn rename(&mut self, from: &At, to: &At) -> Res<Moved> { self.w.op(self.l)?; let gap = self.w.has("gap"); let d = self.d(); if d.stiff(from) { return Ok(Moved::Busy) } Ok(d.rename(from, to, gap).map_or(Moved::No, |s| Moved::Done(Some(s)))) }
+    #[track_caller] fn rename(&mut self, from: &At, to: &At) -> Res<Moved> { self.w.op(self.l)?; let gap = self.w.has("gap"); let d = self.d(); if d.stiff(from) || matches!(from, At::New(..)) && d.blocked(to) { return Ok(Moved::Busy) } Ok(d.rename(from, to, gap).map_or(Moved::No, |s| Moved::Done(Some(s)))) }
     #[track_caller] fn remove(&mut self, at: &At) -> Res<()> { self.w.op(self.l)?; self.d().remove(at); Ok(()) }
     #[track_caller] fn keep(&mut self, from: &At, _: Option<&Path>) -> Res<Option<At>> { self.w.op(self.l)?; Ok(self.d().put_aside(from)) }
     #[track_caller] fn in_use(&mut self, at: &At) -> Res<bool> { self.w.op(self.l)?; Ok(self.d().in_use(at)) }

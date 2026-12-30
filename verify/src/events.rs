@@ -7,17 +7,23 @@ use Event::*;
 impl World {
     pub fn cards(&self) -> [bool; PATHS] { std::array::from_fn(|p| (0..2).any(|l| self.d[l].carded(p))) }
     fn sync(&mut self, plan: Vec<(u32, Fault)>) {
-        self.start(plan); self.running = true; let done = self.round().is_some(); let interrupted = self.interrupted; self.steps = self.ops; self.running = false; self.start(vec![]); for l in 0..2 { if self.up[l] { self.settled(l) } }
+        self.start(plan); self.running = true; let was = [0, 1].map(|l| self.d[l].db().head.point); let done = self.round().is_some(); let interrupted = self.interrupted; self.steps = self.ops; self.running = false; self.start(vec![]); for l in 0..2 { if self.up[l] { self.settled(l) } }
         for p in 0..PATHS { for l in 0..2 { if self.d[l].carded(p) && self.d[l].live(p) == 0 { self.oracle.says_gone(l, p) } } }
-        if done && !interrupted { for p in 0..PATHS { let card = self.cards()[p]; if !card && self.d.iter().all(|d| d.live(p) == 0) { for l in 0..2 { self.oracle.gone_too(l, p) } } let r = self.oracle.met(p, card, self.d.iter().any(|d| d.row(p).doubt)); self.fail(r);
+        if done && !interrupted { let told = (0..2).all(|l| self.d[l].db().head.point != was[l]); if told { let r = self.same_memory(); self.fail(r) } for p in 0..PATHS { let card = self.cards()[p]; if !card && self.d.iter().all(|d| d.live(p) == 0) { for l in 0..2 { self.oracle.gone_too(l, p) } } let r = self.oracle.met(p, card, self.d.iter().any(|d| d.row(p).doubt), told); self.fail(r);
             if !card && self.d[0].live(p) != self.d[1].live(p) && !self.d.iter().any(|d| d.held(p)) {      // a file that a program still has open waits
                 self.fail(Err(format!("path {p} differs after a quiet synchronization and nobody says so"))) }
             for l in 0..2 { if self.d[l].row(p).card.is_some_and(|c| text(c) != self.d[1 - l].live(p)) { self.fail(Err(format!("the card on laptop {l}, path {p} shows something the other laptop does not have"))) } } } }
     }
+    /// After a round with news each knows every past version that the other counts as told. A gap shows only much later, as a deleted file that comes back.
+    fn same_memory(&self) -> Result<(), String> {
+        let db = [0, 1].map(|l| self.d[l].db()); if self.pruned || db[0].head.point != db[1].head.point { return Ok(()) }
+        for l in 0..2 { if let Some(x) = db[l].past().find(|x| x.told.is_some() && !db[1 - l].past().any(|y| (&y.path, y.hash) == (&x.path, x.hash)) && { let r = self.d[1 - l].row(number(&x.path)); r.agreed != Some(Some(x.hash)) && !r.lost.contains(&x.hash) }) { return Err(format!("laptop {l} thinks that the other one knows of the past version {} of path {}", text(Some(x.hash)), number(&x.path))) } }
+        Ok(())
+    }
     pub fn apply(&mut self, e: Event) {
         if self.wrong.is_some() { return } self.remember();
         match e {
-            Save(l, p, a) => self.save(l, p, a), Sync(f) => self.sync(f.into_iter().flatten().collect()), Restore(l, n) => self.restore(l, n), LoseDb(l) => self.lose_db(l), Prune(l) => { self.with(l, |e, lap| e.forget_oldest(lap)); } Power(l, f, d, t) => self.power(l, f, d, t),
+            Save(l, p, a) => self.save(l, p, a), Sync(f) => self.sync(f.into_iter().flatten().collect()), Restore(l, n) => self.restore(l, n), LoseDb(l) => self.lose_db(l), Prune(l) => { self.pruned = true; self.with(l, |e, lap| e.forget_oldest(lap)); } Power(l, f, d, t) => self.power(l, f, d, t),
             Choose(p, x) => if !(self.d[x].live(p) >= crate::oracle::GARBAGE && self.d[1 - x].live(p) < crate::oracle::GARBAGE) && self.choose(p, x) { self.oracle.answered(p); for l in 0..2 { if self.d[l].live(p) == 0 { self.oracle.accepts_gone(l, p) } } if self.d[0].live(p) == self.d[1].live(p) && self.oracle.now(p).0 == self.oracle.now(p).1 { return } let c = self.d[x].live(p); let t = self.oracle.choose(p, x, c); self.retag(x, p, t) }
         }
     }

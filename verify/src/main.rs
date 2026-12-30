@@ -1,6 +1,6 @@
 //! verify quick | deep [seconds] | mutants | hunt <mistake|correct> [seed] [runs] | explore <mistake|correct> [theme|each] [depth] [states] | replay <file|events> [mistake] | record <mistake> <seed>
 use std::{fs, time::Instant};
-use verify::{cases::{self, known}, events::Event, explore, hunt, guide, sweep, follow, mutations, sim::World};
+use verify::{cases::{self, known}, events::Event, explore, hunt, guide, pairs, sweep, follow, mutations, sim::World};
 fn text(e: &[Event], sep: &str) -> String { e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(sep) }
 fn keep(e: &[Event], why: &str, bug: &str) -> String { let name = if bug.is_empty() { "correct" } else { bug }; let mut n = 1; let f = loop { let f = format!("cases/{name}-{n}.txt"); if !std::path::Path::new(&f).exists() { break f } n += 1 }; fs::write(&f, format!("# mistake: {name}\n# {why}\n{}\n", text(e, "\n"))).unwrap(); f }
 /// One seed range per thread. Prints and keeps what it finds.
@@ -15,6 +15,13 @@ fn every(bug: &'static str, only: &str, depth: Option<usize>, most: usize) -> bo
         let s = Instant::now(); let (n, d, r) = explore::explore(bug, t.1, depth.unwrap_or(t.2), most); let name = if bug.is_empty() { "correct" } else { bug };
         match r { None => println!("{name:16} every order, {:12} nothing up to {d} events, {n} states, {:.1} s", t.0, s.elapsed().as_secs_f32()), Some((e, why)) => { found = true; println!("{name:16} every order, {:12} found, {} events, {n} states, {:.1} s: {why}\n                 {}", t.0, e.len(), s.elapsed().as_secs_f32(), text(&e, ", ")); if bug.is_empty() { println!("                 kept as {}", keep(&e, &why, bug)) } else { return true } } } }
     found
+}
+/// Every earlier state of one laptop with every earlier state of the other.
+fn pairs(bug: &'static str, seed: u64, secs: u64, threads: u64) -> bool {
+    let t = Instant::now(); let stop = &std::sync::atomic::AtomicBool::new(false); let end = std::time::Duration::from_secs(secs); let r: Vec<_> = std::thread::scope(|s| (0..threads).map(|i| s.spawn(move || pairs::search(bug, (seed << 32) + (i << 28), 12, end, stop))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());
+    let name = if bug.is_empty() { "correct" } else { bug }; let (n, p) = r.iter().fold((0, 0), |a, x| (a.0 + x.0, a.1 + x.1)); let s = t.elapsed().as_secs_f32();
+    match r.into_iter().find_map(|x| x.2) { None => { println!("{name:16} every pair of earlier states: nothing in {n} runs, {p} pairs, {s:.1} s"); false }
+        Some((e, why)) => { println!("{name:16} every pair of earlier states: found, {n} runs, {p} pairs, {s:.1} s, {} events: {why}\n                 {}", e.len(), text(&e, ", ")); if bug.is_empty() { println!("                 kept as {}", keep(&e, &why, bug)) } true } }
 }
 /// Every single fault at every step, with each continuation.
 fn sweeps(bug: &'static str, threads: u64) -> Option<Vec<Event>> {
@@ -51,7 +58,7 @@ fn main() {
         // Every different step of the core, for tla/steps.py: follow <mistake|correct> [seed] [runs]
         "follow" => { let bug = known(a.get(2).map_or("correct", |s| s)); let (seed, runs) = (num(3).unwrap_or(1), num(4).unwrap_or(1_000_000)); let after = &sweep::afters();
             let all: Vec<_> = std::thread::scope(|s| (0..threads).map(|i| s.spawn(move || { let one = |e: &[Event]| { follow::follow(bug, &follow::proved(e)) };
-                for e in &cases::all("cases") { one(e) } for a in after.iter().skip(seed as usize % 3).step_by(3) { sweep::each(a, i as usize, threads as usize, &mut |e| one(e)) }
+                for e in &cases::all("cases") { one(e) } if runs > 0 { for a in after.iter().skip(seed as usize % 3).step_by(3) { sweep::each(a, i as usize, threads as usize, &mut |e| one(e)) } }
                 for n in (i..runs).step_by(threads as usize) { one(&hunt::random(&mut hunt::Rng::new(seed + n), 12)) } follow::take() })).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());
             let mut lines = std::collections::BTreeMap::new(); let mut n = 0; for (l, k) in all { n += k; for (l, e) in l { let old = lines.entry(l).or_insert_with(|| e.clone()); if e.len() < old.len() { *old = e } } }
             eprintln!("{n} steps, {} different", lines.len()); for (l, e) in lines { println!("{l} # {e}") } true }
@@ -63,6 +70,7 @@ fn main() {
         "guided" => { let end = num(3).unwrap_or(60); let seed = num(4).unwrap_or(1); let how = guide::HOWS.iter().find(|h| h.0 == a[2]).expect("swarm, aimed, feedback or snapshot").1; let start = &if num(5) == Some(0) { vec![] } else { cases::all("cases") }; let t = Instant::now();
             let r: Vec<_> = std::thread::scope(|s| (0..threads).map(|i| s.spawn(move || guide::search(how, "", seed * 100 + i, std::time::Duration::from_secs(end), 12, start, u64::MAX))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect()); println!("{} runs, {:.0} s", r.iter().map(|x| x.0).sum::<u64>(), t.elapsed().as_secs_f32());
             for (_, d, x) in &r { if let Some((e, why)) = x { let (s, why) = hunt::small("", e, why); println!("{:.1} s, {} events made {}: {why}\n                 {}\n                 kept as {}", d.as_secs_f32(), e.len(), s.len(), text(&s, ", "), keep(&s, &why, "")) } } r.iter().all(|x| x.2.is_none()) }
+        "pairs" => { let mut ok = true; for m in a.get(2).map_or("correct", |s| s).split(',') { let bug = known(m); ok &= pairs(bug, num(4).unwrap_or(1), num(3).unwrap_or(60), threads) != bug.is_empty() } ok }
         "record" => { let bug = known(&a[2]); let (_, r) = hunt::hunt(bug, num(3).unwrap_or(1), num(4).unwrap_or(3_000_000), 12, &std::sync::atomic::AtomicBool::new(false)); if let Some((_, e, why)) = r { println!("{}", keep(&e, &why, bug)) } true }
         "replay" => { let text = fs::read_to_string(&a[2]).unwrap_or_else(|_| a[2].replace(", ", "\n")); let mut w = World::new(known(a.get(3).map_or("correct", |s| s))); w.trace = std::env::var("TRACE").is_ok();
             for l in text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) { w.apply(l.parse().unwrap()); println!("{l:44} files {:?} cards {:?} {}", [0, 1].map(|l| [0, 1].map(|p| w.d[l].live(p))), w.cards(), w.wrong.clone().unwrap_or_default()) }

@@ -94,6 +94,9 @@ impl Engine {
         // If the records are older than the batch, it cannot be written on top of them. The files are compared then.
         if !recorded && (env.head().point == pack.after || planted("behind")) {
             let batch = Offer { id: pack.id, whole: false, notes: vec![], puts: vec![] };
+            if !planted("unlearned") {
+                self.merge(env, draft, &pack.memory, pack.id)
+            }
             draft.record(env, self.me, &batch, &results)
         } else if !recorded {
             left = results.into_iter().filter_map(|(path, new, _)| Some((path, new?))).collect()

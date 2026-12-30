@@ -18,7 +18,7 @@ pub fn aimed(r: &mut Rng, w: &World, allowed: &[usize], paths: usize, calm: bool
         _ => Power(r.below(2), r.below(7) as u8, r.below(5) as u8, r.below(3) == 0),
     }
 }
-fn kinds(r: &mut Rng) -> (Vec<usize>, usize, bool) { (match r.below(4) { 0 | 1 => (0..1 + r.below(2)).map(|_| 2 + r.below(8)).collect(), 2 => (2..10).filter(|_| r.below(2) == 0).collect(), _ => (2..10).collect() }, 1 + r.below(PATHS), r.below(3) == 0) }
+pub fn kinds(r: &mut Rng) -> (Vec<usize>, usize, bool) { (match r.below(4) { 0 | 1 => (0..1 + r.below(2)).map(|_| 2 + r.below(8)).collect(), 2 => (2..10).filter(|_| r.below(2) == 0).collect(), _ => (2..10).collect() }, 1 + r.below(PATHS), r.below(3) == 0) }
 
 struct Kept { events: Vec<Event>, world: Option<World>, rare: Vec<u32>, used: u32 }
 struct Map { seen: HashMap<u32, u32>, kept: Vec<Kept>, most: usize }
