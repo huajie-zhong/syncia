@@ -64,6 +64,7 @@ impl Engine {
         let recorded = env.points().contains(&pack.id);
         let mut results = vec![];
         let mut left = vec![];
+        let mut stuck = false;
         let go = crashed || !recorded && !planted("stopped");
         let began = env.stat(&At::Ready(pack.no))?.is_some();
         if go && !began {
@@ -85,10 +86,15 @@ impl Engine {
                 }
                 continue;
             }
-            let swap = if item.refused || !go { Swap::Done } else { self.finish(env, item, &slot, began, asked, came[i])? };
+            let aside = At::Old(pack.no, (pack.items.len() + i) as u32);
+            let swap = if item.refused || !go { Swap::Done } else { self.finish(env, item, &slot, &aside, began, asked, came[i])? };
             let got = match swap {
                 Swap::Done if !item.refused => Got::Landed,
-                Swap::Busy if !recorded && !planted("stuck") => Got::Later, // the other laptop has heard nothing yet
+                Swap::Busy if !recorded && !planted("stuck") => {
+                    stuck = true;
+                    continue;
+                }
+                Swap::Busy if !recorded => Got::Later,
                 _ => Got::Changed(slot.new),
             };
             if let (Got::Changed(_), false, Some(hash)) = (&got, item.refused, slot.new) {
@@ -96,8 +102,9 @@ impl Engine {
             }
             results.push((item.path.clone(), slot.new, got))
         }
-        // If the records are older than the batch, it cannot be written on top of them. The files are compared then.
-        if !recorded && (env.head().point == pack.after || planted("behind")) {
+        // If the records are older than the batch, it cannot be written on top of them. Nor if a file could not be put in
+        // place: the other laptop may have heard that it was. The files are compared then.
+        if !recorded && !stuck && (env.head().point == pack.after || planted("behind")) {
             let batch = Offer { id: pack.id, whole: false, notes: vec![], puts: vec![] };
             if !planted("unlearned") {
                 self.merge(env, draft, &pack.memory, pack.id)
@@ -110,11 +117,13 @@ impl Engine {
     }
 
     /// One file of an interrupted batch. `Edited`: the disk shows something that no swap leaves behind.
-    fn finish<E: Env>(&mut self, env: &mut E, item: &PackItem<E::Body>, slot: &Slot, began: bool, asked: bool, came: bool) -> Res<Swap> {
+    /// `aside`: where the damaged new file goes. While it is there, this repair is not over, whatever interrupted it.
+    fn finish<E: Env>(&mut self, env: &mut E, item: &PackItem<E::Body>, slot: &Slot, aside: &At, began: bool, asked: bool, came: bool) -> Res<Swap> {
         let hash = |seen: Option<Seen>| seen.map(|s| s.hash);
         let mut here = hash(env.look(&slot.live)?);
         let old = hash(env.look(&slot.old)?);
-        if here.is_none() && old.is_some() && old != slot.base && !planted("out") {
+        let half = here.is_none() && env.stat(aside)?.is_some() && !planted("half");
+        if here.is_none() && old.is_some() && old != slot.base && !half && !planted("out") {
             if came {
                 env.rename(&slot.old, &slot.live)?; // somebody's save came out, and the power went before it was put back
             }
@@ -127,19 +136,21 @@ impl Engine {
         if here == slot.new || asked {
             return Ok(Swap::Done); // a file with an open question is not touched
         }
-        if let (true, false, Some(new)) = (began, fresh, &item.new) {
+        if let (true, false, false, Some(new)) = (began, fresh, half, &item.new) {
             // The new file had left its slot. What is here now is that file, damaged, or something that came later.
             let damaged = here.is_some() && env.damaged(&slot.live, new)?;
             if !damaged && !planted("noprep") {
                 return Ok(Swap::Edited);
             }
             if damaged {
-                let aside = env.keep(&slot.live, Some(slot.path))?;
-                if let Some(aside) = aside {
-                    if hash(env.look(&aside)?) != here || env.in_use(&aside)? {
-                        env.rename(&aside, &slot.live)?;
-                        return Ok(Swap::Edited);
-                    }
+                match env.rename(&slot.live, aside)? {
+                    Moved::Done(_) => {}
+                    Moved::Busy => return Ok(Swap::Busy),
+                    Moved::No => return Ok(Swap::Edited),
+                }
+                if hash(env.look(aside)?) != here || env.in_use(aside)? {
+                    env.rename(aside, &slot.live)?;
+                    return Ok(Swap::Edited);
                 }
                 here = None
             }
@@ -156,11 +167,14 @@ impl Engine {
         if here.is_some() {
             return self.swap(env, slot, &mut vec![]);
         }
-        if old.is_none() && slot.base.is_some() && !planted("missing") {
+        if old.is_none() && slot.base.is_some() && !half && !planted("missing") {
             return Ok(Swap::Edited); // deleted after the power cut
         }
         match env.rename(&slot.fresh, &slot.live)? {
-            Moved::Done(_) => Ok(Swap::Done),
+            Moved::Done(_) => {
+                env.keep(aside, Some(slot.path))?;
+                Ok(Swap::Done)
+            }
             Moved::No => Ok(Swap::Edited),
             Moved::Busy => {
                 if old.is_some() {

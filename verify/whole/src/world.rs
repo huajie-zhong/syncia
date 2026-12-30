@@ -205,6 +205,7 @@ impl Now {
                 self.judge.act(l, p, saw.as_deref(), Some(&text))
             }
             Runnable { l, p } | Foreign { l, p } => {
+                if matches!(op, Runnable { .. }) && computer(1 - l, |c, _| c.windows) { return Err(Code::Invalid) } // such a pair is refused
                 computer(l, |c, now| { let n = c.find(TOP, full(p).as_bytes(), false)?; if c.windows || !matches!(c.node(n).what, kernel::What::File(_)) { return Err(Code::Invalid) } if matches!(op, Runnable { .. }) { c.rights(n, 0o755, now) } else { c.own(n, false, now); Ok(()) } })?;
                 self.judge.excuse(p) // that is a change too
             }

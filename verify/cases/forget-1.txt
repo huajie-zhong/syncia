@@ -2,4 +2,4 @@
 # needless question about path 1: one version was made from the other
 save 0 1 New
 sync @16 power 1 1 1 false
-sync @19 power 1 5 1 false
+sync @21 power 1 5 1 false

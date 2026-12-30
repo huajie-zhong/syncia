@@ -586,7 +586,11 @@ impl Place {
     /// new name.
     fn recase(&mut self, path: &[u8]) -> Result<bool> {
         let Some((is, wanted)) = self.root.twin(path)? else { return Ok(false) };
-        Ok(self.root.list(&is, |_| false)?.is_empty() && self.root.recase(&is, &wanted)?)
+        // A folder that cannot be read is not empty.
+        let before = std::mem::take(&mut self.root.unread);
+        let empty = self.root.list(&is, |_| false)?.is_empty() && self.root.unread.is_empty();
+        self.root.unread.extend(before);
+        Ok(empty && self.root.recase(&is, &wanted)?)
     }
     /// The folder of a batch goes with its last file.
     fn tidy(&mut self, at: &At) -> Result<()> {

@@ -247,6 +247,7 @@ fn main() {
     let mut kinds = Kinds::default();
     let mut n = 0;
     if args.first().is_some_and(|a| a == "check") {
+        let mut more = std::collections::BTreeMap::<String, String>::new();
         let text = std::fs::read_to_string(&args[1]).unwrap();
         let mut lines = text.lines();
         while let Some(head) = lines.next() {
@@ -255,8 +256,20 @@ fn main() {
             let real: Vec<String> = lines.by_ref().take(steps.len()).map(String::from).collect();
             let sim = on_sim(true, &steps);
             n += 1;
+            // Good to know, and no mistake.
+            for i in 0..steps.len() {
+                let Some((_, heard)) = real[i].split_once('\t') else { break };
+                let missed: Vec<&str> = heard.split(' ').filter(|h| !h.is_empty() && !sim[i].split_once('\t').unwrap().1.split(' ').any(|s| s == *h || format!("{s}*") == *h)).collect();
+                if !missed.is_empty() {
+                    let step = format!("{:?}", steps[i]);
+                    let kind = format!("{} {}", step.split([' ', '(']).next().unwrap(), if missed.iter().all(|m| !m.ends_with('*')) { "written" } else { "came or went" });
+                    let before = if i > 0 { &real[i - 1] } else { "" };
+                    more.entry(kind).or_insert(format!("before: {before}\n  {step}\n  real {}\n  sim  {}", real[i], sim[i]));
+                }
+            }
             if let Some(i) = differs(&real, &sim) { steps.truncate(i + 1); kinds.add(&steps, &real, &sim) }
         }
+        for (kind, text) in more { println!("More was heard, {kind}:\n  {text}") }
         kinds.end(n)
     }
     let num = |i: usize, or: u64| args.get(i).map_or(or, |a| a.parse().unwrap());
