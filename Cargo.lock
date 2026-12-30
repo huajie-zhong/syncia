@@ -1087,7 +1087,10 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "rustix",
+ "sim-local-linux",
+ "sim-local-windows",
  "sim-os",
+ "syncia-local",
  "tempfile",
  "windows-sys 0.61.2",
 ]
