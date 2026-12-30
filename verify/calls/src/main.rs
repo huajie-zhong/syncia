@@ -60,7 +60,7 @@ const SITUATIONS: &[&str] = &["nothing", "saved again", "saved by replacing it",
     "the synced folder is deleted", "another folder has its place", "the synced folder is moved", "the drive is not there", "the disk is full"];
 fn happen(s: &str, c: &mut Computer, now: i64) {
     let (f, dir) = ("/sync/d/e/b", "/sync/d/e");
-    let hold = |c: &mut Computer, access, share| if let Some(n) = id(c, f) { if c.open(2_000_000, n, access, share, false).is_ok() { c.open.get_mut(&2_000_000).unwrap().person = true } };
+    let hold = |c: &mut Computer, access, share| if let (Some(n), false) = (id(c, f), c.open.contains_key(&2_000_000)) { if c.open(2_000_000, n, access, share, false).is_ok() { c.open.get_mut(&2_000_000).unwrap().person = true } };
     let rights = |c: &mut Computer, p, mode| if let Some(n) = id(c, p) { let _ = c.rights(n, mode, now); };
     let away = |c: &mut Computer, p: &str, to: &str| { moves(c, now, p, "/far/moved"); link(c, now, p, to) };
     match s {
@@ -91,7 +91,7 @@ fn happen(s: &str, c: &mut Computer, now: i64) {
         "its folder is a link to an empty folder" => away(c, dir, "/far/empty"),
         "its folder is a link to one within" => away(c, dir, "/sync/in"),
         "the folder above is a link to another drive" => away(c, "/sync/d", "/far/moved"),
-        "a drive appears in its folder" => if let Some(d) = id(c, "/sync/d") { if c.dir(d).is_ok_and(|d| d.contains_key(&b"e"[..])) { c.mount(d, b"e", now); } },
+        "a drive appears in its folder" => if let Some(d) = id(c, "/sync/d") { if c.dir(d).is_ok_and(|d| d.get(&b"e"[..]).is_some_and(|e| c.dir(*e).is_ok())) { c.mount(d, b"e", now); } },
         "nobody may enter its folder" => rights(c, dir, 0),
         "its folder can be entered but not listed" => rights(c, dir, 0o311),
         "its folder can be listed but not entered" => rights(c, dir, 0o444),
@@ -187,6 +187,7 @@ macro_rules! system { ($name:ident, $local:ident) => { mod $name {
             c.settle();
             id(c, ROOT).unwrap()
         });
+        let born = computer(0, |c, _| c.node(top).born);
         let folder = computer(0, |c, _| id(c, "/sync/d").unwrap());
         kernel::pause(std::time::Duration::from_secs(1));
         let mut place = open();
@@ -273,6 +274,7 @@ macro_rules! system { ($name:ident, $local:ident) => { mod $name {
                     computer(0, |c, _| {
                         let mut paths: BTreeSet<Vec<u8>> = FILES.iter().map(|f| f.0.as_bytes().to_vec()).collect();
                         for n in c.nodes.keys() { if let (true, false, Some(p)) = (c.under(*n, top), c.dir(*n).is_ok(), c.path(*n)) { if let Some(p) = p.strip_prefix(b"/sync/") { paths.insert(p.to_vec()); } } }
+                        if id(c, ROOT) != Some(top) { return None } // the next step notices it
                         for path in paths {
                             let q = Path::new(&path);
                             let was = FILES.iter().find(|f| f.0.as_bytes() == path).map(|f| hash(f.1.as_bytes()));
@@ -280,7 +282,8 @@ macro_rules! system { ($name:ident, $local:ident) => { mod $name {
                             // Changed while Syncia looked: the next event, or the next look, tells.
                             let late = |n| c.open.values().any(|h| h.node == n && h.late); // NTFS tells it when the program closes the file
                             if id(c, &format!("{ROOT}/{}", String::from_utf8_lossy(&path))).is_some_and(late) { continue }
-                            if now == was || !steady && truth(&before, top, &path) != truth(c, top, &path) { continue }
+                            let at = |c: &Computer| id(c, &format!("{ROOT}/{}", String::from_utf8_lossy(&path)));
+                            if now == was || !steady && (truth(&before, top, &path) != truth(c, top, &path) || at(&before) != at(c)) { continue }
                             let hidden = denied.iter().any(|d| d.bytes().is_empty() || path == d.bytes() || path.starts_with(&[d.bytes(), b"/"].concat()));
                             if !(list.contains(&q) || all && was.is_some() || hidden || p.unsure()) { return Some(format!("does not name {q:?}, which {}", if now.is_none() { "is gone" } else { "is new or changed" })) }
                         }
@@ -288,7 +291,8 @@ macro_rules! system { ($name:ident, $local:ident) => { mod $name {
                     }).into_iter().for_each(&mut bad)
                 }
             }
-            "is it in use" => if let Some(x) = ok!(p.in_use(&live)) { let writes = computer(0, |c, _| id(c, "/sync/d/e/b").is_some_and(|n| c.open.values().any(|h| h.person && h.node == n && h.access & WRITE != 0))); if !x && writes { bad("says that no program writes into it, but one does".into()) } },
+            "is it in use" => if let Some(x) = ok!(p.in_use(&live)) { let writes = computer(0, |c, _| id(c, "/sync/d/e/b").is_some_and(|n| c.open.values().any(|h| h.person && h.node == n && c.dir(n).is_err() && h.access & WRITE != 0))); let unknown = !case.windows && (matches!(case.fault, Fault::Error(..)) || format!("{case:?}").contains("somebody else")); // Linux does not tell it about files of somebody else
+                if !x && writes && !unknown { bad("says that no program writes into it, but one does".into()) } },
             "take it out" => {
                 match ok!(p.rename(&live, &old)) {
                     Some(Moved::Done(_)) => if text(&old).is_none() { bad("says that it moved, and it did not".into()) },
@@ -382,7 +386,7 @@ macro_rules! system { ($name:ident, $local:ident) => { mod $name {
         let race = case.windows && matches!(case.fault, Fault::Happens(_, s) if s.contains("link"));
         if let (Some(far), false) = (id(&after, "/far"), race) { for (n, x) in &after.nodes { if matches!(x.what, What::File(_)) && after.under(*n, far) && !after.under(*n, top) && after.bytes(*n) == b"new text" && !(moved_later && (after.nodes.contains_key(&folder) && after.under(*n, folder) || within_moved(&after, *n))) { bad("the new file went to another drive".into()) } } }
         // The next start is as good as ever.
-        if stopped { drop(place.take()); kernel::end_background(0); if id(&after, ROOT) == Some(top) { computer(0, |c, _| { c.full = false; c.open.clear() }); match try_open() { Ok(p) => if p.row(&file).here() != recorded { bad("the records are gone after the next start".into()) }, Err(e) => bad(format!("the next start fails: {e}")) } } }
+        if stopped { drop(place.take()); kernel::end_background(0); if id(&after, ROOT) == Some(top) && after.node(top).born == born { computer(0, |c, _| { c.full = false; c.open.clear() }); match try_open() { Ok(p) => if p.row(&file).here() != recorded { bad("the records are gone after the next start".into()) }, Err(e) => bad(format!("the next start fails: {e}")) } } }
         if calls.get() > ENOUGH { wrong = Some("goes on and on".into()) }
         Ran { calls: calls.get(), wrong, stopped }
     }

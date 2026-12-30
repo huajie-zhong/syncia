@@ -149,7 +149,7 @@ impl Tree {
             Err(Errno::LOOP) => match found(openat(&dir, name, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()))? {
                 Some(file) => match found(readlinkat(&file, "", vec![]))? {
                     Some(to) => (file, Some(to.into_bytes())),
-                    None => return Ok(None),
+                    None => return self.read(path), // a file has replaced it meanwhile
                 },
                 None => return Ok(None),
             },
