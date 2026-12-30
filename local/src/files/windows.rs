@@ -335,6 +335,7 @@ impl Tree {
         match patiently(PATIENCE, || move_to(&source, &target)) {
             Ok(()) => {}
             Err(e) if matches!(code(&e), ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) || missing(&e) => return no(tree),
+            Err(e) if code(&e) == ERROR_INVALID_PARAMETER => return Ok(Renamed::Busy), // a file has the name of the folder by now
             Err(e) => return busy(e.into()),
         }
         self.files.remove(from);

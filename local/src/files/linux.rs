@@ -165,7 +165,11 @@ impl Tree {
     }
     /// The access rights.
     pub fn mode(&mut self, path: &[u8]) -> Result<Option<u32>> {
-        Ok(self.read(path)?.filter(|f| f.link.is_none()).map(|f| fstat(&f.file)).transpose()?.map(|s| s.st_mode & 0o7777))
+        // Without opening it, because that may be forbidden.
+        let (dir, name) = split(path);
+        let Some(dir) = self.dir(dir, false)? else { return Ok(None) };
+        let file = found(statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW))?.filter(|s| FileType::from_raw_mode(s.st_mode) == FileType::RegularFile);
+        Ok(file.map(|s| s.st_mode & 0o7777))
     }
     /// `mode`: the rights of the file that this one replaces.
     pub fn set_kind(&mut self, path: &[u8], kind: Kind, mode: Option<u32>) -> Result<()> {
@@ -228,7 +232,8 @@ impl Tree {
                 self.dirs.insert(folder.to_vec());
                 Ok(())
             }
-            Err(Errno::NOTEMPTY | Errno::EXIST | Errno::NOENT) => Ok(()),
+            // A file or a link can have its name by now.
+            Err(Errno::NOTEMPTY | Errno::EXIST | Errno::NOENT | Errno::NOTDIR) => Ok(()),
             Err(e) => Err(e.into()),
         }
     }

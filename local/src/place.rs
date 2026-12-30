@@ -643,8 +643,11 @@ impl Place {
                 Renamed::No => {}
             }
             let (tree, a) = self.find(from)?;
-            if tree.stat(&a)?.is_none() {
-                return Ok(None);
+            match tree.stat(&a) {
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(None),
+                Err(e) if e.one_file => return Ok(None),
+                Err(e) => return Err(e),
             }
             if again > 10_000 {
                 return Err(Error::new("no free name in history"));

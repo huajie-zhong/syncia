@@ -375,6 +375,9 @@ macro_rules! system { ($name:ident, $local:ident) => { mod $name {
         }
         kernel::hook(None);
         if let Some(p) = &place { if let Some(e) = p.error() { if talk { println!("  stops: {e}") } } else if stopped && !matches!(case.op, "close" | "open" | "records" | "pack") { bad("stops without a reason".into()) } }
+        // Whatever is the case with one file or its folders, the others go on.
+        let small = |s: &str| !matches!(s, "the synced folder is deleted" | "another folder has its place" | "the synced folder is moved" | "the drive is not there" | "the disk is full");
+        if stopped && small(case.first) && match case.fault { Fault::None => true, Fault::Happens(_, s) => small(s), Fault::Error(..) => false } { bad("stops everything because of one file".into()) }
         // Whatever was answered: nothing is gone that no person took away.
         let after = computer(0, |c, _| c.clone());
         if after.boots == before.boots && after.nodes.get(&top).is_some_and(|n| n.born == born) {
