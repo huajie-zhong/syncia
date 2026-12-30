@@ -55,6 +55,17 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with: { name: "found-${{ strategy.job-index }}", path: "verify/cases\n/tmp/whole-*.ron" }
+  # The real code, proved with Verus, and each mistake in `broken.py` must break the proof.
+  verus:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: "~/.cache/syncia-verus", key: "verus-${{ hashFiles('verify/proof/verus.sh', 'verify/proof/local/Cargo.lock') }}" }
+      - run: rustup toolchain install 1.100.1 --profile minimal -c rustc-dev,llvm-tools,rustfmt
+      - run: sh proof/verus.sh broken
   tests:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
