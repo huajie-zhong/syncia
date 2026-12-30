@@ -856,6 +856,22 @@ fn everything_deleted() {
     }
 }
 
+/// A folder gets another case. On Windows the old name stays on the other laptop as long as `node_modules` is in it.
+#[test]
+fn another_case() {
+    let mut p = Pair::new(false);
+    p.save(0, "Work/a", "1");
+    p.sync();
+    p.save(1, "Work/node_modules/x", "2");
+    let at = &p.laptops[0].root;
+    fs::rename(at.join("Work"), at.join("work")).unwrap();
+    for _ in 0..3 {
+        p.sync()
+    }
+    let mine = |l: usize| p.files(l).into_keys().filter(|n| !n.contains("node_modules")).collect::<Vec<_>>();
+    assert_eq!((mine(0), mine(1), p.cards().len()), (vec!["work/a".into()], vec!["work/a".into()], 0))
+}
+
 #[test]
 fn many_batches() {
     let mut p = Pair::new(false);

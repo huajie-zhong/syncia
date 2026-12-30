@@ -121,8 +121,9 @@ impl Judge {
         let same = !asked && files[0].get(LIST) == files[1].get(LIST);
         files[0].get(LIST).and_then(|t| t.lines().nth(1)).into_iter().filter(|_| same).chain(self.lists.iter().copied().filter(|_| !same)).any(|line| hides(line, path))
     }
+    /// `odd`: what one of the systems cannot have.
     /// At the very end, when both laptops had time to finish.
-    pub fn check(&self, files: [&Files; 2], left: [&BTreeSet<String>; 2], asked: &BTreeSet<String>) -> Result<(), String> {
+    pub fn check(&self, files: [&Files; 2], left: [&BTreeSet<String>; 2], asked: &BTreeSet<String>, odd: &BTreeSet<String>) -> Result<(), String> {
         if let Some(e) = &self.broken { return Err(e.clone()) }
         let all = |t: &String| left.iter().any(|l| l.contains(t));
         for v in self.all.iter().filter(|v| !v.over && !v.gone) { if let Some(t) = &v.text { if !all(t) { return Err(format!("LOST: {t:?}, saved as {} on laptop {}", v.path, v.by)) } } }
@@ -130,7 +131,7 @@ impl Judge {
         let paths: BTreeSet<&String> = files[0].keys().chain(files[1].keys()).chain(self.all.iter().map(|v| &v.path)).collect();
         for p in paths {
             let now = files.map(|f| f.get(p));
-            if self.hidden(files, p, asked.contains(LIST)) { continue }
+            if self.hidden(files, p, asked.contains(LIST)) || odd.contains(p) { continue }
             let vague = self.vague.contains(p) || self.lists.iter().any(|line| hides(line, p));
             if asked.contains(p) {
                 let heads: BTreeSet<&Option<String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| &v.text).collect();

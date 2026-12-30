@@ -22,4 +22,4 @@
 
 ## Limits
 
-What the simulated systems do is what was measured or documented about the real ones. Where that is wrong or missing, so is this. `verify/same` compares files, folders, sharing and names with real systems. Not in it: the threads, sockets and encryption around the decisions (`daemon.rs`, `link.rs`; tests with real programs), links and programs among the files, names that differ only in case, other owners.
+What the simulated systems do is what was measured or documented about the real ones. Where that is wrong or missing, so is this. `verify/same` compares files, folders, sharing and names with real systems. Not in it: the threads, sockets and encryption around the decisions (`daemon.rs`, `link.rs`; tests with real programs).

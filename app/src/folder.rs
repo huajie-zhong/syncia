@@ -324,6 +324,7 @@ impl Folder {
     fn start(&mut self, round: u32) -> Res<()> {
         let (Some((place, engine)), Some(link)) = (&mut self.on, self.link) else { return Ok(()) };
         (self.round, self.running) = (round, true);
+        place.retry();
         let hello = engine.begin(place, session(link, round))?;
         self.out.extend(hello.into_iter().map(|m| Talk::Round(round, m)));
         Ok(())

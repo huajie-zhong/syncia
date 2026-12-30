@@ -20,7 +20,8 @@ pub fn ignored_path(path: &[u8]) -> bool {
 pub const LIST: &[u8] = b".synciaignore";
 
 /// One line of it, as in Syncthing: `*` and `?` stay inside one name, `**` does not, and `[a-z]` and `{a,b}` work as in a
-/// shell. A leading `/` means the top folder, `!` that it is synced, `(?i)` that case does not matter, `//` a comment.
+/// shell. A leading `/` means the top folder, `!` that it is synced, `(?i)` that case does not matter, `//` a comment. The same on
+/// both systems, or a file could wait for ever for the laptop that does not want it.
 #[derive(Debug)]
 struct Line {
     ignore: bool,
@@ -66,7 +67,7 @@ fn line(text: &str) -> Option<Line> {
     if rest.is_empty() || rest.starts_with("//") || rest.starts_with('#') {
         return None;
     }
-    let mut line = Line { ignore: true, any_case: crate::WINDOWS, globs: vec![] };
+    let mut line = Line { ignore: true, any_case: false, globs: vec![] };
     loop {
         if let Some(r) = rest.strip_prefix('!') {
             (rest, line.ignore) = (r, false)
@@ -108,7 +109,7 @@ fn fits(glob: &[char], name: &[char]) -> bool {
         ['*', '*', rest @ ..] => (0..=name.len()).any(|i| fits(rest, &name[i..])),
         ['*', rest @ ..] => (0..=name.len()).take_while(|&i| i == 0 || name[i - 1] != '/').any(|i| fits(rest, &name[i..])),
         ['?', rest @ ..] => name.first().is_some_and(|c| *c != '/') && fits(rest, &name[1..]),
-        ['\\', c, rest @ ..] if !crate::WINDOWS => name.first() == Some(c) && fits(rest, &name[1..]),
+        ['\\', c, rest @ ..] => name.first() == Some(c) && fits(rest, &name[1..]),
         ['[', rest @ ..] if rest.iter().skip(1).any(|c| *c == ']') => {
             let end = 1 + rest[1..].iter().position(|c| *c == ']').unwrap();
             let (not, set) = if matches!(rest[0], '^' | '!') { (true, &rest[1..end]) } else { (false, &rest[..end]) };

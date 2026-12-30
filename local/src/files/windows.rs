@@ -194,6 +194,40 @@ impl Tree {
         }
     }
 
+    /// A file or folder is in the way because its name differs only in case: its name, and how it would have to be.
+    pub fn twin(&self, path: &[u8]) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+        let mut top = path;
+        while !top.is_empty() {
+            let at = self.full(top);
+            let file = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(SHARE_ALL).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(&at);
+            let name = match file.and_then(|f| name_of(&f)) {
+                Err(e) if missing(&e) => {
+                    top = split(top).0;
+                    continue;
+                }
+                name => String::from_utf16_lossy(&name?),
+            };
+            let below = String::from_utf16_lossy(&wide(&self.top)).len() + 1;
+            let Some(real) = name.get(below..).map(|n| n.replace('\\', "/")) else { return Ok(None) };
+            let wanted = String::from_utf8_lossy(top);
+            let mut end = (0, 0);
+            for (a, b) in real.split('/').zip(wanted.split('/')) {
+                end = (end.0 + a.len(), end.1 + b.len());
+                if a != b {
+                    let same = a.to_lowercase() == b.to_lowercase();
+                    return Ok(same.then(|| (real[..end.0].into(), wanted[..end.1].into())));
+                }
+                end = (end.0 + 1, end.1 + 1)
+            }
+            return Ok(None);
+        }
+        Ok(None)
+    }
+    /// Only the case of a folder's name changes. `false`: it is no folder, or not now.
+    pub fn recase(&mut self, from: &[u8], to: &[u8]) -> Result<bool> {
+        let (a, b) = (self.full(from), self.full(to));
+        Ok(fs::symlink_metadata(&a).is_ok_and(|m| m.is_dir()) && move_to(&wide(&a), &wide(&b)).is_ok())
+    }
     pub fn stat(&mut self, path: &[u8]) -> Result<Option<Sig>> {
         let file = patiently(PATIENCE, || self.file(path, FILE_READ_ATTRIBUTES, SHARE_ALL))?;
         Ok(file.map(|f| sig(&f)).transpose()?)
@@ -271,13 +305,18 @@ impl Tree {
             Some(tree) => tree,
             None => &mut *self,
         };
-        if !usable(to) || !tree.make(split(to).0)? {
+        if !usable(to) {
             return Ok(Renamed::No);
+        }
+        // Another case is in the way: until that name is gone, which is often only a moment.
+        let no = |tree: &Tree| Ok(if tree.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No });
+        if !tree.make(split(to).0)? {
+            return no(tree);
         }
         let target = wide(&tree.full(to));
         match patiently(PATIENCE, || move_to(&source, &target)) {
             Ok(()) => {}
-            Err(e) if matches!(code(&e), ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) || missing(&e) => return Ok(Renamed::No),
+            Err(e) if matches!(code(&e), ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) || missing(&e) => return no(tree),
             Err(e) => return busy(e),
         }
         self.files.remove(from);

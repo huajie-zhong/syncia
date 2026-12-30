@@ -14,6 +14,15 @@ pub fn edit(d: &mut Dice, last: Option<(usize, Name)>) -> Op {
     // Often the same file again: most mistakes need two things that happen to one file.
     let (l, p) = (d.roll(2) as usize, d.one(FILES));
     let (l, p) = match last { Some(x) if d.roll(3) == 0 => x, Some(x) if d.roll(3) == 0 => (l, x.1), _ => (l, p) };
+    // Seldom, because they do not fit into every system.
+    match d.roll(30) {
+        0 => return Point { l, p },
+        1 => return Runnable { l, p },
+        2 => return Foreign { l, p },
+        3 => return Save { l, p: d.one(&["A", "D/b"]), how: d.one(&[How::Over, How::New]) },
+        4 => return { let (p, to) = d.one(&[("a", "A"), ("d", "D")]); Move { l, p, to } },
+        _ => {}
+    }
     match d.roll(17) {
         0..=6 => Save { l, p, how: d.one(&[How::Over, How::New, How::Large, How::Dated]) },
         7..=8 => Delete { l, p },

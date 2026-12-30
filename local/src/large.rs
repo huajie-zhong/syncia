@@ -70,7 +70,6 @@ impl Place {
                 self.impossible.insert(item.path);
                 continue;
             }
-            self.impossible.remove(&item.path);
             let want = item.new.as_ref().filter(|b| b.bytes().is_none()).map(|b| Want { path: item.path.clone(), kind: b.kind(), hash: b.hash(), len: b.len() });
             match want {
                 Some(want) if self.needed(&want)? && self.side.stat(want.whole().as_bytes())?.is_none() => {
@@ -120,12 +119,19 @@ impl Place {
             let want = Want { path: item.path.clone(), kind: body.kind(), hash: body.hash(), len: body.len() };
             let to = format!("work/{}/{i}.new", pack.no);
             if let Renamed::Yes(..) = self.side.rename(want.whole().as_bytes(), None, to.as_bytes())? {
-                self.placed = true
+                self.placed = true;
+                self.brought.insert(to.into_bytes(), want);
             } else if self.needed(&want)? {
                 return Err(Error::new("a large file of a batch is missing")); // it was here when the batch came
             }
         }
         Ok(())
+    }
+
+    /// It could not be put in place yet, so it waits here for the next try and need not be sent again.
+    pub(crate) fn kept_for_later(&mut self, slot: &[u8]) -> Result<bool> {
+        let Some(want) = self.brought.remove(slot) else { return Ok(false) };
+        Ok(self.needed(&want)? && matches!(self.side.rename(slot, None, want.whole().as_bytes())?, Renamed::Yes(..)))
     }
 
     /// The person's file. `None` also if it cannot be read now.

@@ -1,0 +1,1 @@
+(windows:(true,true),steps:[(4294967295,Full(l:0)),(4294967295,Save(l:0,p:"d/b",how:Dated)),(4294967295,Move(l:0,p:"d",to:"D")),(4294967295,Save(l:1,p:"d/b",how:Large))],seed:0)
