@@ -39,7 +39,7 @@ ALL = [
     ("name-in-another-case", "simulator", [("local/src/files/windows.rs", "Ok(if tree.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })", "Ok(if false && tree.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })")]),
     ("folder-in-another-case", "simulator", [(PLACE, "matches!(r, Ok(Renamed::Busy)) && self.recase(b)?", "false && matches!(r, Ok(Renamed::Busy)) && self.recase(b)?")]),
     ("impossible-for-ever", "simulator", [(FOLDER, "        place.retry();\n", "")]),
-    ("both-delete", "simulator", [("core/src/land.rs", "if now.is_none() && slot.new.is_none() { Swap::Done }", "if false { Swap::Done }")]),
+    # Nor that a file which is deleted on both laptops in the same moment counts as edited: the next round finds it gone on both.
     ("deleted-while-shut", "simulator", [(PLACE, "                Ok(None) if row.seen.is_none() => {}\n", "                Ok(None) => {}\n                #[allow(unreachable_patterns)]\n")]),
     ("large-in-shut-folder", "simulator", [(LARGE, "            Err(e) if e.one_file => Ok(None),\n            other => other,", "            other => other,")]),
     ("list-in-round", "simulator", [(FOLDER, "if place.open_rows() != self.left || check(place.new_rules(&self.left), &mut self.error)? {", "if place.open_rows() != self.left {")]),

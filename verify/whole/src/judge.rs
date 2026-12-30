@@ -34,6 +34,8 @@ pub struct Judge {
     /// it does not run. `new`: what one damaged before that.
     pub opened: [bool; 2],
     new: BTreeSet<String>,
+    /// What cuts left of files on each laptop. If that is the same on both, there is nothing to choose from.
+    ruins: [BTreeSet<(String, String)>; 2],
     /// Paths where it is not clear what the person saw, for example in the moment when Syncia replaced the file. Nothing
     /// may be lost there, but Syncia may ask.
     pub vague: BTreeSet<String>,
@@ -94,6 +96,7 @@ impl Judge {
     pub fn power(&mut self, l: usize, before: &Files, after: &Files, own: &BTreeSet<String>, left: &BTreeSet<String>, calm: bool) {
         self.cut |= !calm; // otherwise only what the person's own programs saved here was not flushed
         self.down[l] = true;
+        self.ruins[l].extend(after.iter().filter(|(p, t)| before.get(*p) != Some(t)).map(|(p, t)| (p.clone(), t.clone())));
         if !self.opened[l] { self.new.extend(before.keys().chain(after.keys()).filter(|p| before.get(*p) != after.get(*p)).cloned()) }
         let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
         for p in paths { if before.get(p) != after.get(p) && (!calm || self.all.iter().any(|v| v.by == l && v.path == *p)) { self.vague.insert(p.clone()); } }
@@ -113,6 +116,8 @@ impl Judge {
     /// Everything that Syncia knew on `l` is gone, and its history: it can only compare both laptops then.
     pub fn wipe(&mut self, l: usize, here: &Files, before: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
         (self.cut, self.wiped, self.opened[l]) = (true, true, false);
+        self.safe[l].clear();
+        self.safe[2].retain(|&i| self.all[i].text.as_ref().is_some_and(|t| left.contains(t)));
         for (i, v) in self.all.iter_mut().enumerate() {
             self.vague.insert(v.path.clone()); // a file that was deleted may come back
             let Some(t) = &v.text else { continue };
@@ -125,7 +130,9 @@ impl Judge {
     pub fn repaired(&mut self, l: usize, was: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
         self.down[l] = false;
         for i in std::mem::take(&mut self.sought[l]) { if left.contains(self.all[i].text.as_ref().unwrap()) { self.all[i].gone = false } }
-        for (which, now) in [(l, own), (2, left)] { for &i in &self.safe[which] { let v = &self.all[i]; let t = v.text.as_ref().unwrap(); if (if which == 2 { !v.over } else { !self.own_over[l].contains(&i) }) && was.contains(t) && !now.contains(t) && self.broken.is_none() { self.broken = Some(format!("LOST: the power cut on laptop {l} took {t:?} of {}, which was safe {}", v.path, if which == 2 { "on one of them" } else { "there" })) } } }
+        // The power went on both, and the other one may still have it in what it repairs: its own repair is looked at too.
+        let which = if self.down[1 - l] { 1 } else { 2 };
+        for (which, now) in [(l, own), (2, left)].into_iter().take(which) { for &i in &self.safe[which] { let v = &self.all[i]; let t = v.text.as_ref().unwrap(); if (if which == 2 { !v.over } else { !self.own_over[l].contains(&i) }) && was.contains(t) && !now.contains(t) && self.broken.is_none() { self.broken = Some(format!("LOST: the power cut on laptop {l} took {t:?} of {}, which was safe {}", v.path, if which == 2 { "on one of them" } else { "there" })) } } }
     }
     /// The other laptop changed it at the same time. If a person moves it in the moment when that arrives, it may count as before or after.
     pub fn racing(&self, l: usize, path: &str) -> bool { self.all.iter().enumerate().any(|(i, v)| v.path == path && v.by != l && !self.shown[l].contains(&i) && (i >= self.old || !v.over)) }
@@ -164,7 +171,7 @@ impl Judge {
             }
             if now[0] != now[1] { return Err(format!("DIFFERENT: {p}: {:?} and {:?}", now[0], now[1])) }
             // What a power cut left of a file may stay on one laptop with a question, but never goes to the other one as if a person had saved it.
-            if now[0].is_some_and(|t| !self.new.contains(p) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
+            if now[0].is_some_and(|t| !self.new.contains(p) && !self.ruins.iter().all(|r| r.contains(&(p.clone(), t.clone()))) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
             if vague { continue }
             let heads: BTreeSet<Option<&String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| v.text.as_ref()).collect();
             if self.wiped && heads.iter().all(Option::is_none) { continue } // Syncia started anew, perhaps while the file could not be read: a deleted one may come back

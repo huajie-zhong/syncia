@@ -341,7 +341,7 @@ pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> {
         if n.calls > 200_000 { n.endless = true; return Verdict::Fail(Code::Broken) }
         if std::mem::take(&mut n.fail[m]) { Verdict::Fail(Code::Broken) } else { Verdict::Go }
     })));
-    let mut r = drive(&shared, trace);
+    let mut r = drive(&shared, case.windows, trace);
     if shared.borrow().endless { r = Err("ENDLESS".into()) }
     kernel::hook(None);
     kernel::stop();
@@ -450,7 +450,7 @@ fn impossible() -> BTreeSet<String> {
     out.extend(all.iter().filter(|p| tops(p).any(|t| names.iter().any(|n| *n != t && n.to_lowercase() == t.to_lowercase()))).cloned());
     out
 }
-fn drive(now: &Shared, trace: bool) -> Result<(), String> {
+fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
     let mut all = Laptops { parts: None, on: [None, None], said: [None, None], failed: [false; 2], trace, turns: 0, done: false, cut: [None, None] };
 
     // What a person does while all is quiet comes one after the other.
@@ -459,7 +459,9 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
         let rest = std::mem::take(&mut now.borrow_mut().rest).max(5) as u64;
         all.until(now, trace, Duration::from_secs(rest), real() + Duration::from_secs(600));
         let done = all.done();
-        { let mut n = now.borrow_mut(); n.calm = done && n.held.is_empty() && !n.judge.shut && n.waits.is_empty(); }
+        { let mut n = now.borrow_mut(); n.calm = done && (0..2).all(|l| !computer(l, |c, _| c.late)) && n.held.is_empty() && !n.judge.shut && n.waits.is_empty(); }
+        // Access denied, or in use: one such file waits, and Syncia goes on with the others.
+        for l in 0..2 { if let Some(e) = &all.said[l] { if (if windows[l] { ["(os error 5)", "(os error 32)"] } else { ["(os error 13)", "(os error 11)"] }).iter().any(|c| e.contains(c)) { return Err(format!("STOPPED: one file cannot be read on laptop {l}, and nothing is synced: {e:?}")) } } }
         for l in 0..2 { if computer(l, |c, _| c.find(TOP, ROOT.as_bytes(), true).is_err()) { if let Some(e) = &all.said[l] { if !e.contains(" is not there") && ["(os error 2)", "(os error 3)"].iter().any(|c| e.contains(c)) { return Err(format!("UNCLEAR: the folder is gone, and Syncia says {e:?}")) } } } }
         let mut n = now.borrow_mut();
         for l in 0..2 { let f = computer(l, |c, _| own(c)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f); n.judge.unsure[l] = all.said[l].is_some() } }

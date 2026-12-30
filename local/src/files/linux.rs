@@ -273,12 +273,19 @@ impl Tree {
         if files.len() + dirs.len() > 64 {
             return Ok(syncfs(&self.top)?);
         }
-        for path in &files {
+        match self.flush_these(&files, &dirs) {
+            // One of them cannot be opened now, but the whole disk can be flushed without that.
+            Err(e) if e.one_file => Ok(syncfs(&self.top)?),
+            r => r,
+        }
+    }
+    fn flush_these(&mut self, files: &BTreeSet<Vec<u8>>, dirs: &BTreeSet<Vec<u8>>) -> Result<()> {
+        for path in files {
             if let Some(file) = self.read(path)?.filter(|f| f.link.is_none()) {
                 fsync(&file.file)?
             }
         }
-        for path in &dirs {
+        for path in dirs {
             if let Some(dir) = self.dir(path, false)? {
                 fsync(&dir)?
             }

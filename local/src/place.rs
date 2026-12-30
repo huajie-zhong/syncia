@@ -632,7 +632,10 @@ impl Place {
                     self.kept.insert(n, b);
                     self.tidy(from)?;
                     if let (At::Old(..), Some(path)) = (from, path) {
-                        self.leave(path)?
+                        match self.leave(path) {
+                            Err(e) if e.one_file => {} // an empty folder may stay where nothing can be read
+                            r => r?,
+                        }
                     }
                     return Ok(Some(to));
                 }
@@ -700,8 +703,11 @@ impl Place {
     /// flushed before its batch, so it is not damaged.
     fn try_damaged(&mut self, at: &At, body: &Body) -> Result<bool> {
         let (tree, path) = self.find(at)?;
-        let (Some(bytes), Some(file)) = (body.bytes(), tree.read(&path)?) else { return Ok(false) };
-        let (here, whole) = (file.read()?, bytes);
+        let here = match tree.read(&path).and_then(|f| f.map(|f| f.read()).transpose()) {
+            Err(e) if e.one_file => None, // it counts as something else until it can be read
+            r => r?,
+        };
+        let (Some(whole), Some(here)) = (body.bytes(), here) else { return Ok(false) };
         Ok(here.len() <= whole.len() && here.chunks(4096).zip(whole.chunks(4096)).all(|(a, b)| a.iter().all(|&x| x == 0) || a == &b[..a.len()]))
     }
 }
