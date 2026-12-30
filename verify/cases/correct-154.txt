@@ -1,0 +1,9 @@
+# mistake: correct
+save 1 0 Delete
+sync @23 power 0 3 1 false @19 save 0 0 First
+restore 1 2
+sync
+save 1 0 New
+save 1 0 Delete
+restore 0 1
+restore 1 5

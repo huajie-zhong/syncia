@@ -154,7 +154,7 @@ impl Judge {
     /// `was`: every version that was there before the cut.
     pub fn repaired(&mut self, l: usize, was: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
         self.down[l] = false;
-        for i in std::mem::take(&mut self.sought[l]) { if left.contains(self.all[i].text.as_ref().unwrap()) { self.all[i].gone = false } }
+        for i in std::mem::take(&mut self.sought[l]) { let t = self.all[i].text.as_ref().unwrap(); if own.contains(t) || self.shown[1 - l].contains(&i) && left.contains(t) { self.all[i].gone = false } /* one that was only on its way to the other laptop is no copy yet */ }
         // The power went on both, and the other one may still have it in what it repairs: its own repair is looked at too.
         let which = if self.down[1 - l] { 1 } else { 2 };
         for (which, now) in [(l, own), (2, left)].into_iter().take(which) { for &i in &self.safe[which] { let v = &self.all[i]; let t = v.text.as_ref().unwrap(); if (if which == 2 { !v.over } else { !self.own_over[l].contains(&i) }) && was.contains(t) && !now.contains(t) && self.broken.is_none() { self.broken = Some(format!("LOST: the power cut on laptop {l} took {t:?} of {}, which was safe {}", v.path, if which == 2 { "on one of them" } else { "there" })) } } }

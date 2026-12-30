@@ -8,7 +8,7 @@ use crate::{
     watch::{Marks, Watch},
     Error, Result, WINDOWS,
 };
-use std::{cell::RefCell, collections::{BTreeSet, HashMap}, path::Path as File, time::Duration};
+use std::{cell::{Cell, RefCell}, collections::{BTreeSet, HashMap}, path::Path as File, time::Duration};
 use syncia_core::{At, Body as _, Change, Changes, Disk, Engine, Env, Hash, Head, Id, LogOp, Moved, Pack, Past, Path, Put, Res, Row, Seen, Side, Sig, Stop, Store};
 
 #[derive(Clone, Copy, Debug)]
@@ -55,6 +55,8 @@ pub struct Place {
     pub(crate) options: Options,
     crashed: bool,
     clock: Clock,
+    /// The time of day when a file was last found settled.
+    wall: Cell<SystemTime>,
     fine: bool,
     /// Where files went in history.
     kept: HashMap<u64, Vec<u8>>,
@@ -162,7 +164,7 @@ impl Place {
         }
         let rules: Vec<Vec<u8>> = records.meta("rules")?.map_or(Ok(vec![]), |b| postcard::from_bytes(&b))?;
         let rules = rules.into_iter().map(Rules::new).collect();
-        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, error: RefCell::new(None), _alone: alone })
+        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(SystemTime::now()), fine, kept: HashMap::new(), denied: BTreeSet::new(), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, error: RefCell::new(None), _alone: alone })
     }
     /// From now on only what changes is looked at. `told` is called after every change, from another thread.
     pub fn watch(&mut self, told: impl Fn() + Send + 'static) -> Result<()> {
@@ -327,6 +329,11 @@ impl Place {
     }
     /// The signature, if any later write would give another one.
     fn settled(&self, sig: Sig) -> Result<Option<Sig>> {
+        // If the clock was set back, what the file system said before is worth nothing.
+        let wall = SystemTime::now();
+        if !self.fine && wall < self.wall.replace(wall) {
+            self.clock.now()?;
+        }
         Ok((self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig))
     }
 
@@ -584,7 +591,11 @@ impl Place {
         let r = match (matches!(from, At::Live(_)), matches!(to, At::Live(_))) {
             (true, true) => self.root.rename(a, None, b),
             (false, false) => self.side.rename(a, None, b),
+            // Files that a person moved elsewhere, with this link to them: without it they would count as deleted.
+            (true, false) if matches!(to, At::Old(..)) && self.behind(a)? => Ok(Renamed::Busy),
             (true, false) => self.root.rename(a, Some(&mut self.side), b),
+            // Files that are gone from here, and that Syncia did not look for yet: behind a link it never would.
+            (false, true) if matches!(from, At::New(..)) && self.behind(b)? => Ok(Renamed::Busy),
             (false, true) => {
                 let mut r = self.side.rename(a, Some(&mut self.root), b);
                 while matches!(r, Ok(Renamed::Busy)) && self.recase(b)? {
@@ -604,6 +615,15 @@ impl Place {
             Err(e) if e.one_file => Ok(Renamed::Busy),
             r => r,
         }
+    }
+    /// Files are known in a folder that is not a folder now.
+    fn behind(&self, path: &[u8]) -> Result<bool> {
+        for below in self.records.below(path)? {
+            if self.records.row(&below)?.seen.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
     /// A folder has the name of this file, or a file has the name of its folder. On the other laptop that is gone, and often
     /// the same batch removes it here: this file comes with the next one. An empty folder goes at once.

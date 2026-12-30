@@ -165,7 +165,10 @@ impl Oracle {
     pub fn missing(&mut self, l: usize, p: usize, kept: impl Fn(u8) -> bool) -> Result<(), String> {
         let now = self.side[l].now[p]; let a = self.content(now); if a == 0 || a >= GARBAGE && !self.all[now as usize].joined { return Ok(()) }      // damage: `gone_too` decides when both have met
         if self.side[l].gone[p].is_some_and(|g| g == now || self.third && self.all[now as usize].by == Some(l) && self.from(now, g)) && a < GARBAGE && kept(a) { let e = self.add(vec![now], 0, false, l, p); self.side[l].now[p] = e; self.side[l].promised[p] = None; return Ok(()) }
-        let Some(v) = (0..self.all.len() as u16).rev().find(|&v| self.content(v) == 0 && (a < GARBAGE || v == self.side[1 - l].now[p]) && (self.all[v as usize].seen[1 - l] || self.all[v as usize].by == Some(l) && self.from(v, now)) && (self.follows(v, now, l) || (0..now).any(|z| { let x = &self.all[z as usize]; x.path == p && x.content == a && self.from(v, z) }) || a >= GARBAGE && self.follows(v, self.all[now as usize].parents[0], l))) else { return if a >= GARBAGE { Ok(()) } else { Err(format!("laptop {l}, path {p}: {a} deleted, nobody deleted that version")) } };
+        let gone = |&v: &u16| self.content(v) == 0 && (a < GARBAGE || v == self.side[1 - l].now[p]) && (self.all[v as usize].seen[1 - l] || self.all[v as usize].by == Some(l) && self.from(v, now)) && (self.follows(v, now, l) || (0..now).any(|z| { let x = &self.all[z as usize]; x.path == p && x.content == a && self.from(v, z) }) || a >= GARBAGE && self.follows(v, self.all[now as usize].parents[0], l));
+        // The other laptop's disk may be older than its newest deletion: then an earlier one was told.
+        let all = || (0..self.all.len() as u16).rev(); let there = self.side[1 - l].now[p];
+        let Some(v) = all().filter(|&v| self.from(there, v)).find(gone).or_else(|| all().find(gone)) else { return if a >= GARBAGE { Ok(()) } else { Err(format!("laptop {l}, path {p}: {a} deleted, nobody deleted that version")) } };
         if a < GARBAGE && !kept(a) { return Err(format!("laptop {l}, path {p}: deleted version {a} was not kept")) }
         self.carry(l, p, now, v); self.side[l].now[p] = v; self.all[v as usize].seen[l] = true; let first = (0..=v).find(|&d| self.content(d) == 0 && self.from(d, now) && self.from(v, d)).unwrap_or(v); if self.all[first as usize].by == Some(1 - l) { self.side[l].deleted[p].push((first, a)) } Ok(())      // of several deletions nobody can tell which one arrived: the first
     }
@@ -178,22 +181,24 @@ impl Oracle {
     /// Remembers that both sides once had changes of their own: then a card is right until it is settled.
     pub fn notice(&mut self, p: usize, card: bool) {
         if card { for l in 0..2 { if self.side[l].promised[p].is_some_and(|v| (0..2).any(|x| self.covers(self.side[x].now[p], v))) { self.side[l].promised[p] = None } } }      // the person sees that version on the card
-        let (a, b) = (self.side[0].now[p], self.side[1].now[p]); if !self.from(a, b) && !self.from(b, a) { self.both[p] = true } }
+        let (a, b) = (self.side[0].now[p], self.side[1].now[p]); if !self.from(a, b) && !self.from(b, a) { self.both[p] = true }
+        if card && a == b { self.excused[p] = true } }      // the question is over, and the next round would say so: a change before that keeps it
     pub fn now(&self, p: usize) -> (u16, u16) { (self.side[0].now[p], self.side[1].now[p]) }
     /// Both are connected and show the same content: from now on it is one version.
-    pub fn same(&mut self, p: usize) { let (a, b) = self.now(p); self.join(p, a, b, self.all.len()) }
-    /// a and b were compared when `since` versions existed. What was made from either after that was made from both.
-    pub fn join(&mut self, p: usize, a: u16, b: u16, since: usize) {
+    pub fn same(&mut self, p: usize) { let (a, b) = self.now(p); self.join(p, a, b, [self.all.len(); 2]) }
+    /// Each laptop compared its own when that many versions existed. What was made from either after that was made from both.
+    pub fn join(&mut self, p: usize, a: u16, b: u16, each: [usize; 2]) {
+        let since = each[0].min(each[1]); let gone: Vec<usize> = (since..self.all.len()).filter(|&x| self.all[x].by.is_some_and(|l| x < each[l] && self.side[l].now[p] != x as u16 && !self.from(self.side[l].now[p], x as u16))).collect();     // made before, on a disk that was restored since
         if a == b || self.content(a) != self.content(b) { return }
         let undone = |x: u16, y: u16, l: usize| self.local_undo(x, y, l);
         let common = self.all[a as usize].undoes.filter(|&z| self.local_undo(a, z, 0) && self.local_undo(b, z, 1));
         let v = if let Some(z) = common { z } else if undone(a, b, 0) { b } else if undone(b, a, 1) { a } else if self.from(a, b) { a } else if self.from(b, a) { b } else { self.add(vec![a, b], self.content(a), true, 0, p) };
-        for x in since..self.all.len() { if x as u16 != v && self.all[x].parents.iter().any(|&q| q == a || q == b) && !self.all[x].parents.contains(&v) { self.all[x].parents.push(v) } }
+        for x in since..self.all.len() { if x as u16 != v && !gone.contains(&x) && self.all[x].parents.iter().any(|&q| q == a || q == b) && !self.all[x].parents.contains(&v) { self.all[x].parents.push(v) } }
         for x in since as u16..self.all.len() as u16 { let y = &self.all[x as usize]; if x != v && !y.joined && y.undoes.is_none() && y.content == self.content(v) && self.from(x, v) { self.all[x as usize].undoes = Some(v) } }      // changed and put back while the answer was on its way
         for l in 0..2 { if let Some(x) = self.side[l].promised[p] { if (self.from(a, x) || self.from(b, x)) && !self.from(v, x) { self.side[l].promised[p] = Some(v) } } }      // what a person took back on purpose is not missing
         self.all[v as usize].seen = [true; 2]; for (l, was) in [a, b].into_iter().enumerate() { if self.side[l].now[p] == was { self.side[l].now[p] = v } }
     }
-    pub fn matched(&mut self, r: usize, p: usize, sent: Tag, since: usize) { let (s, h) = (self.lift(sent.0, 1 - r), self.side[r].now[p]); if r == 1 { self.join(p, s, h, since) } else { self.join(p, h, s, since) } }
+    pub fn matched(&mut self, r: usize, p: usize, sent: Tag, since: [usize; 2]) { let (s, h) = (self.lift(sent.0, 1 - r), self.side[r].now[p]); if r == 1 { self.join(p, s, h, since) } else { self.join(p, h, s, since) } }
     /// A question about this path was answered: what was confirmed before is settled.
     pub fn answered(&mut self, p: usize) { for s in &mut self.side { s.promised[p] = None } }
     pub fn count(&self) -> usize { self.all.len() }

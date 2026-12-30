@@ -1,0 +1,1 @@
+(windows:(true,true),steps:[(0,Save(l:1,p:"e/f/g",how:Dated)),(0,Open(l:1,p:"e/f/g",kind:false)),(4294967295,Save(l:0,p:"e/f/g",how:Large)),(363,Power(l:0,names:2,blocks:3))],seed:0)

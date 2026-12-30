@@ -337,6 +337,8 @@ impl Now {
             Front { l } => {
                 let before: Vec<String> = computer(l, |c, _| files(c, "home/aside")).into_keys().collect(); let aside = self.aside[l];
                 computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; if aside.is_empty() { c.child(home, b"aside")?; } let link = c.find(TOP, full(aside).as_bytes(), false).ok().filter(|&n| !aside.is_empty() && matches!(&c.node(n).what, kernel::What::Link(to) if to == ASIDE)).or_else(|| linked(c)); let (d, name) = match link { Some(n) => { let (d, name) = c.parent(n).unwrap(); c.remove(d, &name, false, now)?; (d, name) } None => { let (d, name) = split(aside); (dir(c, &full(d), now)?, name.into()) } }; c.child(home, b"aside")?; let moved = c.rename((home, b"aside"), (d, &name), false, now); if let (Err(_), Some(_)) = (&moved, link) { c.add(d, &name, kernel::What::Link(ASIDE.to_vec()), 0o777, now)?; } moved })?;
+                // The link had moved, and what was saved behind it has another name now.
+                for p in computer(l, |c, _| files(c, ROOT)).into_keys() { if !p.starts_with(&format!("{aside}/")) && before.iter().any(|b| p.strip_suffix(b.as_str()).is_some_and(|d| d.ends_with('/'))) { self.judge.excuse(&p) } }
                 // It was out of sight, perhaps while the power went.
                 if self.judge.went[l] { let new = computer(l, |c, _| files(c, ROOT)).into_keys().filter(|p| before.iter().any(|b| p.strip_suffix(b.as_str()).is_some_and(|d| d.ends_with('/')))).collect(); self.judge.unseen(l, new) }
             }
