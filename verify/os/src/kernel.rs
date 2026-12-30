@@ -1,6 +1,6 @@
 //! Files, folders, open files, change reports and the disk's cache of one simulated computer. It only knows what was
 //! seen on real ones; `conform` compares it with them.
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, rc::Rc};
 
 /// Why a call failed. Each system has its own number for it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -518,7 +518,8 @@ impl Computer {
     /// What was answered late is seen now.
     pub fn answer(&mut self) { for r in self.reports.values_mut() { if let Answer::Late(x) = &mut r.answer { r.answer = Answer::Seen(std::mem::take(x)) } } }
     /// NTFS gets around to telling of what was written through open files.
-    pub fn catch_up(&mut self) { let late: Vec<u32> = self.open.iter().filter(|h| h.1.late).map(|h| *h.0).collect(); for h in late { let h = self.open.get_mut(&h).unwrap(); h.late = false; let id = h.node; self.report_node(id, How::Written) } }
+    pub fn catch_up(&mut self) { let late: BTreeSet<u64> = self.open.values().filter(|h| h.late).map(|h| h.node).collect(); for id in late { self.catch_up_on(id) } }
+    pub fn catch_up_on(&mut self, id: u64) { let late = self.open.values_mut().filter(|o| o.node == id).fold(false, |all, o| std::mem::take(&mut o.late) | all); if late { self.report_node(id, How::Written) } }
 
     /// The disk. `through`: it empties its own cache too.
     pub fn flush(&mut self, id: u64, through: bool) {
