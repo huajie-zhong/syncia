@@ -85,11 +85,17 @@ impl Engine {
                 }
                 continue;
             }
-            let done = item.refused || !go || self.finish(env, item, &slot, began, asked, came[i])?;
-            if let (false, Some(hash)) = (done, slot.new) {
+            let got = if item.refused {
+                Got::Changed(slot.new)
+            } else if !go {
+                Got::Landed
+            } else {
+                self.finish(env, item, &slot, began, asked, came[i])?
+            };
+            if let (false, false, Some(hash)) = (got == Got::Landed || item.refused, got == Got::Later && !recorded, slot.new) {
                 left.push((item.path.clone(), hash))
             }
-            results.push((item.path.clone(), slot.new, if done && !item.refused { Got::Landed } else { Got::Changed(slot.new) }))
+            results.push((item.path.clone(), slot.new, got))
         }
         // If the records are older than the batch, it cannot be written on top of them. The files are compared then.
         if !recorded && (env.head().point == pack.after || planted("behind")) {
@@ -104,8 +110,9 @@ impl Engine {
         Ok(left)
     }
 
-    /// One file of an interrupted batch. `false`: the disk shows something that no swap leaves behind.
-    fn finish<E: Env>(&mut self, env: &mut E, item: &PackItem<E::Body>, slot: &Slot, began: bool, asked: bool, came: bool) -> Res<bool> {
+    /// One file of an interrupted batch. `Changed`: the disk shows something that no swap leaves behind.
+    fn finish<E: Env>(&mut self, env: &mut E, item: &PackItem<E::Body>, slot: &Slot, began: bool, asked: bool, came: bool) -> Res<Got> {
+        let not = Got::Changed(slot.new);
         let hash = |seen: Option<Seen>| seen.map(|s| s.hash);
         let mut here = hash(env.look(&slot.live)?);
         let old = hash(env.look(&slot.old)?);
@@ -113,27 +120,27 @@ impl Engine {
             if came {
                 env.rename(&slot.old, &slot.live)?; // somebody's save came out, and the power went before it was put back
             }
-            return Ok(false);
+            return Ok(not);
         }
         let fresh = env.stat(&slot.fresh)?.is_some();
         if here == slot.new && fresh && !asked && !planted("spare") {
             env.remove(&slot.fresh)?
         }
         if here == slot.new || asked {
-            return Ok(true); // a file with an open question is not touched
+            return Ok(Got::Landed); // a file with an open question is not touched
         }
         if let (true, false, Some(new)) = (began, fresh, &item.new) {
             // The new file had left its slot. What is here now is that file, damaged, or something that came later.
             let damaged = here.is_some() && env.damaged(&slot.live, new)?;
             if !damaged && !planted("noprep") {
-                return Ok(false);
+                return Ok(not);
             }
             if damaged {
                 let aside = env.keep(&slot.live, Some(slot.path))?;
                 if let Some(aside) = aside {
                     if hash(env.look(&aside)?) != here || env.in_use(&aside)? {
                         env.rename(&aside, &slot.live)?;
-                        return Ok(false);
+                        return Ok(not);
                     }
                 }
                 here = None
@@ -141,7 +148,7 @@ impl Engine {
         }
         let old = hash(env.look(&slot.old)?);
         if here.is_some() && old.is_some() {
-            return Ok(false);
+            return Ok(not);
         }
         if let Some(new) = &item.new {
             if hash(env.look(&slot.fresh)?) != slot.new {
@@ -149,12 +156,16 @@ impl Engine {
             }
         }
         if here.is_some() {
-            return Ok(matches!(self.swap(env, slot, &mut vec![])?, Swap::Done));
+            return Ok(match self.swap(env, slot, &mut vec![])? {
+                Swap::Done => Got::Landed,
+                Swap::Busy => Got::Later, // not a reason to ask: it is offered again
+                _ => not,
+            });
         }
         if old.is_none() && slot.base.is_some() && !planted("missing") {
-            return Ok(false); // deleted after the power cut
+            return Ok(not); // deleted after the power cut
         }
-        Ok(matches!(env.rename(&slot.fresh, &slot.live)?, Moved::Done(_)))
+        Ok(if matches!(env.rename(&slot.fresh, &slot.live)?, Moved::Done(_)) { Got::Landed } else { not })
     }
 
     /// Looks at every file once. After a crash, whatever the records do not explain is doubted.
