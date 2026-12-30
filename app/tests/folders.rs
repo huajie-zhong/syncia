@@ -197,7 +197,7 @@ fn both_versions() {
         fs::File::options().write(true).open(w.roots[0].join(name)).unwrap().set_modified(old - Duration::from_secs(age)).unwrap()
     }
     w.wait(Duration::from_secs(5));
-    let recent = |l: usize, find: &str, most| w.folders[l].recent(find, most).iter().map(|r| String::from_utf8_lossy(r.path.bytes()).into_owned()).collect::<Vec<_>>();
+    let recent = |l: usize, find: &str, most| w.folders[l].recent(find, most).iter().map(|(r, _)| String::from_utf8_lossy(r.path.bytes()).into_owned()).collect::<Vec<_>>();
     assert_eq!(recent(0, "", 9), ["a", "B/New.txt", "d/older", "c"]);
     assert_eq!(recent(0, "", 2), ["a", "B/New.txt"]);
     assert_eq!(recent(0, "new", 9), ["B/New.txt"]);
