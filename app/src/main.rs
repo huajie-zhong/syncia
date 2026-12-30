@@ -228,7 +228,7 @@ fn show(status: &Status) -> u8 {
         }
         println!("{line}");
         for path in &f.denied {
-            println!("    cannot be read now: {path}")
+            println!("    cannot be synced now: {path}")
         }
     }
     for (n, (folder, q)) in questions(status).into_iter().enumerate() {

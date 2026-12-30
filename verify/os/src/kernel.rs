@@ -240,12 +240,11 @@ impl Computer {
         } } }
     }
     fn report_node(&mut self, id: u64, how: How) { if let Some((dir, name)) = self.parent(id) { let folder = matches!(self.node(id).what, What::Dir(_)); self.report(dir, &name, how, folder) } }
-    /// A folder's entry changed: Windows also reports the folder itself, and its times change on both.
+    /// A folder's entry changed, and its times. Windows often reports the folder too, but not always, so nobody may count on it.
     fn touch_dir(&mut self, dir: u64, now: i64) {
         let t = self.time(now);
         let n = self.edit(dir);
         (n.modified, n.changed) = (t, t);
-        if self.windows && dir != TOP { self.report_node(dir, How::Written) }
     }
     pub fn watch(&mut self, id: u32, dir: u64) -> Res<i32> {
         if !matches!(self.node(dir).what, What::Dir(_)) { return Err(NotDir) }
@@ -383,8 +382,9 @@ impl Computer {
             let b = place(self, to)?.0;
             self.may_open(b, WRITE)?;
             self.may_move(id)?;
-            if b == id || self.dir(b).is_err() { return Err(Invalid) }
+            if b == id { return Err(Invalid) }
             if self.under(b, id) { return Err(Access) }
+            if self.dir(b).is_err() { return Err(Invalid) }
         }
         let (b, bn) = place(self, to)?;
         self.rename((a, &an), (b, &bn), replace, now)
@@ -475,7 +475,7 @@ impl Computer {
         let handle = self.open.get(&h).ok_or(Broken)?.clone();
         if handle.access & WRITE == 0 { return Err(if self.windows { Access } else { Invalid }) }
         if matches!(self.node(handle.node).what, What::Dir(_)) { return Err(Invalid) }
-        if self.node(handle.node).len != len { self.write(handle.node, Write::Len(len), now)?; self.written(h) }
+        if self.node(handle.node).len != len { self.write(handle.node, Write::Len(len), now)?; self.report_node(handle.node, How::Written) } // also on Windows at once
         Ok(())
     }
     fn written(&mut self, h: u32) {

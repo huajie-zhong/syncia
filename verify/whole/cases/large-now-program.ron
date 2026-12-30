@@ -1,0 +1,1 @@
+(windows:(false,false),steps:[(4294967295,Save(l: 0, p: "e/f/g", how: Large)),(4294967295,Runnable(l: 1, p: "e/f/g")),(0,Restart(l: 1)),(265,Back(l: 1)),(0,Gone(l: 1)),(4294967295,Power(l: 0, names: 0, blocks: 4))],seed:0)

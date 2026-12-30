@@ -62,6 +62,8 @@ pub struct Place {
     pub(crate) denied: BTreeSet<Path>,
     /// Files of the other laptop that this system cannot have.
     pub(crate) impossible: BTreeSet<Path>,
+    /// Large files in the slots of their batches.
+    pub(crate) brought: HashMap<Vec<u8>, crate::large::Want>,
     /// The next batch has large files.
     pub(crate) placed: bool,
     /// Set once, and from then on nothing is done any more.
@@ -73,6 +75,12 @@ fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
     os::random(&mut bytes).map_err(Error::new)?;
     Ok(bytes)
+}
+
+/// If the folder is not there: any call may have been the first that failed, and its own words would help nobody.
+pub fn absent(root: &File) -> Option<Error> {
+    let e = Tree::open(root).and_then(|t| t.id()).err()?;
+    Some(Error::new(format!("{} is not there: {e}", root.display())))
 }
 
 impl Place {
@@ -88,7 +96,10 @@ impl Place {
     fn open_as(root: &File, side: &File, options: Options, adopt: bool) -> Result<Self> {
         prepare_program();
         // First, so that nothing is made in the place of a drive that is not there.
-        let root = absolute(root).map_err(|e| Error::new(format!("{} is not there: {e}", root.display())))?;
+        if let Some(e) = absent(root) {
+            return Err(e);
+        }
+        let root = absolute(root)?;
         fs::create_dir_all(side)?;
         let side = absolute(side)?;
         if side.starts_with(&root) || root.starts_with(&side) {
@@ -97,7 +108,7 @@ impl Place {
         let alone = fs::File::create(side.join("lock"))?;
         alone.try_lock().map_err(|_| Error::new("Syncia is already running for this folder"))?;
         let (at, file) = (side.join("records.db"), side.join("packs"));
-        let id = Tree::open(&root).and_then(|t| t.id()).map_err(|e| Error::new(format!("{} is not there: {e}", root.display())))?;
+        let id = Tree::open(&root)?.id()?;
         let known = Records::open(&at)?;
         let another = match &known {
             Some(records) => records.meta("root")?.is_some_and(|was| was != id),
@@ -146,7 +157,7 @@ impl Place {
         }
         let rules: Vec<Vec<u8>> = records.meta("rules")?.map_or(Ok(vec![]), |b| postcard::from_bytes(&b))?;
         let rules = rules.into_iter().map(Rules::new).collect();
-        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), impossible: BTreeSet::new(), placed: false, error: RefCell::new(None), _alone: alone })
+        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, fine, kept: HashMap::new(), denied: BTreeSet::new(), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, error: RefCell::new(None), _alone: alone })
     }
     /// From now on only what changes is looked at. `told` is called after every change, from another thread.
     pub fn watch(&mut self, told: impl Fn() + Send + 'static) -> Result<()> {
@@ -250,7 +261,12 @@ impl Place {
     pub fn error(&self) -> Option<Error> {
         self.error.borrow_mut().take()
     }
-    /// Files and folders that Syncia leaves alone for now, because a program locks them or they belong to somebody else.
+    /// A round begins: the other laptop sends again whatever could not be put in place.
+    pub fn retry(&mut self) {
+        self.impossible.clear()
+    }
+    /// Files and folders that Syncia leaves alone for now, because a program locks them, they belong to somebody else, or
+    /// this system cannot have them.
     pub fn denied(&self) -> Vec<Path> {
         self.denied.iter().chain(&self.impossible).cloned().chain(self.root.unread.iter().map(|p| Path::new(p))).collect()
     }
@@ -489,11 +505,11 @@ impl Place {
         Ok(self.all || self.stale || !self.pending.is_empty())
     }
     /// A folder that is gone, or not mounted, says nothing about its files.
-    fn still_there(&self) -> Result<()> {
+    pub fn still_there(&self) -> Result<()> {
         match Tree::open(&self.at).and_then(|now| now.id()) {
             Ok(id) if id == self.id => Ok(()),
             Ok(_) => Err(Error::new(format!("{} is another folder now", self.at.display()))),
-            Err(e) => Err(Error::new(format!("{} is not there: {e}", self.at.display()))),
+            Err(e) => Err(absent(&self.at).unwrap_or(e)),
         }
     }
     fn try_changes(&mut self) -> Result<Changes> {
@@ -533,7 +549,12 @@ impl Place {
         let (before, now) = match self.rename_path(from, &a, to, &b)? {
             Renamed::Yes(before, now) => (before, now),
             Renamed::No => return Ok(Moved::No),
-            Renamed::Busy => return Ok(Moved::Busy),
+            Renamed::Busy => {
+                if let (At::New(..), At::Live(path)) = (from, to) {
+                    self.impossible.insert(path.clone());
+                }
+                return Ok(Moved::Busy);
+            }
         };
         // The rename itself changes only one of the times.
         let ours = now.filter(|n| sure && Sig { changed: before.changed, ..*n } == before);
@@ -548,12 +569,28 @@ impl Place {
             (true, true) => self.root.rename(a, None, b),
             (false, false) => self.side.rename(a, None, b),
             (true, false) => self.root.rename(a, Some(&mut self.side), b),
-            (false, true) => self.side.rename(a, Some(&mut self.root), b),
+            (false, true) => {
+                let mut r = self.side.rename(a, Some(&mut self.root), b);
+                while matches!(r, Ok(Renamed::Busy)) && self.recase(b)? {
+                    r = self.side.rename(a, Some(&mut self.root), b)
+                }
+                r
+            }
         };
         match r {
             Err(e) if e.one_file => Ok(Renamed::Busy),
             r => r,
         }
+    }
+    /// The other laptop calls the folder `Work`, and in `work` here is nothing but `node_modules` and the like: it gets the
+    /// new name.
+    fn recase(&mut self, path: &[u8]) -> Result<bool> {
+        let Some((is, wanted)) = self.root.twin(path)? else { return Ok(false) };
+        // A folder that cannot be read is not empty.
+        let before = std::mem::take(&mut self.root.unread);
+        let empty = self.root.list(&is, |_| false)?.is_empty() && self.root.unread.is_empty();
+        self.root.unread.extend(before);
+        Ok(empty && self.root.recase(&is, &wanted)?)
     }
     /// The folder of a batch goes with its last file.
     fn tidy(&mut self, at: &At) -> Result<()> {
@@ -636,7 +673,11 @@ impl Place {
         Ok(all)
     }
     fn try_remove(&mut self, at: &At) -> Result<()> {
-        let (tree, path) = self.find(at)?;
+        let path = self.find(at)?.1;
+        if self.kept_for_later(&path)? {
+            return self.tidy(at);
+        }
+        let tree = self.find(at)?.0;
         tree.remove(&path)?;
         if matches!(at, At::Ready(_)) {
             tree.remove(&[&path[..], b".new"].concat())?
@@ -707,6 +748,12 @@ impl Disk for Place {
             known => known,
         };
         self.readable(at, &r);
+        if let (At::Live(path), Ok(body)) = (at, &r) {
+            // It is not what the records say, and no event may ever tell.
+            if body.as_ref().map(|b| b.hash()) != self.row(path).here() {
+                self.pending.insert(path.clone());
+            }
+        }
         self.answer(at, r, |_| None)
     }
     fn write(&mut self, at: &At, body: &Body) -> Res<()> {

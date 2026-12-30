@@ -6,7 +6,9 @@
 |---|---|
 | `cargo run --release -p whole -- cases` | all kept cases, 1 s |
 | `cargo run --release -p whole -- random 60 [seed]` | random cases on all processors, about 200 a second. What goes wrong is made small and saved in the folder for temporary files |
-| `cargo run --release -p whole -- every` | nine small stories, and before every single call of each: the call fails, the program ends, or the power fails in one of six ways. 159,000 cases |
+| `cargo run --release -p whole -- every` | nine small stories, and before every single call of each: the call fails, the program ends, or the power fails in one of six ways; also a power cut after a failed call, a crash or an orderly end. 235,000 cases |
+| `… -- twice 120 [seed]` | one of the cases of `every`, and a second fault soon after the first, most of the time in the repair |
+| `… -- others` | the same stories, and before every call one of 17 things that a person, a program, the clock or the network does. 900,000 cases |
 | `TALK=1 cargo run --release -p whole -- case <file>` | one case, step by step. `CALLS=1`: also every call to the system |
 | `python3 verify/whole/mistakes.py [seconds]` | puts real mistakes back in, one at a time, and says how long the search needs to find each |
 
@@ -20,4 +22,4 @@
 
 ## Limits
 
-What the simulated systems do is what was measured or documented about the real ones. Where that is wrong or missing, so is this. `verify/same` compares files, folders, sharing and names with real systems. Not in it: the threads, sockets and encryption around the decisions (`daemon.rs`, `link.rs`; tests with real programs), changes of the clock, links and programs among the files, names that differ only in case, other owners.
+What the simulated systems do is what was measured or documented about the real ones. Where that is wrong or missing, so is this. `verify/same` compares files, folders, sharing and names with real systems. Not in it: the threads, sockets and encryption around the decisions (`daemon.rs`, `link.rs`; tests with real programs).

@@ -312,7 +312,7 @@ fn drive() {
             w.wait(Duration::from_secs(300));
             assert_eq!(texts(&w.roots[1]).len(), 5 + early as usize, "restart {restart}, early {early}");
             assert!(fs::read_dir(&place).unwrap().next().is_none(), "nothing is written beside the drive");
-            assert!(w.folders[0].error.is_some() && !w.folders[0].done(), "restart {restart}, early {early}");
+            assert!(w.folders[0].error.as_ref().unwrap().contains(" is not there") && !w.folders[0].done(), "restart {restart}, early {early}");
             there();
             w.save(1, "d/later", "later");
             w.wait(Duration::from_secs(1000));

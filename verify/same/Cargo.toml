@@ -6,9 +6,12 @@ description = "The same random steps on this system and on the simulated one."
 
 [dependencies]
 tempfile = "3"
+syncia-local = { path = "../../local" }
 
 [target.'cfg(unix)'.dependencies]
 sim-os = { path = "../os" }
+sim-local-linux = { path = "../linux" }
+sim-local-windows = { path = "../windows" }
 rustix = { version = "1", features = ["fs"] }
 libc = "0.2"
 [target.'cfg(windows)'.dependencies]

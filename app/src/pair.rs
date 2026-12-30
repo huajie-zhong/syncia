@@ -11,7 +11,9 @@ use std::{
 const LETTERS: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const VALID: Duration = Duration::from_secs(300);
 const TRIES: u32 = 5;
-const HELLO: &[u8; 5] = b"SYNP\x01";
+/// The last byte is another one on Linux: Windows does not know which files may be executed, has no links, and takes `a`
+/// and `A` for the same file. Syncia in Ubuntu is for the Syncia in the other laptop's Ubuntu.
+const HELLO: &[u8; 5] = if cfg!(windows) { b"SYNP\x01" } else { b"SYNP\x02" };
 const DONE: &[u8] = b"paired";
 
 fn error(what: &str) -> io::Error {
@@ -117,7 +119,7 @@ pub fn join(code: &str, at: Option<SocketAddr>) -> io::Result<(Key, IpAddr)> {
     let mut hello = [0; 21];
     read_until(&mut stream, &mut hello, end)?;
     if hello[..5] != *HELLO {
-        return Err(error("the other laptop has another version of Syncia"));
+        return Err(error(if hello[..4] == HELLO[..4] { "one is Windows and one is Linux: connect Windows with Windows, and Ubuntu with Ubuntu" } else { "the other laptop has another version of Syncia" }));
     }
     let key = stretch(&code, &hello[5..])?;
     let noise = handshake(&mut stream, HELLO, &key, true, end).map_err(|_| error("the code is wrong, or not valid any more"))?;

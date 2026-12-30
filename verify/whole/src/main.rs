@@ -1,6 +1,7 @@
 //! `whole random SECONDS [SEED]`: random cases on all processors; what it finds goes to the folder for temporary files.
 //! `whole every`: small stories with one fault, at every single call.
 //! `whole others [SECONDS]`: the same stories, and at every single call a person, a program or the network does something.
+//! `whole twice SECONDS SEED`: a second fault soon after each of those of `every`, in random order.
 //! `whole find SECONDS`: until the first one, first at random, then part of `every` for five times as long.
 //! `whole cases`: all kept ones. `whole case FILE`: one, step by step; with TALK=1 also the messages, with CALLS=1 every call.
 #[path = "../../../app/src/hub.rs"]
@@ -22,6 +23,7 @@ fn main() {
         ["every"] => every(false, u64::MAX, u32::MAX),
         ["others"] => every(true, u64::MAX, u32::MAX),
         ["others", seconds] => every(true, seconds.parse().unwrap(), u32::MAX),
+        ["twice", seconds, seed] => twice(seconds.parse().unwrap(), seed.parse().unwrap()),
         ["random", seconds] => random(seconds.parse().unwrap(), 0, u32::MAX),
         ["random", seconds, seed] => random(seconds.parse().unwrap(), seed.parse().unwrap(), u32::MAX),
         ["cases"] => {
@@ -32,7 +34,7 @@ fn main() {
             (bad > 0) as i32
         }
         ["case", file] => { let case = read(file.as_ref()); println!("{:?}", case.windows.map(|w| if w { "Windows" } else { "Linux" })); match world::run(&case, true) { Ok(o) => { println!("ok: {} calls, {} s", o.calls, o.seconds); 0 } Err(e) => { println!("{e}"); 1 } } }
-        _ => { println!("random SECONDS [SEED] | cases | case FILE"); 2 }
+        _ => { println!("random SECONDS [SEED] | every | others [SECONDS] | twice SECONDS SEED | find SECONDS | cases | case FILE"); 2 }
     };
     std::process::exit(bad)
 }
@@ -48,6 +50,11 @@ fn every(others: bool, seconds: u64, most: u32) -> i32 {
     let len = cases.len() as u64;
     // Not one story after the other: 7919 is prime, so each comes once.
     all(if others { "others" } else { "every" }, most, |n| (n < len && start.elapsed().as_secs() < seconds).then(|| cases[(n * 7919 % len) as usize].clone()))
+}
+fn twice(seconds: u64, seed: u64) -> i32 {
+    let start = Instant::now();
+    let cases = search::every(false);
+    all(&format!("twice-{seed}"), u32::MAX, |n| (start.elapsed().as_secs() < seconds).then(|| search::twice(&cases, (seed << 32) + n)))
 }
 /// Stops after `most` findings.
 fn all(name: &str, most: u32, case: impl Fn(u64) -> Option<world::Case> + Sync) -> i32 {

@@ -54,6 +54,13 @@ impl Tree {
     pub fn open(at: &std::path::Path) -> Result<Self> {
         Ok(Tree { top: open(at, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?, files: BTreeSet::new(), dirs: BTreeSet::new(), unread: BTreeSet::new() })
     }
+    /// Two names that differ only in case are two files here.
+    pub fn twin(&self, _: &[u8]) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+        Ok(None)
+    }
+    pub fn recase(&mut self, _: &[u8], _: &[u8]) -> Result<bool> {
+        Ok(false)
+    }
     /// The next `flush` includes this file, and its name.
     pub fn also(&mut self, path: &[u8]) {
         self.files.insert(path.to_vec());

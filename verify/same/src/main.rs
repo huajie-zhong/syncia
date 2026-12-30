@@ -61,7 +61,7 @@ fn told<T>(r: std::io::Result<T>, show: impl FnOnce(T) -> String) -> String {
 }
 
 /// What is written the same on both systems. Built once for each of them, real and simulated.
-macro_rules! system { ($name:ident, $fs:path, $calls:ident) => { mod $name {
+macro_rules! system { ($name:ident, $fs:path, $calls:ident, $watch:path) => { mod $name {
     use super::{$calls::*, *};
     use $fs as fs;
     use std::io::{Read, Write};
@@ -83,6 +83,7 @@ macro_rules! system { ($name:ident, $fs:path, $calls:ident) => { mod $name {
     pub fn run(top: &Path, steps: &[Step]) -> Vec<String> {
         let mut slots: [Option<fs::File>; 3] = [None, None, None];
         let mut log = vec![];
+        let watch = <$watch>::new(top, || ()).ok().unwrap();
         for step in steps {
             let mut answer = match *step {
                 Step::Open { slot, name, access, share, kind } => { slots[slot] = None; told(open(&top.join(name), access, share, kind), |f| { slots[slot] = Some(f); "open".into() }) }
@@ -98,9 +99,11 @@ macro_rules! system { ($name:ident, $fs:path, $calls:ident) => { mod $name {
                 Step::CreateDir(a) => told(fs::create_dir(top.join(a)), |_| "made".into()),
                 Step::Lease(s) => slots[s].as_ref().map_or("-".into(), lease),
             };
+            // What Syncia's watcher hears of it.
+            let marks = watch.take();
             let mut all = vec![];
             list(top, top, &mut all);
-            answer += &format!("   {}", all.join(", "));
+            answer += &format!("   {}\t{}", all.join(", "), marks.names.iter().map(|(n, moved)| format!("{}{}", String::from_utf8_lossy(n), if *moved { "*" } else { "" })).collect::<Vec<_>>().join(" "));
             log.push(answer)
         }
         log
@@ -171,11 +174,11 @@ windows_calls!(sim_windows_calls, sim_os::fs, sim_os::windows_sys, sim_os::syste
 mod system { pub use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle}; }
 #[cfg(windows)]
 windows_calls!(real_calls, std::fs, ::windows_sys, super::system);
-system!(real, std::fs, real_calls);
+system!(real, std::fs, real_calls, syncia_local::Watch);
 #[cfg(unix)]
-system!(sim_linux, sim_os::fs, sim_linux_calls);
+system!(sim_linux, sim_os::fs, sim_linux_calls, sim_local_linux::Watch);
 #[cfg(unix)]
-system!(sim_windows, sim_os::fs, sim_windows_calls);
+system!(sim_windows, sim_os::fs, sim_windows_calls, sim_local_windows::Watch);
 
 const LONG: usize = 25;
 fn on_real(steps: &[Step]) -> Vec<String> {
@@ -207,8 +210,16 @@ fn main() {
     println!("{n} times {LONG} steps");
 }
 #[cfg(unix)]
-/// The first step whose answers differ.
-fn differs(real: &[String], sim: &[String]) -> Option<usize> { (0..real.len()).find(|&i| real[i] != sim[i]) }
+/// The first step whose answers differ, or after which the simulated watcher heard more than the real one.
+fn differs(real: &[String], sim: &[String]) -> Option<usize> {
+    let more = |real: &str, sim: &str| {
+        let Some((real, heard)) = real.split_once('\t') else { return real != sim.split('\t').next().unwrap() };
+        let (sim, claimed) = sim.split_once('\t').unwrap();
+        let heard: Vec<&str> = heard.split(' ').collect();
+        real != sim || claimed.split(' ').any(|c| !c.is_empty() && !heard.contains(&c) && !heard.contains(&&format!("{c}*")[..]))
+    };
+    (0..real.len()).find(|&i| more(&real[i], &sim[i]))
+}
 #[cfg(unix)]
 #[derive(Default)]
 struct Kinds(std::collections::BTreeMap<String, (usize, String)>);
@@ -236,6 +247,7 @@ fn main() {
     let mut kinds = Kinds::default();
     let mut n = 0;
     if args.first().is_some_and(|a| a == "check") {
+        let mut more = std::collections::BTreeMap::<String, String>::new();
         let text = std::fs::read_to_string(&args[1]).unwrap();
         let mut lines = text.lines();
         while let Some(head) = lines.next() {
@@ -244,8 +256,20 @@ fn main() {
             let real: Vec<String> = lines.by_ref().take(steps.len()).map(String::from).collect();
             let sim = on_sim(true, &steps);
             n += 1;
+            // Good to know, and no mistake.
+            for i in 0..steps.len() {
+                let Some((_, heard)) = real[i].split_once('\t') else { break };
+                let missed: Vec<&str> = heard.split(' ').filter(|h| !h.is_empty() && !sim[i].split_once('\t').unwrap().1.split(' ').any(|s| s == *h || format!("{s}*") == *h)).collect();
+                if !missed.is_empty() {
+                    let step = format!("{:?}", steps[i]);
+                    let kind = format!("{} {}", step.split([' ', '(']).next().unwrap(), if missed.iter().all(|m| !m.ends_with('*')) { "written" } else { "came or went" });
+                    let before = if i > 0 { &real[i - 1] } else { "" };
+                    more.entry(kind).or_insert(format!("before: {before}\n  {step}\n  real {}\n  sim  {}", real[i], sim[i]));
+                }
+            }
             if let Some(i) = differs(&real, &sim) { steps.truncate(i + 1); kinds.add(&steps, &real, &sim) }
         }
+        for (kind, text) in more { println!("More was heard, {kind}:\n  {text}") }
         kinds.end(n)
     }
     let num = |i: usize, or: u64| args.get(i).map_or(or, |a| a.parse().unwrap());
