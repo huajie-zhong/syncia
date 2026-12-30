@@ -73,6 +73,11 @@ impl Oracle {
     pub fn never_was(&mut self, l: usize, p: usize, aside: Tag) { let v = self.lift(aside.0, l); let e = self.add(vec![self.side[l].now[p]], 0, false, l, p); let x = &mut self.all[e as usize]; x.undoes = Some(v); x.loose = true; self.side[l].now[p] = e; self.side[l].promised[p] = None }
     /// A power cut undid the deletion that a batch had started from, and the person deleted the file again before Syncia ran: the disk looks as if the batch had never begun.
     pub fn never_there(&mut self, l: usize, p: usize) { let now = self.side[l].now[p]; if self.content(now) == 0 && self.all[now as usize].seen == [true; 2] { return } if let Some(v) = (0..now).rev().find(|&v| { let x = &self.all[v as usize]; x.path == p && x.content == 0 && x.seen == [true; 2] && self.from(now, v) }) { let e = self.add(vec![now], 0, false, l, p); let x = &mut self.all[e as usize]; x.undoes = Some(v); x.loose = true; self.side[l].now[p] = e; self.side[l].promised[p] = None } }
+    /// The other laptop deleted it, and is back in a state from before that. `l` never had the file, and nothing was agreed since.
+    pub fn not_told(&mut self, l: usize, p: usize) {
+        let now = self.side[l].now[p]; if self.content(now) != 0 || self.all[now as usize].by != Some(1 - l) || self.from(self.side[1 - l].now[p], now) { return }
+        if let Some(v) = (0..now).rev().find(|&v| { let x = &self.all[v as usize]; x.path == p && x.content == 0 && x.seen == [true; 2] && self.from(now, v) }) { self.side[l].now[p] = v }
+    }
     /// l lost the memory of a deletion made by the other laptop: as if the file had never been there.
     pub fn forgot(&mut self, l: usize, p: usize) { let now = self.side[l].now[p]; if self.content(now) != 0 || self.all[now as usize].by == Some(l) { return } if let Some(v) = (0..now).find(|&v| { let x = &self.all[v as usize]; x.path == p && x.content == 0 && self.from(now, v) }) { let e = self.add(vec![now], 0, false, l, p); let x = &mut self.all[e as usize]; x.undoes = Some(v); x.loose = true; self.side[l].now[p] = e } }
     /// Old disk images took both laptops back to before they learned that they had the same: what was made since then was made from one file alone.
