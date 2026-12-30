@@ -22,6 +22,8 @@ The whole program, with its files, watcher and records, is checked in [`whole/`]
 | `cargo mutants --package syncia-core --test-workspace true -j 3 -- --release` | not run yet | automatic changes to the core |
 | `sh tla/check.sh` | 40 s | the TLA+ specification with 2 saves and 2 faults, and five rules switched off that must be missed |
 | `sh tla/check.sh large` | 15 min | 3 saves and 3 faults |
+| `cargo run --release -- pairs correct 60` | as given | every earlier state of one laptop synchronizes with every earlier state of the other, 70,000 pairs a second |
+| `sh proofs/check.sh` | 1 min | two proofs for any number of events, and the rules that each of them needs, switched off one at a time. Needs `pip install z3-solver` |
 | `cargo run --release -- deep 28800` | overnight | every order in six themes, then the old random search. A baseline, not a milestone |
 | `cargo run --release --example second -- correct 20000000 <seed>` | 10–15 min | the same protocol, searched by Proptest |
 
@@ -37,6 +39,8 @@ A finding on the correct protocol is made small, without turning into a differen
 - **`sweep.rs`**: one fault at every step.
 - **`guide.rs`**: the guided searches, see below. **`hunt.rs`**: the old random search, unchanged as a baseline, and shrinking. **`explore.rs`**: every order of events, breadth first.
 - **`tla/Syncia.tla`**: agreement, checkpoints, lost answers, decisions, restores and shortened lists for one file. Safety: nothing is replaced by something that was not made from it, unless a person chose so. Liveness: once saves and faults stop, both are equal or a question is open.
+- **`pairs.rs`**: old disk images are the cheapest way to put two states together that nobody thought of.
+- **`proofs/`**: the same rules as in Syncia.tla for one file, written for Z3. `replaced.py`: no text is replaced or removed silently. `deleted.py`: a deleted file stays deleted. The rules were translated by hand, so a change in Syncia.tla must be made there too.
 - **`mutations.rs`**: mistakes that can be switched on by name.
 
 ## Tools compared
