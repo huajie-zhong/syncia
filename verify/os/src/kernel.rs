@@ -476,7 +476,11 @@ impl Computer {
         let handle = self.open.get(&h).ok_or(Broken)?.clone();
         if handle.access & WRITE == 0 { return Err(if self.windows { Access } else { Invalid }) }
         if matches!(self.node(handle.node).what, What::Dir(_)) { return Err(Invalid) }
-        if self.node(handle.node).len != len { self.write(handle.node, Write::Len(len), now)?; self.open.values_mut().filter(|o| o.node == handle.node).for_each(|o| o.late = false); self.report_node(handle.node, How::Written) } // also on Windows at once, with all before
+        let other = self.node(handle.node).len != len;
+        if other { self.write(handle.node, Write::Len(len), now)? }
+        // On Windows this also tells at once of what was written before.
+        let late = self.open.values_mut().filter(|o| o.node == handle.node).fold(false, |all, o| std::mem::take(&mut o.late) | all);
+        if other || late { self.report_node(handle.node, How::Written) }
         Ok(())
     }
     fn written(&mut self, h: u32) {

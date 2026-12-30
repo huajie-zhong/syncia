@@ -37,7 +37,8 @@ pub fn edit(d: &mut Dice, last: Option<(usize, Name)>) -> Op {
 /// What goes wrong.
 pub fn trouble(d: &mut Dice) -> Op {
     let l = d.roll(2) as usize;
-    match d.roll(19) {
+    match d.roll(20) {
+        18 => if d.roll(3) == 0 { Front { l } } else { Aside { l, p: d.one(DIRS) } },
         0 => Shut { l, p: d.one(FILES) },
         1 => Shut { l, p: d.one(DIRS) },
         2 => Free { l, p: d.one(&[FILES, DIRS].concat()) },
