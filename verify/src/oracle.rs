@@ -79,6 +79,11 @@ impl Oracle {
         let own = (0..self.all.len() as u16).rev().find(|&v| { let y = &self.all[v as usize]; y.path == p && y.content == x.content && y.by == Some(l) && !y.joined && (x.joined && x.parents.contains(&v) || !self.from(v, now) && !self.from(now, v)) });
         if let Some(v) = own { self.side[l].now[p] = v; self.all[now as usize].seen[l] = false }
     }
+    /// `l` has no such file and no record of one, and nothing was agreed since the other laptop got its version: as if it had never been here.
+    pub fn unknown_here(&mut self, l: usize, p: usize) {
+        let (now, there) = (self.side[l].now[p], self.side[1 - l].now[p]); if self.content(now) != 0 || self.from(there, now) { return }
+        if let Some(v) = (0..now).rev().find(|&v| { let x = &self.all[v as usize]; x.path == p && x.content == 0 && x.seen == [true; 2] && self.from(now, v) && self.from(there, v) }) { self.side[l].now[p] = v; self.side[l].deleted[p].clear() }
+    }
     /// The other laptop deleted it, and is back in a state from before that. `l` never had the file, and nothing was agreed since.
     pub fn not_told(&mut self, l: usize, p: usize) {
         let now = self.side[l].now[p]; if self.content(now) != 0 || self.all[now as usize].by != Some(1 - l) || self.from(self.side[1 - l].now[p], now) { return }

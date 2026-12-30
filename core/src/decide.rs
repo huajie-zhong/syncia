@@ -149,6 +149,26 @@ mod tests {
         assert_eq!(asked(&[(gone.clone(), None), (gone, None)], &[Note::Same { path: path(0), version: None }]), [1]);
     }
     #[test]
+    fn an_answer_counts_for_the_question_that_was_shown() {
+        let hash = |n| Some(Hash([n; 32]));
+        let shown = |choice, here, other| Line { card: Some(hash(other)), choice, ..line(1, Some(here)) };
+        let (l, f) = (shown(Some(Keep::Mine), 2, 3), shown(None, 3, 2));
+        assert!(matches!(compare(&path(0), &l, &f), Some(Note::Decided { keep: Side::Leader, against, .. }) if against == hash(3)));
+        assert!(matches!(compare(&path(0), &f, &l), Some(Note::Decided { keep: Side::Follower, against, .. }) if against == hash(3)));
+        // No answer yet: the question stays as it is.
+        assert!(compare(&path(0), &shown(None, 2, 3), &f).is_none());
+        // Another answer on each laptop, or a question that one of them showed about another version.
+        for f in [shown(Some(Keep::Mine), 3, 2), shown(None, 3, 4), shown(None, 4, 2)] {
+            assert!(matches!(compare(&path(0), &l, &f), Some(Note::Ask { .. })));
+        }
+    }
+    #[test]
+    fn a_version_is_missing_only_if_neither_has_it() {
+        let lost = |n| Line { lost: vec![Hash([n; 32])], ..line(1, Some(1)) };
+        assert!(compare(&path(0), &line(1, Some(2)), &lost(1)).is_none() && compare(&path(0), &line(1, Some(2)), &lost(2)).is_none());
+        assert!(matches!(compare(&path(0), &line(1, Some(2)), &lost(3)), Some(Note::Ask { .. })));
+    }
+    #[test]
     fn when_to_ask() {
         let ask = |n, all| too_many(n, || all, 100, 10);
         assert!(ask(100, 200) && ask(150, 200) && ask(10, 10));
