@@ -158,12 +158,27 @@ impl World {
             let gone = |a: &At, f: &File| matches!(a, At::Kept(_)) && !moved.contains(a) && (f.bad || is.get(&f.c) != Some(&Is::Owed));
             x.files.retain(|a, f| !gone(a, f));
             x.safe.retain(|a, f| !gone(a, f));
+            // Old files of batches that were given up, with versions that are in the list: each of them only waits for its turn
+            // to go to history, on its own. However many there are, one is enough.
+            let low = x.db.iter().map(|d| d.head.released).min().unwrap();
+            let number = |a: &At| if let At::New(no, _) | At::Old(no, _) | At::Ready(no) = a { Some(*no) } else { None };
+            let mut waiting: BTreeSet<u64> = x.files.keys().filter_map(number).filter(|no| *no <= low && !x.packs.iter().any(|p| p.0.no == *no)).collect();
+            for a in &moved { if let Some(no) = number(a) { waiting.remove(&no); } }
+            for (a, f) in &x.files { if let Some(no) = number(a) {
+                let known = matches!(a, At::Ready(_)) || matches!(a, At::Old(..)) && is.get(&f.c) != Some(&Is::Owed) && x.db.iter().all(|d| d.had(&path(0), &hash(f.c)));
+                if !known || f.bad || !f.firm || x.safe.get(a) != Some(f) { waiting.remove(&no); }
+            } }
+            waiting.pop_last();
+            let drop_ = |a: &At| number(a).is_some_and(|no| waiting.contains(&no));
+            x.files.retain(|a, _| !drop_(a)); x.safe.retain(|a, _| !drop_(a));
             let files = &x.files;
             x.todo.retain(|a| files.contains_key(a));
             if let Some(e) = &mut self.engine[l] { e.forget_taken(|a| files.contains_key(a)) }
         }
         // A batch that is recorded, whatever comes back: what it was built on and brought along is never looked at again.
         for x in &mut self.l { for (p, _) in &mut x.packs { if x.db.iter().all(|d| d.points().any(|i| i == p.id)) { p.after = None; p.memory = Memory { past: vec![], points: Points::From(None) } } } }
+        // A batch that was given up: of what it brought, only the paths are looked at.
+        for x in &mut self.l { let low = x.db.iter().map(|d| d.head.released).min().unwrap(); for (p, _) in &mut x.packs { if p.no <= low { for i in &mut p.items { (i.base, i.new) = (None, None) } } } }
         // What anything but the lists of old versions and checkpoints speaks of, in the order in which it is found.
         let mut sent: Vec<Vec<Id>> = vec![];
         let (mut versions, mut points): (HashMap<Hash, usize>, HashSet<Id>) = (HashMap::default(), HashSet::default());
@@ -578,7 +593,7 @@ pub fn close(bug: &'static str, may: May, most: usize, threads: usize) -> (Resul
         count("rows", &|w| for x in &mut w.l { for d in &mut x.db { d.apply(Change { rows: [(path(0), Row::default())].into(), head: d.head.clone(), log: vec![] }) } });
         count("seen", &|w| for x in &mut w.l { for d in &mut x.db { let mut r = d.row(&path(0)); r.seen = None; d.apply(Change { rows: [(path(0), r)].into(), head: d.head.clone(), log: vec![] }) } });
     }
-    if std::env::var("SHOW").is_ok() { for (w, id) in s.todo.iter().rev().step_by(1001).take(100) { let _ = id; if w.quiet() { println!("{}", w.line()) } } }
+    if std::env::var("SHOW").is_ok() { for (w, id) in s.todo.iter().rev().step_by(4001).take(100) { let _ = id; if w.quiet() { println!("{}", w.line()) } } }
     (match s.found.take() { Some(f) => Err(f), None => Ok(s.todo.is_empty() && s.busy == 0) }, s.seen.len(), s.tried)
 }
 impl Names for File {
