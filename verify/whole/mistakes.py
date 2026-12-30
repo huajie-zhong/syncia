@@ -39,13 +39,13 @@ ALL = [
     ("name-in-another-case", "simulator", [("local/src/files/windows.rs", "Ok(if tree.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })", "Ok(if false && tree.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })")]),
     ("folder-in-another-case", "simulator", [(PLACE, "matches!(r, Ok(Renamed::Busy)) && self.recase(b)?", "false && matches!(r, Ok(Renamed::Busy)) && self.recase(b)?")]),
     ("impossible-for-ever", "simulator", [(FOLDER, "        place.retry();\n", "")]),
-    ("both-delete", "simulator", [("core/src/land.rs", "if now.is_none() && slot.new.is_none() { Swap::Done }", "if false { Swap::Done }")]),
+    # Nor that a file which is deleted on both laptops in the same moment counts as edited: the next round finds it gone on both.
     ("deleted-while-shut", "simulator", [(PLACE, "                Ok(None) if row.seen.is_none() => {}\n", "                Ok(None) => {}\n                #[allow(unreachable_patterns)]\n")]),
     ("large-in-shut-folder", "simulator", [(LARGE, "            Err(e) if e.one_file => Ok(None),\n            other => other,", "            other => other,")]),
     ("list-in-round", "simulator", [(FOLDER, "if place.open_rows() != self.left || check(place.new_rules(&self.left), &mut self.error)? {", "if place.open_rows() != self.left {")]),
     ("save-in-same-tick", "simulator", [(PLACE, "now.filter(|n| sure && Sig {", "now.filter(|n| (sure || true) && Sig {")]),
     ("pack-not-flushed", "planted: real power cuts showed it", [(PLACE, "self.keep_error(large.and_then(|_| self.packs.flush()))", "self.keep_error(large)")]),
-    ("log-not-safe", "simulator", [(PLACE, "            self.records.flush()?;\n            self.side.harden(pads)?;\n            self.records.shorten()?;", "            self.records.shorten()?;")]),
+    ("log-not-safe", "simulator: SQLite moves its log into the database after a single flush", [("local/src/records.rs", 'db.pragma_update(None, "wal_autocheckpoint", 0)?;', 'db.pragma_update(None, "wal_autocheckpoint", 8)?;')]),
     ("slow-looks-dead", "simulator", [("app/src/hub.rs", "            open.conn.push(Class::Control, 0, vec![PONG])\n        }\n    }\n    fn proved", "        }\n    }\n    fn proved")]),
 ]
 
