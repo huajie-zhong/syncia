@@ -154,4 +154,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo install cargo-mutants@27.1.0 --locked
-      - run: cargo mutants --package syncia-core --test-package verify -j 2 --shard ${{ matrix.part }}/8 --timeout 240 -- --release --test quick || case $? in 2|3) ;; *) false;; esac
+      - run: cargo mutants --package syncia-core -j 2 --shard ${{ matrix.part }}/8 --timeout 240 -- --release --package verify --test quick || case $? in 2|3) ;; *) false;; esac

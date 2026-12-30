@@ -108,6 +108,9 @@ impl Oracle {
     /// The power went right after a person had answered, and took the answer: the version of w counts as it did before.
     pub fn unanswered(&mut self, w: usize, p: usize) { let v = &self.all[self.side[w].now[p] as usize]; if v.joined && v.parents.len() == 2 && self.content(v.parents[0]) != self.content(v.parents[1]) { self.side[w].now[p] = v.parents[0]; self.excused[p] = true } }
     /// Syncia's own records and packs on l are gone: it can keep no promise made there.
+    /// `l` was told of a version that is on neither laptop, and it was not `l` that lost it: a file made since then would cover it.
+    pub fn only_there(&self, l: usize, p: usize) -> bool { self.side[l].promised[p].is_some_and(|v| !(0..2).any(|x| self.covers(self.side[x].now[p], v)) && self.content(self.side[l].now[p]) == 0 && self.side[l].now[p] < v) }
+    pub fn no_promise_for(&mut self, l: usize, p: usize) { self.side[l].promised[p] = None }
     pub fn no_promise(&mut self, l: usize) { let s = &mut self.side[l]; s.promised.iter_mut().for_each(|x| *x = None); s.deleted.iter_mut().for_each(|x| x.clear()) }
     /// The disk lost the file itself. That is damage, never a deletion that the other laptop may follow.
     pub fn vanished(&mut self, l: usize, p: usize, c: u8) { let t = self.garbage(l, p, c); self.side[l].now[p] = t.0; self.side[l].promised[p] = None; self.excused[p] = true }

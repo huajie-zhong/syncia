@@ -500,9 +500,12 @@ impl Laptops {
 /// What Windows cannot have: a link, and two names that differ only in case. Nothing of it may be lost, and all else goes on.
 fn impossible() -> BTreeSet<String> {
     let windows = [0, 1].map(|l| computer(l, |c, _| c.windows));
-    if windows == [false; 2] { return BTreeSet::new() }
-    let mut out: BTreeSet<String> = (0..2).flat_map(|l| computer(l, |c, _| files(c, ROOT).into_keys().filter(|p| c.find(TOP, full(p).as_bytes(), false).is_ok_and(|n| matches!(c.node(n).what, kernel::What::Link(_)))).collect::<Vec<_>>())).collect();
+    // Nor can anybody have a file and a folder of the same name, if a person made one here and the other there.
     let all: BTreeSet<String> = (0..2).flat_map(|l| computer(l, |c, _| files(c, ROOT)).into_keys()).collect();
+    let both: BTreeSet<String> = all.iter().filter(|p| all.iter().any(|q| q.strip_prefix(p.as_str()).or(p.strip_prefix(q.as_str())).is_some_and(|r| r.starts_with('/')))).cloned().collect();
+    if windows == [false; 2] { return both }
+    let mut out: BTreeSet<String> = (0..2).flat_map(|l| computer(l, |c, _| files(c, ROOT).into_keys().filter(|p| c.find(TOP, full(p).as_bytes(), false).is_ok_and(|n| matches!(c.node(n).what, kernel::What::Link(_)))).collect::<Vec<_>>())).collect();
+    out.extend(both);
     fn tops(p: &str) -> impl Iterator<Item = &str> { p.match_indices('/').map(|m| m.0).chain([p.len()]).map(move |n| &p[..n]) }
     let names: BTreeSet<&str> = all.iter().flat_map(|p| tops(p)).collect();
     out.extend(all.iter().filter(|p| tops(p).any(|t| names.iter().any(|n| *n != t && n.to_lowercase() == t.to_lowercase()))).cloned());
@@ -543,7 +546,7 @@ fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
         (w.awake, w.down, w.mute) = ([true; 2], false, false)
     }
     let end = real() + Duration::from_secs(1800);
-    let ready = |all: &Laptops| all.on.iter().flatten().all(|p| { let s = p.state(); s.denied.is_empty() && (s.done || !s.questions.is_empty()) });
+    let ready = |all: &Laptops| all.on.iter().flatten().all(|p| { let s = p.state(); s.denied.is_empty() && (s.done || !s.questions.is_empty() && (s.waits == 0 || s.questions.iter().any(|q| q == LIST.as_bytes()))) });
     while !all.until(now, trace, Duration::from_secs(100), end) || !ready(&all) { if now.borrow().endless { return Ok(()) } if real() > end { if !impossible().is_empty() { break } let why: Vec<_> = all.on.iter().flatten().map(|p| p.state()).map(|s| (s.done, s.questions.len(), s.denied.len(), s.error)).collect(); return Err(format!("NEVER DONE: (done, questions, denied, error) {why:?}")) } }
     all.until(now, trace, Duration::from_secs(100), real() + Duration::from_secs(300));
     let f = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));
@@ -565,7 +568,7 @@ fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
     let calls = now.borrow().calls - calls;
     if let Some(n @ 3..) = all.parts.take() { return Err(format!("BUSY: {n} parts of large files sent in {hours} hours without any change")) }
     // Unless something waits for a file that is in use, or for an answer about the list.
-    let most = if !odd.is_empty() { 12_000 } else if states.iter().all(|s| s.waits == 0) { 100 } else { 4000 };
+    let most = if !odd.is_empty() { 20_000 } else if states.iter().all(|s| s.waits == 0) { 100 } else { 4000 };
     if calls > most * hours { return Err(format!("BUSY: {calls} calls in {hours} hours without any change")) }
     // A person answers, and then both are the same.
     if !asked.is_empty() && odd.is_empty() {

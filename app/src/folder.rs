@@ -165,8 +165,17 @@ impl Folder {
         if self.tick(now).is_err() {
             self.fail(now)
         }
+        self.look_later(now);
         self.report();
         std::mem::take(&mut self.out)
+    }
+    /// Nobody says when a file is free again. That one is not may come up at any time, also in a round or while all is made durable.
+    fn look_later(&mut self, now: Time) {
+        let Some((place, _)) = &self.on else { return };
+        if self.running || self.timers.look.is_some() {
+            return;
+        }
+        self.timers.look = if place.unsure() { Some(now + AGAIN) } else { (!place.denied().is_empty()).then_some(now + PATIENT) }
     }
     /// Everything on disk, for the end of the program.
     pub fn close(mut self) -> Result<(), String> {
@@ -256,11 +265,6 @@ impl Folder {
             engine.notice(place)?;
             // What the last round left open waits for `retry`, or this would go on for as long as a file is in use.
             self.again |= !place.untold(None).is_empty() || place.open_rows() != self.left;
-            if place.unsure() {
-                self.timers.look = Some(now + AGAIN)
-            } else if !place.denied().is_empty() {
-                self.timers.look = Some(now + PATIENT) // nobody says when it is free again
-            }
             if check(place.new_rules(&self.left), &mut self.error)? {
                 self.timers.look = Some(now)
             }

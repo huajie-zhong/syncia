@@ -82,6 +82,8 @@ fn stories() -> Vec<Vec<(u32, Op)>> {
         vec![(Q, Cut), save(0, "a", How::New), save(1, "a", How::Over), save(0, "b", How::New), (Q, Link), (Q, Delete { l: 1, p: "b" })],
         vec![save(0, "b", How::New), list(1, "b"), save(0, "b", How::Over), list(0, "")],
         vec![save(0, "a", How::Over), (Q, Open { l: 1, p: "a", kind: false }), save(0, "a", How::New), (Q, Close { l: 1 })],
+        // A folder becomes a file, and that one a folder again.
+        vec![save(0, "e/f/g", How::New), (Q, DeleteDir { l: 1, p: "e/f" }), (0, Save { l: 1, p: "e/f", how: How::New }), (Q, Delete { l: 0, p: "e/f" }), (0, Save { l: 0, p: "e/f/g", how: How::New })],
     ]
 }
 /// Every story on every pair of systems, and before every call: the program ends (if the call changes something, as

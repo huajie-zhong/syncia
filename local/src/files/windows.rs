@@ -246,6 +246,9 @@ impl Tree {
         let (a, b) = (self.full(from), self.full(to));
         Ok(fs::symlink_metadata(&a).is_ok_and(|m| m.is_dir()) && move_to(&wide(&a), &wide(&b)).is_ok())
     }
+    pub fn is_folder(&mut self, path: &[u8]) -> Result<bool> {
+        Ok(self.entry(path, FILE_READ_ATTRIBUTES, SHARE_ALL)?.is_some_and(|e| e.1))
+    }
     pub fn stat(&mut self, path: &[u8]) -> Result<Option<Sig>> {
         let file = patiently(PATIENCE, || self.file(path, FILE_READ_ATTRIBUTES, SHARE_ALL))?;
         Ok(file.map(|f| sig(&f)).transpose()?)

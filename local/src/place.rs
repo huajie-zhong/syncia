@@ -154,6 +154,9 @@ impl Place {
         let fine = !options.coarse && clock.fine()?;
         let (at, beside) = (root.clone(), side.clone());
         let (root, side) = (Tree::open(&root)?, Tree::open(&side)?);
+        if root.id()? != id {
+            return Err(Error::new(format!("{} is another folder now", at.display()))); // since a moment ago
+        }
         if root.device()? != side.device()? {
             return Err(Error::new("Syncia's own folder must be on the same file system as the synced one"));
         }
@@ -254,6 +257,7 @@ impl Place {
             self.root.also(path.bytes())
         }
         self.flush_files()?;
+        self.still_there()?; // or nothing of it was flushed
         self.packs.flush()?;
         self.records.flush()?;
         self.records.forget_meta("running")?;
@@ -582,6 +586,13 @@ impl Place {
                 while matches!(r, Ok(Renamed::Busy)) && self.recase(b)? {
                     r = self.side.rename(a, Some(&mut self.root), b)
                 }
+                if let (At::New(..), Ok(Renamed::No)) = (from, &r) {
+                    r = match self.blocked(b) {
+                        Ok(true) => Ok(Renamed::Busy),
+                        Ok(false) => self.side.rename(a, Some(&mut self.root), b),
+                        Err(e) => Err(e),
+                    }
+                }
                 r
             }
         };
@@ -589,6 +600,17 @@ impl Place {
             Err(e) if e.one_file => Ok(Renamed::Busy),
             r => r,
         }
+    }
+    /// A folder has the name of this file, or a file has the name of its folder. On the other laptop that is gone, and often
+    /// the same batch removes it here: this file comes with the next one. An empty folder goes at once.
+    fn blocked(&mut self, path: &[u8]) -> Result<bool> {
+        for i in (0..path.len()).filter(|&i| path[i] == b'/') {
+            if self.root.stat(&path[..i])?.is_some() {
+                return Ok(true);
+            }
+        }
+        self.root.remove_dir(path)?;
+        self.root.is_folder(path)
     }
     /// The other laptop calls the folder `Work`, and in `work` here is nothing but `node_modules` and the like: it gets the
     /// new name.
@@ -622,7 +644,13 @@ impl Place {
     fn try_keep(&mut self, from: &At, path: Option<&Path>) -> Result<Option<At>> {
         let a = self.find(from)?.1;
         let name = path.map_or(&b"unknown"[..], |p| p.bytes());
-        let day = [b"history/", date().as_bytes(), b"/", name].concat();
+        let mut day = [b"history/", date().as_bytes(), b"/", name].concat();
+        // An older version of a file that has the name of a folder now: `work` is there, so `work/a` becomes `work~a`.
+        for i in day.len() - name.len()..day.len() {
+            if day[i] == b'/' && self.side.stat(&day[..i])?.is_some() {
+                day[i] = b'~'
+            }
+        }
         let n = self.kept.len() as u64;
         let to = At::Kept(n);
         for again in 1.. {

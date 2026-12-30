@@ -129,6 +129,9 @@ impl Tree {
         }
         Ok(Some(dir))
     }
+    pub fn is_folder(&mut self, path: &[u8]) -> Result<bool> {
+        Ok(self.dir(path, false)?.is_some())
+    }
     pub fn stat(&mut self, path: &[u8]) -> Result<Option<Sig>> {
         if !usable(path) {
             return Ok(None);
