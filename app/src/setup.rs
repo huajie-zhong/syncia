@@ -105,7 +105,9 @@ mod system {
                 return Err(io::Error::other("Windows' firewall has no rule for Syncia, so the other laptop could not reach this one"));
             }
         }
-        let start = format!("\"{}\"", program("synciad")?.display());
+        // The icon starts the rest, and again if it fails.
+        let icon = program("syncia-tray")?;
+        let start = format!("\"{}\"", if icon.exists() { icon } else { program("synciad")? }.display());
         CURRENT_USER.create(RUN).and_then(|k| k.set_string("Syncia", &start)).map_err(io::Error::other)
     }
     pub fn undo() -> io::Result<()> {

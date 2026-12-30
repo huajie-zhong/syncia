@@ -13,10 +13,10 @@ use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use syncia_core::{Keep, Store};
 use syncia_local::{Options, Place};
@@ -34,10 +34,35 @@ struct Room {
     thread: thread::JoinHandle<()>,
 }
 
-/// What the command line can ask. One line of JSON each, and one line back.
+/// Counts what happened, for those who wait for it.
+#[derive(Default)]
+struct Bell(Mutex<u64>, Condvar);
+impl Bell {
+    fn ring(&self) {
+        *lock(&self.0) += 1;
+        self.1.notify_all()
+    }
+    /// Waits for more than `seen`, but not for ever.
+    fn wait(&self, seen: u64) -> u64 {
+        *self.1.wait_timeout_while(lock(&self.0), Duration::from_secs(60), |n| *n == seen).unwrap_or_else(|e| e.into_inner()).0
+    }
+}
+/// All that a status is made of.
+struct Known {
+    home: PathBuf,
+    rooms: Arc<Vec<Room>>,
+    current: Arc<Mutex<Option<u32>>>,
+    bell: Arc<Bell>,
+    /// When both laptops had the same last, and what of that is on disk.
+    same: Mutex<[Option<u64>; 2]>,
+}
+
+/// What the command line and the window can ask. One line of JSON each, and one line back.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum Ask {
     Status,
+    /// The status now, and again whenever it is another one, until one of the two ends. Empty lines mean nothing.
+    Follow,
     Now,
     /// Folder, question as `Status` showed it, `true`: keep the version on this laptop.
     Answer(String, Vec<Shown>, bool),
@@ -46,6 +71,9 @@ pub enum Ask {
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Status {
     pub connected: bool,
+    /// If it is not so now: when both laptops had the same files last, in seconds since 1970.
+    #[serde(default)]
+    pub same: Option<u64>,
     pub folders: Vec<FolderStatus>,
 }
 #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -113,14 +141,15 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
     let current: Arc<Mutex<Option<u32>>> = Arc::default();
     let waiting = Arc::new(AtomicUsize::new(0));
 
+    let bell: Arc<Bell> = Arc::default();
     let mut rooms = vec![];
     for (ix, folder) in config.folders.iter().enumerate() {
-        rooms.push(room(ix as u16, folder.clone(), pair.side(), start, link.clone(), waiting.clone())?)
+        rooms.push(room(ix as u16, folder.clone(), pair.side(), start, link.clone(), waiting.clone(), bell.clone())?)
     }
     let rooms = Arc::new(rooms);
 
     let on = {
-        let (rooms, link, current, home) = (rooms.clone(), link.clone(), current.clone(), home.to_path_buf());
+        let (rooms, link, current, home, bell) = (rooms.clone(), link.clone(), current.clone(), home.to_path_buf(), bell.clone());
         let routes = Mutex::new(Routes::new(rooms.iter().map(|r| r.config.name.clone()).collect()));
         let mut at = address;
         let address = Mutex::new(move |new| {
@@ -137,6 +166,9 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
                 LinkEvent::Down => *lock(&current) = None,
                 LinkEvent::Address(at) => lock(&address)(at),
                 LinkEvent::Message(..) => {}
+            }
+            if !matches!(event, LinkEvent::Message(..)) {
+                bell.ring()
             }
             for route in lock(&routes).step(event) {
                 let (room, what) = match route {
@@ -156,7 +188,10 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
     let started = Link::start(config, on)?;
     let _ = link.set(started.clone());
 
-    control(home, &rooms, &current)?;
+    let known = Arc::new(Known { home: home.into(), rooms: rooms.clone(), current, bell, same: Mutex::new([config::same(home); 2]) });
+    control(&known)?;
+    known.remember();
+    drop(known);
     started.stop();
     let Ok(rooms) = Arc::try_unwrap(rooms).or_else(|rooms| {
         // The connection still holds them for a moment.
@@ -178,7 +213,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, link: Arc<OnceLock<Link>>, waiting: Arc<AtomicUsize>) -> io::Result<Room> {
+fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, link: Arc<OnceLock<Link>>, waiting: Arc<AtomicUsize>, bell: Arc<Bell>) -> io::Result<Room> {
     let (to, todo) = mpsc::channel();
     let told = {
         let to = to.clone();
@@ -222,6 +257,7 @@ fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, li
             }
             let before = folder.error.clone();
             let out = folder.step(now(Instant::now()), event);
+            bell.ring();
             if let Some(error) = folder.error.as_ref().filter(|e| before.as_ref() != Some(e)) {
                 eprintln!("{error}")
             }
@@ -247,7 +283,8 @@ fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, li
 
 // ---- Command line ----
 
-fn control(home: &File, rooms: &Arc<Vec<Room>>, current: &Arc<Mutex<Option<u32>>>) -> io::Result<()> {
+fn control(known: &Arc<Known>) -> io::Result<()> {
+    let (home, rooms) = (&known.home, &known.rooms);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let mut secret = [0; 16];
     getrandom::fill(&mut secret).map_err(io::Error::other)?;
@@ -269,7 +306,13 @@ fn control(home: &File, rooms: &Arc<Vec<Room>>, current: &Arc<Mutex<Option<u32>>
                     rooms.iter().for_each(|r| drop(r.to.send(Do::Event(Event::Now))));
                     serde_json::to_string(&())?
                 }
-                Ask::Status => serde_json::to_string(&status(rooms, lock(current).is_some()))?,
+                Ask::Status => serde_json::to_string(&known.status())?,
+                Ask::Follow => {
+                    let (known, stream) = (known.clone(), stream.try_clone()?);
+                    // It ends when nobody listens any more, or with the program.
+                    thread::Builder::new().name("follow".into()).spawn(move || drop(known.follow(stream)))?;
+                    return Ok(true);
+                }
                 Ask::Answer(name, shown, mine) => {
                     let count = shown.len();
                     let shown: BTreeSet<Shown> = shown.into_iter().collect();
@@ -299,7 +342,7 @@ fn ask_room<T: Send + 'static>(room: &Room, f: impl FnOnce(&mut Folder) -> T + S
     room.to.send(Do::Ask(Box::new(move |folder| drop(tell.send(f(folder)))))).ok()?;
     told.recv_timeout(Duration::from_secs(10)).ok()
 }
-fn status(rooms: &[Room], connected: bool) -> Status {
+fn status(rooms: &[Room]) -> Vec<FolderStatus> {
     let folders = rooms.iter().map(|room| {
         let (name, root) = (room.config.name.clone(), room.config.root.clone());
         let status = ask_room(room, move |f| FolderStatus {
@@ -316,16 +359,77 @@ fn status(rooms: &[Room], connected: bool) -> Status {
         // A long answer means that it is busy.
         status.unwrap_or_else(|| FolderStatus { name: room.config.name.clone(), root: room.config.root.clone(), here: State { busy: true, ..State::default() }, ..FolderStatus::default() })
     });
-    Status { connected, folders: folders.collect() }
+    folders.collect()
 }
-/// Asks the running program. `None`: none is running.
-pub fn ask<T: serde::de::DeserializeOwned>(home: &File, ask: &Ask) -> io::Result<Option<T>> {
+impl Known {
+    fn status(&self) -> Status {
+        let folders = status(&self.rooms);
+        let connected = lock(&self.current).is_some();
+        let mut same = lock(&self.same);
+        let now = connected && !folders.is_empty() && folders.iter().all(|f| f.done && f.error.is_none());
+        if now {
+            same[0] = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok().map(|t| t.as_secs())
+        }
+        // Not for every save. After a power cut it may say too early a time, but never too late a one.
+        let write = !now && same[0].is_some_and(|t| t >= same[1].unwrap_or(0) + 60);
+        let status = Status { connected, same: same[0].filter(|_| !now), folders };
+        drop(same);
+        if write {
+            self.remember()
+        }
+        status
+    }
+    /// For the next start.
+    fn remember(&self) {
+        let mut same = lock(&self.same);
+        if same[0] == same[1] {
+            return;
+        }
+        match config::save_same(&self.home, same[0].unwrap_or(0)) {
+            Ok(()) => same[1] = same[0],
+            Err(e) => eprintln!("could not remember when both were the same: {e}"),
+        }
+    }
+    fn follow(&self, mut to: TcpStream) -> io::Result<()> {
+        to.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let (mut seen, mut last) = (*lock(&self.bell.0), String::new());
+        loop {
+            let start = Instant::now();
+            let new = serde_json::to_string(&self.status())?;
+            // An empty line finds out whether anybody listens.
+            to.write_all(if new == last { "\n".into() } else { format!("{new}\n") }.as_bytes())?;
+            last = new;
+            // Many open files take long to list, and to tell of them must not cost more than to sync them.
+            thread::sleep(Duration::from_millis(250).max(start.elapsed() * 20));
+            seen = self.bell.wait(seen)
+        }
+    }
+}
+/// Calls `tell` with every new status, until it returns `false`. Returns when the program has ended, or none is running.
+pub fn follow(home: &File, mut tell: impl FnMut(Status) -> bool) -> io::Result<()> {
+    let Some(stream) = say(home, &Ask::Follow)? else { return Ok(()) };
+    // It writes something once a minute. If it does not, it hangs, and what it said last may not be true any more.
+    stream.set_read_timeout(Some(Duration::from_secs(150)))?;
+    for line in BufReader::new(stream).lines() {
+        let line = line?;
+        if !line.is_empty() && !tell(serde_json::from_str(&line)?) {
+            break;
+        }
+    }
+    Ok(())
+}
+fn say(home: &File, ask: &Ask) -> io::Result<Option<TcpStream>> {
     let Ok(at) = std::fs::read_to_string(home.join("control")) else { return Ok(None) };
     let (port, secret) = at.split_once(' ').ok_or_else(|| io::Error::other("the file `control` is damaged"))?;
     let port = port.parse().map_err(io::Error::other)?;
     let Ok(mut stream) = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(2)) else { return Ok(None) };
-    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
     stream.write_all(format!("{secret}\n{}\n", serde_json::to_string(ask)?).as_bytes())?;
+    Ok(Some(stream))
+}
+/// Asks the running program. `None`: none is running.
+pub fn ask<T: serde::de::DeserializeOwned>(home: &File, ask: &Ask) -> io::Result<Option<T>> {
+    let Some(stream) = say(home, ask)? else { return Ok(None) };
+    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
     Ok(Some(serde_json::from_str(&line)?))

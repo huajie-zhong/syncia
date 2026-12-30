@@ -77,6 +77,13 @@ pub fn address(home: &Path) -> Option<SocketAddr> {
 pub fn save_address(home: &Path, at: SocketAddr) -> io::Result<()> {
     private(&home.join("address"), at.to_string().as_bytes())
 }
+/// When both laptops had the same files last, in seconds since 1970.
+pub fn same(home: &Path) -> Option<u64> {
+    fs::read_to_string(home.join("same")).ok()?.parse().ok()
+}
+pub fn save_same(home: &Path, at: u64) -> io::Result<()> {
+    private(&home.join("same"), at.to_string().as_bytes())
+}
 /// Only one Syncia runs at a time, until this is closed. Waits for one that is about to end.
 pub fn alone(home: &Path) -> io::Result<fs::File> {
     let file = fs::File::create(home.join("running"))?;

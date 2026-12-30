@@ -1,9 +1,11 @@
 use std::{io, net::SocketAddr, process::ExitCode, time::{Duration, Instant}};
 use syncia::{
     config::{self, Config, FolderConfig, Pair},
-    daemon::{self, Ask, Shown, Status},
+    daemon::{self, Ask, Status},
     link::PORT,
-    pair as pairing, setup,
+    pair as pairing,
+    say::{code, questions, which},
+    setup,
 };
 
 const HELP: &str = "\
@@ -167,44 +169,6 @@ fn needs<T>(answer: Option<T>) -> io::Result<T> {
 fn restart(running: &Option<Status>) {
     if running.is_some() {
         println!("This counts after `syncia stop` and `syncia start`.")
-    }
-}
-/// Files that only one laptop has are one question if there are several: a folder that was deleted, for example.
-fn questions(status: &Status) -> Vec<(&str, Vec<&Shown>)> {
-    let mut out = vec![];
-    for f in &status.folders {
-        let kind = |q: &Shown| if q.here.is_none() { 0 } else if q.there.is_none() { 1 } else { 2 };
-        for (k, single) in [(0, 3), (1, 3), (2, 20)] {
-            let all: Vec<_> = f.questions.iter().filter(|q| !q.answered && kind(q) == k).collect();
-            let size = if all.len() <= single { 1 } else { all.len() };
-            out.extend(all.chunks(size).map(|q| (f.name.as_str(), q.to_vec())))
-        }
-    }
-    out
-}
-/// The path of a file, or how many there are and in which folder.
-fn which(files: &[&Shown]) -> String {
-    let [first, rest @ ..] = files else { return String::new() };
-    if rest.is_empty() {
-        return first.path.clone();
-    }
-    let mut top = first.path.rsplit_once('/').map_or("", |x| x.0);
-    while !top.is_empty() && !rest.iter().all(|q| q.path.strip_prefix(top).is_some_and(|x| x.starts_with('/'))) {
-        top = top.rsplit_once('/').map_or("", |x| x.0)
-    }
-    format!("{} files{}{top}", files.len(), if top.is_empty() { "" } else { " in " })
-}
-fn code(status: &Status) -> u8 {
-    if status.folders.iter().any(|f| f.error.is_some()) {
-        1
-    } else if !questions(status).is_empty() {
-        13
-    } else if !status.connected {
-        12
-    } else if status.folders.iter().all(|f| f.done) {
-        0
-    } else {
-        11
     }
 }
 fn show(status: &Status) -> u8 {

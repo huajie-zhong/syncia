@@ -1,0 +1,277 @@
+import { Button, LineEdit, ScrollView, Palette, Spinner } from "std-widgets.slint";
+
+export struct CardData { folder: string, title: string, text: string, here: string, there: string, files: string, many: bool }
+export struct FolderData { name: string, root: string, text: string, wrong: bool, denied: string }
+export struct OldData { day: string, path: string, size: string }
+export enum Page { main, connect, add, old }
+
+component Small inherits Text { font-size: 12px; color: Palette.foreground.transparentize(35%); wrap: word-wrap; }
+component Title inherits Text { font-size: 20px; font-weight: 600; wrap: word-wrap; }
+
+component Panel inherits Rectangle {
+    in property <brush> edge: Palette.foreground.transparentize(85%);
+    background: Palette.alternate-background;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: edge;
+}
+
+component Card inherits Panel {
+    in property <CardData> data;
+    in property <bool> enabled: true;
+    callback answer(bool);
+    property <bool> open;
+    edge: #c46800;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        Small { text: data.folder; }
+        Text { text: data.title; font-weight: 600; wrap: word-wrap; }
+        Text { text: data.text; wrap: word-wrap; }
+        if open: Small { text: data.files; }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: data.here; enabled: root.enabled; clicked => { root.answer(true) } }
+            Button { text: data.there; enabled: root.enabled; clicked => { root.answer(false) } }
+            if data.many: Button { text: open ? "Hide files" : "Show files"; clicked => { open = !open } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}
+
+component Folder inherits Panel {
+    in property <FolderData> data;
+    in property <bool> enabled: true;
+    callback show();
+    callback old();
+    callback remove();
+    property <bool> sure;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+                Text { text: data.name; font-weight: 600; overflow: elide; }
+                Small { text: data.root; wrap: no-wrap; overflow: elide; }
+            }
+            if !sure: HorizontalLayout {
+                spacing: 8px;
+                Button { text: "Open"; clicked => { root.show() } }
+                Button { text: "Old versions"; clicked => { root.old() } }
+                Button { text: "Remove"; enabled: root.enabled; clicked => { sure = true } }
+            }
+        }
+        if data.text != "": Text { text: data.text; color: data.wrong ? #c82b2b : Palette.foreground; wrap: word-wrap; }
+        if data.denied != "": Small { text: data.denied; }
+        if sure: HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Stop syncing it? No file is touched."; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+            Button { text: "Stop syncing"; enabled: root.enabled; clicked => { sure = false; root.remove() } }
+            Button { text: "Cancel"; clicked => { sure = false } }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Syncia";
+    icon: sign;
+    preferred-width: 620px;
+    preferred-height: 640px;
+    min-width: 520px;
+    min-height: 400px;
+
+    in-out property <Page> page: Page.main;
+    // The main page.
+    in property <image> sign;
+    in property <string> headline;
+    in property <string> detail;
+    in property <bool> running;
+    in property <[CardData]> cards;
+    in property <[FolderData]> folders;
+    // Something that was asked for is being done, and what came of it.
+    in property <string> doing;
+    in-out property <string> problem;
+    // Connecting.
+    in property <string> code;
+    in-out property <string> typed;
+    in-out property <string> address;
+    in property <bool> need-address;
+    // A new folder.
+    in-out property <string> new-root;
+    in-out property <string> new-name;
+    // Old versions.
+    in property <string> old-folder;
+    in-out property <string> old-with;
+    in property <[OldData]> old;
+    in property <bool> old-more;
+    in property <string> old-done;
+
+    callback sync-now();
+    callback start-syncia();
+    callback answer(int, bool);
+    callback show-folder(int);
+    callback show-old(int);
+    callback remove-folder(int);
+    callback show-code();
+    callback cancel-code();
+    callback join(string, string);
+    callback browse();
+    callback add(string, string);
+    callback find-old(string);
+    callback restore(int);
+
+    property <bool> free: doing == "";
+    background: Palette.background;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        if page == Page.main: HorizontalLayout {
+            spacing: 16px;
+            Image { source: sign; width: 48px; height: 48px; accessible-role: none; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 4px;
+                Title { text: headline; accessible-role: text; }
+                Text { text: detail; wrap: word-wrap; }
+            }
+            VerticalLayout {
+                alignment: center;
+                if running && folders.length > 0: Button { text: "Sync now"; primary: true; enabled: free; clicked => { root.sync-now() } }
+                if !running: Button { text: "Start"; primary: true; enabled: free; clicked => { root.start-syncia() } }
+            }
+        }
+        if page != Page.main && (page != Page.connect || running): HorizontalLayout {
+            alignment: start;
+            vertical-stretch: 0;
+            Button { text: "Back"; enabled: free; clicked => { problem = ""; page = Page.main } }
+        }
+
+        if doing != "": HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Spinner { indeterminate: true; width: 18px; height: 18px; }
+            Text { text: doing; vertical-alignment: center; }
+        }
+        if problem != "": Panel {
+            vertical-stretch: 0;
+            edge: #c82b2b;
+            HorizontalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: problem; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                Button { text: "OK"; clicked => { problem = "" } }
+            }
+        }
+
+        if page == Page.main: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 10px;
+                padding-right: 12px;
+                for card[i] in cards: Card { data: card; enabled: free; answer(here) => { root.answer(i, here) } }
+                for folder[i] in folders: Folder {
+                    data: folder;
+                    enabled: free;
+                    show => { root.show-folder(i) }
+                    old => { root.show-old(i) }
+                    remove => { root.remove-folder(i) }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Button { text: "Add a folder"; enabled: free; clicked => { problem = ""; page = Page.add } }
+                }
+            }
+        }
+
+        if page == Page.connect: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: start;
+            spacing: 16px;
+            Title { text: "Connect your two laptops"; }
+            Text { text: "Open Syncia on both, on the same Wi-Fi. One shows a code, and you type it on the other. Windows asks once whether the other laptop may reach this one."; wrap: word-wrap; }
+            Panel {
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    if code == "": HorizontalLayout {
+                        alignment: start;
+                        Button { text: "Show a code here"; enabled: free; clicked => { root.show-code() } }
+                    }
+                    if code != "": Text { text: code; font-size: 34px; font-weight: 600; letter-spacing: 2px; }
+                    if code != "": Text { text: "Type this on the other laptop within five minutes."; wrap: word-wrap; }
+                    if code != "": HorizontalLayout {
+                        alignment: start;
+                        Button { text: "Cancel"; clicked => { root.cancel-code() } }
+                    }
+                }
+            }
+            if code == "": Panel {
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    Text { text: "Or type the code that the other laptop shows"; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit { placeholder-text: "K7QF-2M9P"; text <=> typed; enabled: free; horizontal-stretch: 1; accepted => { root.join(typed, address) } }
+                        if need-address: LineEdit { placeholder-text: "Its address: 192.168.1.20"; text <=> address; enabled: free; horizontal-stretch: 1; }
+                        Button { text: "Connect"; enabled: free && typed != ""; clicked => { root.join(typed, address) } }
+                    }
+                }
+            }
+        }
+
+        if page == Page.add: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: start;
+            spacing: 12px;
+            Title { text: "Add a folder"; }
+            Text { text: "Do this on both laptops, with the same name. Files that only one of them has are copied to the other. Where the two differ, Syncia asks you."; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 8px;
+                LineEdit { placeholder-text: "Folder"; text <=> new-root; enabled: free; horizontal-stretch: 1; }
+                Button { text: "Browse"; enabled: free; clicked => { root.browse() } }
+            }
+            LineEdit { placeholder-text: "Name, the same on both laptops"; text <=> new-name; enabled: free; }
+            HorizontalLayout {
+                alignment: start;
+                Button { text: "Sync this folder"; primary: true; enabled: free && new-root != "" && new-name != ""; clicked => { root.add(new-name, new-root) } }
+            }
+        }
+
+        if page == Page.old: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+            Title { text: "Old versions in " + old-folder; }
+            Text { text: "What Syncia replaced or deleted on this laptop, for 30 days of use. If you restore one, what is there now is kept here too."; wrap: word-wrap; }
+            LineEdit { placeholder-text: "Find a file"; text <=> old-with; edited(text) => { root.find-old(text) } }
+            if old-done != "": Text { text: old-done; color: #168a4a; wrap: word-wrap; }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 4px;
+                    padding-right: 12px;
+                    for file[i] in old: HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text { text: file.path; overflow: elide; }
+                            Small { text: file.day + ", " + file.size; }
+                        }
+                        Button { text: "Restore"; enabled: free; clicked => { root.restore(i) } }
+                    }
+                    if old.length == 0: Text { text: old-with == "" ? "Nothing yet." : "No file with this name."; }
+                    if old-more: Small { text: "There are more. Type a part of the name to find them."; }
+                }
+            }
+        }
+    }
+}
