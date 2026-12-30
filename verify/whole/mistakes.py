@@ -13,7 +13,7 @@ ALL = [
     ("folder-gone", "by accident: the deletion of the whole folder was sent", [(PLACE, "            Ok(id) if id == self.id => Ok(()),", "            _ => Ok(()),")]),
     ("one-shut-folder", "by accident: a file that cannot be read stops the whole folder", [(PLACE, "            (Err(e), At::Live(path)) if e.one_file => self", "            (Err(e), At::Live(path)) if false && e.one_file => self")]),
     ("packs-gone", "two real Windows machines: Syncia's own folder was deleted while it ran, and Windows let go of all but the records", [(PLACE, "|_| whole && !another", "|_| !another")]),
-    ("elsewhere-is-gone", "by reading: a folder that is a link now, or on another disk", [("local/src/files/linux.rs", "None if leaves(", "None if false && leaves("), ("local/src/files/windows.rs", "!= 0 => return Err(Error::elsewhere()),", "!= 0 => return Ok(None),"), ("local/src/files/windows.rs", "        Err(Error::elsewhere())\n    }", "        Ok(None)\n    }")]),
+    ("elsewhere-is-gone", "by reading: a folder that is a link now, or on another disk", [("local/src/files/linux.rs", "_ if leaves(", "_ if false && leaves("), ("local/src/files/windows.rs", "!= 0 => return Err(Error::elsewhere()),", "!= 0 => return Ok(None),"), ("local/src/files/windows.rs", "        Err(Error::elsewhere())\n    }", "        Ok(None)\n    }")]),
     # Not here: a report of Windows that comes late (`drain` for `drain_all`). It is only acted on later, and all ends well.
     ("same-time", "by accident: two saves within one tick of the clock", [(PLACE, "(self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig)", "Some(sig)")]),
     ("future-date", "two real Windows machines after a wrong clock: a file with a date in the future is never done", [(PLACE, "(self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig)", "(self.fine || sig.modified.max(sig.changed) < self.clock.now()?).then_some(sig)")]),
@@ -61,7 +61,7 @@ ALL = [
     ("replaced-while-it-starts", "simulator", [(PLACE, "if root.id()? != id {", "if false {")]),
     ("folder-in-the-way", "simulator, only by a rare random case: a file becomes a folder", [(PLACE, "Ok(true) => Ok(Renamed::Busy),", "Ok(true) => Ok(Renamed::No),")]),
     ("folder-in-history", "simulator, from the same case: no free name, for ever", [(PLACE, "                day[i] = b'~'\n", "")]),
-    ("run-before-not-flushed", "Linux power cuts with a new seed: 34 of 60", [("local/src/files/linux.rs", "            self.files.remove(from);\n            let tree = if within { self } else { other.unwrap() };\n            tree.files.insert(to.to_vec());", "            if self.files.remove(from) {\n                let tree = if within { self } else { other.unwrap() };\n                tree.files.insert(to.to_vec());\n            }")]),
+    ("run-before-not-flushed", "Linux power cuts with a new seed: 34 of 60", [("local/src/files/linux.rs", "                self.files.drop(from);\n                tree.files.add(to);", "                if self.files.0.remove(from) {\n                    tree.files.add(to);\n                }")]),
     ("torn-old-file", "simulator", [("core/src/land.rs", 'if !env.crashed() || planted("torn") {', "if true {")]),
 ]
 

@@ -26,4 +26,4 @@ serde_json = "1"
 
 # Set only by the packages in `verify/` that build this code for a simulated Linux (`sim`) or Windows (`ntfs` too).
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("sim", "ntfs"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)', 'cfg(feature, values("sim", "ntfs"))'] }

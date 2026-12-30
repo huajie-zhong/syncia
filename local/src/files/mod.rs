@@ -3,6 +3,8 @@ use crate::Result;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{fmt, io, sync::Arc};
 use syncia_core::{Hash, Sig};
+#[cfg(verus_keep_ghost)]
+use {linux::proof::*, vstd::prelude::*};
 
 #[cfg(all(unix, not(feature = "ntfs")))]
 mod linux;
@@ -27,14 +29,24 @@ pub enum Renamed {
 
 /// Names come from the other laptop too. One that leads elsewhere, or that this system would take for something else,
 /// counts as a name that no file has.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures r == !refused(path@)))]
 fn usable(path: &[u8]) -> bool {
     path.split(|&b| b == b'/').all(|name| !matches!(name, b"" | b"." | b"..") && !name.contains(&0) && possible(name))
 }
+/// The folder and the name in it.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures halves(path@, r.0@, r.1@)))]
 fn split(path: &[u8]) -> (&[u8], &[u8]) {
-    match path.iter().rposition(|&b| b == b'/') {
-        Some(i) => (&path[..i], &path[i + 1..]),
-        None => (&[], path),
+    let mut i = path.len();
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant i <= path@.len(), forall|k: int| i <= k < path@.len() ==> path@[k] != 47, decreases i))]
+    while i > 0 {
+        i -= 1;
+        if path[i] == b'/' {
+            #[cfg(verus_keep_ghost)]
+            proof! { halved(path@, i as int); }
+            return (&path[..i], &path[i + 1..]);
+        }
     }
+    (&path[..0], path)
 }
 
 /// What belongs to a file besides its bytes. Windows knows only the first.

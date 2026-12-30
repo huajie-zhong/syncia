@@ -14,6 +14,8 @@
 //! ```
 //! `<side>` must be on the same file system as `<root>`, because every move is a rename.
 
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
+
 mod files;
 mod ignore;
 mod large;
@@ -44,6 +46,7 @@ const WINDOWS: bool = cfg!(any(windows, feature = "ntfs"));
 
 /// What went wrong with the disk or the database. The core only learns that it must stop.
 #[derive(Debug)]
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub struct Error {
     what: String,
     /// Only this file cannot be used now, because it is locked or belongs to somebody else. Not a reason to stop.

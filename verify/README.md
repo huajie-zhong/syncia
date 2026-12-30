@@ -26,6 +26,7 @@ The core is only as good as the answers it gets. [`calls/`](calls/src/main.rs) c
 | `sh tla/check.sh large` | 15 min | 3 saves and 3 faults |
 | `cargo run --release -- pairs correct 60` | as given | every earlier state of one laptop synchronizes with every earlier state of the other, 70,000 pairs a second |
 | `sh proof/check.sh` | 2 min | two proofs for any number of events, five rules switched off that they need, and every step of the core in 60,000 runs compared with the rules. Needs `pip install z3-solver` |
+| `sh proof/verus.sh` | 4 s, the first time 7 min | proves the marked parts of the code that ships, for any number of files, runs and power cuts: today that flushing on Linux misses nothing (`proof/files.rs`). `broken`: 11 mistakes put into it, each must break the proof |
 | `cargo run --release -- deep 28800` | overnight | every order in six themes, then the old random search. A baseline, not a milestone |
 | `cargo run --release --example second -- correct 20000000 <seed>` | 10–15 min | the same protocol, searched by Proptest |
 

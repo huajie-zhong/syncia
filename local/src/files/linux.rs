@@ -7,6 +7,13 @@ use crate::{ignore::ignored, os::{self, fs::File, rustix::{
 }}, Error, Result};
 use std::{collections::BTreeSet, path::PathBuf};
 use syncia_core::Sig;
+#[cfg(verus_keep_ghost)]
+use {proof::*, vstd::prelude::*};
+
+/// What the proof says and believes. Only there when it is checked: `verify/proof/check.sh`.
+#[cfg(verus_keep_ghost)]
+#[path = "../../../verify/proof/files.rs"]
+pub(super) mod proof;
 
 pub fn possible(_: &[u8]) -> bool {
     true
@@ -39,6 +46,39 @@ fn regular(s: &Stat) -> bool {
     matches!(FileType::from_raw_mode(s.st_mode), FileType::RegularFile | FileType::Symlink)
 }
 
+fn no_folder() -> Error {
+    Errno::NOTDIR.into()
+}
+fn new_name(path: &[u8]) -> Vec<u8> {
+    [path, b".new"].concat()
+}
+/// Right after a rename. It has moved, whatever became of it since. If somebody just made it a program, or no program, only
+/// `mode` shows it.
+fn after(dir: &OwnedFd, name: &[u8], mode: u32) -> Option<Sig> {
+    look(dir, name).unwrap_or(None).filter(|x| x.1 == mode).map(|x| x.0)
+}
+fn device(dir: &OwnedFd) -> Result<u64> {
+    Ok(fstat(dir)?.st_dev)
+}
+/// An ordinary file or a link, and its access rights.
+fn look(dir: &OwnedFd, name: &[u8]) -> Result<Option<(Sig, u32)>> {
+    Ok(found(statat(dir, name, AtFlags::SYMLINK_NOFOLLOW))?.filter(regular).map(|s| (sig(&s), s.st_mode)))
+}
+/// Where the name that starts there ends.
+#[cfg_attr(verus_keep_ghost, verus_spec(end =>
+    requires start <= path@.len(),
+    ensures start <= end <= path@.len(), end == path@.len() || path@[end as int] == 47, forall|i: int| start <= i < end ==> path@[i] != 47))]
+fn end_of_name(path: &[u8], start: usize) -> usize {
+    let mut end = start;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant start <= end <= path@.len(), forall|i: int| start <= i < end ==> path@[i] != 47,
+        decreases path@.len() - end))]
+    while end < path.len() && path[end] != b'/' {
+        end += 1
+    }
+    end
+}
+
 /// A link that leads out of the synced folder. Within it the files are synced where they are.
 /// `above`: the folder that the link is in.
 fn leaves(dir: &OwnedFd, name: &[u8], above: &[u8]) -> Result<bool> {
@@ -56,22 +96,142 @@ fn leaves(dir: &OwnedFd, name: &[u8], above: &[u8]) -> Result<bool> {
     Ok(out)
 }
 
+/// A folder, and every call that changes something below it. What is said here about these calls is all that the proof
+/// (`verify/proof/files.rs`) believes about the disk.
+struct Disk(OwnedFd);
+enum Entered {
+    Folder(OwnedFd),
+    Missing,
+    /// A file or a link has its name.
+    Other,
+}
+const DIR: OFlags = OFlags::DIRECTORY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
+
+impl Disk {
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures r matches Ok(d) ==> at(d) == here()))]
+    fn top(&self) -> Result<OwnedFd> {
+        Ok(self.0.try_clone()?)
+    }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures entered(self, dir, name, r)))]
+    fn enter(&self, dir: &OwnedFd, name: &[u8]) -> Result<Entered> {
+        match openat(dir, name, DIR, Mode::empty()) {
+            Ok(dir) => Ok(Entered::Folder(dir)),
+            Err(Errno::NOENT) => Ok(Entered::Missing),
+            Err(Errno::NOTDIR | Errno::LOOP) => Ok(Entered::Other),
+            Err(e) => Err(e.into()),
+        }
+    }
+    /// `false`: something has that name already.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures made(old(self), final(self), dir, r)))]
+    fn make_dir(&mut self, dir: &OwnedFd, name: &[u8]) -> Result<bool> {
+        match mkdirat(dir, name, Mode::from_raw_mode(0o777)) {
+            Ok(()) => Ok(true),
+            Err(Errno::EXIST) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+    /// In the place of any file that is there. After an error it may be there in part.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures wrote(old(self), final(self), dir, name)))]
+    fn write(&mut self, dir: &OwnedFd, name: &[u8], bytes: &[u8], mode: u32) -> Result<()> {
+        use std::io::Write;
+        // Not removed first: if it ends in between, a damaged new file would look like one that has left its slot.
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut file: File = openat(dir, name, flags, Mode::from_raw_mode(mode))?.into();
+        Ok(file.write_all(bytes)?)
+    }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures linked(old(self), final(self), dir, name)))]
+    fn link(&mut self, dir: &OwnedFd, name: &[u8], to: &[u8]) -> Result<()> {
+        Ok(symlinkat(to, dir, name)?)
+    }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures removed(old(self), final(self), dir, name, r is Ok)))]
+    fn unlink(&mut self, dir: &OwnedFd, name: &[u8]) -> Result<()> {
+        found(unlinkat(dir, name, AtFlags::empty())).map(drop)
+    }
+    /// `false`: it is not empty, or no folder.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures removed_dir(old(self), final(self), dir, name, r)))]
+    fn unlink_dir(&mut self, dir: &OwnedFd, name: &[u8]) -> Result<bool> {
+        match unlinkat(dir, name, AtFlags::REMOVEDIR) {
+            Ok(()) => Ok(true),
+            // A file or a link can have its name by now.
+            Err(Errno::NOTEMPTY | Errno::EXIST | Errno::NOENT | Errno::NOTDIR) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+    /// `false`: the target exists, or the source does not.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures renamed(old(self), final(self), old(self), final(self), dir, name, to_dir, to_name, true, r)))]
+    fn rename(&mut self, dir: &OwnedFd, name: &[u8], to_dir: &OwnedFd, to_name: &[u8]) -> Result<bool> {
+        rename(dir, name, to_dir, to_name)
+    }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures renamed(old(self), final(self), old(other), final(other), dir, name, to_dir, to_name, false, r)))]
+    fn rename_into(&mut self, other: &mut Disk, dir: &OwnedFd, name: &[u8], to_dir: &OwnedFd, to_name: &[u8]) -> Result<bool> {
+        let _ = other;
+        rename(dir, name, to_dir, to_name)
+    }
+    /// Over any file that is there.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures replaced(old(self), final(self), dir, name, to, r is Ok)))]
+    fn replace(&mut self, dir: &OwnedFd, name: &[u8], to: &[u8]) -> Result<()> {
+        Ok(renameat(dir, name, dir, to)?)
+    }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures changed(old(self), final(self), file)))]
+    fn set_mode(&mut self, file: &Open, mode: u32) -> Result<()> {
+        Ok(fchmod(&file.file, Mode::from_raw_mode(mode))?)
+    }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures flushed_file(old(self), final(self), file, r is Ok)))]
+    fn flush_file(&mut self, file: &Open) -> Result<()> {
+        Ok(fsync(&file.file)?)
+    }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures flushed_dir(old(self), final(self), dir, r is Ok)))]
+    fn flush_dir(&mut self, dir: &OwnedFd) -> Result<()> {
+        Ok(fsync(dir)?)
+    }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures flushed_all(old(self), final(self), r is Ok)))]
+    fn flush_all(&mut self) -> Result<()> {
+        Ok(syncfs(&self.0)?)
+    }
+}
+fn rename(dir: &OwnedFd, name: &[u8], to_dir: &OwnedFd, to_name: &[u8]) -> Result<bool> {
+    match renameat_with(dir, name, to_dir, to_name, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(true),
+        Err(Errno::EXIST | Errno::NOENT) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// A set of names.
+#[derive(Default)]
+struct Names(BTreeSet<Vec<u8>>);
+impl Names {
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(ensures names(*final(self)) == names(*old(self)).insert(name@)))]
+    fn add(&mut self, name: &[u8]) {
+        self.0.insert(name.to_vec());
+    }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(ensures names(*final(self)) == names(*old(self)).remove(name@)))]
+    fn drop(&mut self, name: &[u8]) {
+        self.0.remove(name);
+    }
+    /// All of them. Then it is empty.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(all => ensures taken(*old(self), *final(self), all)))]
+    fn take(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.0).into_iter().collect()
+    }
+}
+
 /// A folder that everything below it is reached from, one name at a time.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct Tree {
-    top: OwnedFd,
+    disk: Disk,
     device: u64,
     /// Written, and folders that got or lost a name, since the last flush.
-    files: BTreeSet<Vec<u8>>,
-    dirs: BTreeSet<Vec<u8>>,
+    files: Names,
+    dirs: Names,
     /// Folders that `list` could not look into.
     pub unread: BTreeSet<Vec<u8>>,
 }
-const DIR: OFlags = OFlags::DIRECTORY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 
 impl Tree {
     pub fn open(at: &std::path::Path) -> Result<Self> {
         let top = open(at, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
-        Ok(Tree { device: fstat(&top)?.st_dev, top, files: BTreeSet::new(), dirs: BTreeSet::new(), unread: BTreeSet::new() })
+        Ok(Tree { device: fstat(&top)?.st_dev, disk: Disk(top), files: Names::default(), dirs: Names::default(), unread: BTreeSet::new() })
     }
     /// Two names that differ only in case are two files here.
     pub fn twin(&self, _: &[u8]) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
@@ -81,51 +241,79 @@ impl Tree {
         Ok(false)
     }
     /// The next `flush` includes this file, and its name.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires listed(old(self)),
+        ensures listed(final(self)), also_listed(old(self), final(self), path@)))]
     pub fn also(&mut self, path: &[u8]) {
-        self.files.insert(path.to_vec());
-        let mut at = path;
-        while !at.is_empty() {
-            at = split(at).0;
-            self.dirs.insert(at.to_vec());
+        self.files.add(path);
+        let mut end = path.len();
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant end <= path@.len(), listed(self), self.disk == old(self).disk, names(self.files) == names(old(self).files).insert(path@),
+                forall|d: Seq<u8>| names(old(self).dirs).contains(d) ==> names(self.dirs).contains(d),
+                forall|k: int| end <= k <= path@.len() && above(#[trigger] path@.take(k), path@) ==> names(self.dirs).contains(path@.take(k)),
+            decreases end))]
+        while end > 0 {
+            end -= 1;
+            if end == 0 || path[end] == b'/' {
+                self.dirs.add(&path[..end])
+            }
         }
     }
     /// Of this folder and no later one, even if that gets its number.
     pub fn id(&self) -> Result<Vec<u8>> {
-        let s = statx(&self.top, "", AtFlags::EMPTY_PATH, StatxFlags::INO | StatxFlags::BTIME)?;
+        let s = statx(&self.disk.0, "", AtFlags::EMPTY_PATH, StatxFlags::INO | StatxFlags::BTIME)?;
         Ok([s.stx_ino.to_le_bytes(), s.stx_btime.tv_sec.to_le_bytes(), (s.stx_btime.tv_nsec as u64).to_le_bytes()].concat())
     }
     pub fn device(&self) -> Result<u64> {
-        Ok(fstat(&self.top)?.st_dev)
+        Ok(fstat(&self.disk.0)?.st_dev)
     }
     /// `make`: missing folders are made. `None`: there is no such folder, or a file has the name of one. An error if the
     /// name is a link that leads out of this tree, or if another disk is there: what was in it is not gone.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires make ==> listed(old(self)),
+        ensures make ==> listed(final(self)), names(final(self).files) == names(old(self).files), names(old(self).dirs).subset_of(names(final(self).dirs)),
+            below(final(self).disk).loose == below(old(self).disk).loose, below(final(self).disk).used == below(old(self).disk).used,
+            !make ==> *final(self) == *old(self),
+            r matches Ok(Some(d)) ==> at(d) == path@ && (path@.len() == 0 || !refused(path@)),
+            r matches Ok(None) ==> !make ==> !below(final(self).disk).moved.contains(path@) || path@.len() > 0 && refused(path@)))]
     fn dir(&mut self, path: &[u8], make: bool) -> Result<Option<OwnedFd>> {
         if !path.is_empty() && !usable(path) {
             return Ok(None);
         }
-        let mut dir = self.top.try_clone()?;
+        let mut dir = self.disk.top()?;
         let mut done = 0;
-        for name in path.split(|&b| b == b'/').filter(|n| !n.is_empty()) {
-            let next = match openat(&dir, name, DIR, Mode::empty()) {
-                Err(Errno::NOENT) if make => {
-                    match mkdirat(&dir, name, Mode::from_raw_mode(0o777)) {
-                        Ok(()) => drop(self.dirs.insert(path[..done].to_vec())),
-                        Err(Errno::EXIST) => {}
-                        Err(e) => return Err(e.into()),
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant done <= path@.len(), path@.len() == 0 || !refused(path@), done == 0 || done == path@.len() || path@[done as int] == 47,
+                at(dir) == path@.take(done as int), make ==> listed(self), !make ==> *self == *old(self),
+                names(self.files) == names(old(self).files), names(old(self).dirs).subset_of(names(self.dirs)),
+                below(self.disk).loose == below(old(self).disk).loose, below(self.disk).used == below(old(self).disk).used,
+            decreases path@.len() - done))]
+        while done < path.len() {
+            #[cfg(verus_keep_ghost)]
+            proof! { good(path@); }
+            let start = if done == 0 { 0 } else { done + 1 };
+            let end = end_of_name(path, start);
+            let name = &path[start..end];
+            #[cfg(verus_keep_ghost)]
+            proof! { step(path@, done as int, start as int, end as int); }
+            let next = match self.disk.enter(&dir, name)? {
+                Entered::Missing if make => {
+                    if self.disk.make_dir(&dir, name)? {
+                        self.dirs.add(&path[..done])
                     }
-                    openat(&dir, name, DIR, Mode::empty())
+                    self.disk.enter(&dir, name)?
                 }
-                other => other,
+                next => next,
             };
-            match found(next)? {
-                Some(next) => dir = next,
-                None if leaves(&dir, name, &path[..done])? => return Err(Error::elsewhere()),
-                None => return Ok(None),
+            match next {
+                Entered::Folder(next) => dir = next,
+                _ if leaves(&dir, name, &path[..done])? => return Err(Error::elsewhere()),
+                _ => return Ok(None),
             }
-            if fstat(&dir)?.st_dev != self.device {
+            if device(&dir)? != self.device {
                 return Err(Error::elsewhere());
             }
-            done += name.len() + (done > 0) as usize
+            done = end
         }
         Ok(Some(dir))
     }
@@ -138,8 +326,9 @@ impl Tree {
         }
         let (dir, name) = split(path);
         let Some(dir) = self.dir(dir, false)? else { return Ok(None) };
-        Ok(found(statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW))?.filter(regular).map(|s| sig(&s)))
+        Ok(look(&dir, name)?.map(|x| x.0))
     }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures read_as(old(self), final(self), path@, r)))]
     pub fn read(&mut self, path: &[u8]) -> Result<Option<Open>> {
         if !usable(path) {
             return Ok(None);
@@ -175,131 +364,163 @@ impl Tree {
         Ok(file.map(|s| s.st_mode & 0o7777))
     }
     /// `mode`: the rights of the file that this one replaces.
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires listed(old(self)), ensures listed(final(self))))]
     pub fn set_kind(&mut self, path: &[u8], kind: Kind, mode: Option<u32>) -> Result<()> {
-        let Some(file) = self.read(path)?.filter(|f| f.link.is_none()) else { return Ok(()) };
-        let now = fstat(&file.file)?.st_mode & 0o7777;
+        let Some(file) = self.read(path)? else { return Ok(()) };
+        if file.is_link() {
+            return Ok(());
+        }
+        let now = file.mode()?;
         let base = mode.unwrap_or(now) & !0o111;
         // Whoever may read a program may run it.
         let new = if kind == Kind::Program { base | (base & 0o444) >> 2 } else { base };
         if new != now {
-            fchmod(&file.file, Mode::from_raw_mode(new))?
+            self.files.add(path);
+            self.disk.set_mode(&file, new)?
         }
         Ok(())
     }
     /// A new file, in the place of any that is there. Only for Syncia's own names.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => requires listed(old(self)), ensures listed(final(self)), r is Ok ==> !refused(path@)))]
     pub fn write(&mut self, path: &[u8], bytes: &[u8], kind: Kind) -> Result<()> {
-        use std::io::Write;
+        if !usable(path) {
+            return Err(no_folder());
+        }
         let (folder, name) = split(path);
-        let Some(dir) = self.dir(folder, true)? else { return Err(Errno::NOTDIR.into()) };
-        if kind == Kind::Link {
-            found(unlinkat(&dir, name, AtFlags::empty()))?;
-            symlinkat(bytes, &dir, name)?;
-            self.dirs.insert(folder.to_vec());
+        let Some(dir) = self.dir(folder, true)? else { return Err(no_folder()) };
+        self.dirs.add(folder);
+        if matches!(kind, Kind::Link) {
+            self.disk.unlink(&dir, name)?;
+            return self.disk.link(&dir, name, bytes);
+        }
+        self.files.add(path);
+        self.disk.write(&dir, name, bytes, if matches!(kind, Kind::Program) { 0o777 } else { 0o666 })
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires listed(old(self)), ensures listed(final(self))))]
+    pub fn remove(&mut self, path: &[u8]) -> Result<()> {
+        if !usable(path) {
             return Ok(());
         }
-        let mode = if kind == Kind::Program { 0o777 } else { 0o666 };
-        // Not removed first: if it ends in between, a damaged new file would look like one that has left its slot.
-        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let mut file: File = openat(&dir, name, flags, Mode::from_raw_mode(mode))?.into();
-        file.write_all(bytes)?;
-        self.files.insert(path.to_vec());
-        self.dirs.insert(folder.to_vec());
-        Ok(())
-    }
-    pub fn remove(&mut self, path: &[u8]) -> Result<()> {
         let (folder, name) = split(path);
         let Some(dir) = self.dir(folder, false)? else { return Ok(()) };
-        found(unlinkat(&dir, name, AtFlags::empty()))?;
-        self.files.remove(path);
-        self.dirs.insert(folder.to_vec());
+        self.dirs.add(folder);
+        self.disk.unlink(&dir, name)?;
+        self.files.drop(path);
         Ok(())
     }
     /// In the place of any file that is there. Only for Syncia's own names.
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires listed(old(self)), ensures listed(final(self))))]
     pub fn replace(&mut self, path: &[u8], bytes: &[u8]) -> Result<()> {
-        let new = [path, b".new"].concat();
+        let new = new_name(path);
         self.write(&new, bytes, Kind::File)?;
-        let (folder, name) = split(path);
-        if let Some(dir) = self.dir(folder, false)? {
-            renameat(&dir, split(&new).1, &dir, name)?
+        if !usable(path) {
+            return Err(no_folder());
         }
-        self.files.remove(&new);
-        self.files.insert(path.to_vec());
+        let ((folder, name), (_new_folder, new_name)) = (split(path), split(&new));
+        #[cfg(verus_keep_ghost)]
+        proof! { same_folder(path@, folder@, name@, new@, _new_folder@, new_name@); }
+        if let Some(dir) = self.dir(folder, false)? {
+            self.files.add(path);
+            self.dirs.add(folder);
+            self.disk.replace(&dir, new_name, name)?;
+            self.files.drop(&new)
+        }
         Ok(())
     }
     /// Only if the folder is empty.
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires listed(old(self)), ensures listed(final(self))))]
     pub fn remove_dir(&mut self, path: &[u8]) -> Result<()> {
+        if !usable(path) {
+            return Ok(());
+        }
         let (folder, name) = split(path);
         let Some(dir) = self.dir(folder, false)? else { return Ok(()) };
-        match unlinkat(&dir, name, AtFlags::REMOVEDIR) {
-            Ok(()) => {
-                self.dirs.remove(path);
-                self.dirs.insert(folder.to_vec());
-                Ok(())
-            }
-            // A file or a link can have its name by now.
-            Err(Errno::NOTEMPTY | Errno::EXIST | Errno::NOENT | Errno::NOTDIR) => Ok(()),
-            Err(e) => Err(e.into()),
+        if self.disk.unlink_dir(&dir, name)? {
+            self.dirs.drop(path);
+            self.dirs.add(folder)
         }
+        Ok(())
     }
     /// Into another tree, or within this one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires listed(old(self)), other matches Some(tree) ==> listed(tree),
+        ensures listed(final(self)), other matches Some(tree) ==> listed(final(tree))))]
     pub fn rename(&mut self, from: &[u8], other: Option<&mut Tree>, to: &[u8]) -> Result<Renamed> {
         if !usable(from) || !usable(to) {
             return Ok(Renamed::No);
         }
         let ((from_dir, from_name), (to_dir, to_name)) = (split(from), split(to));
         let Some(a) = self.dir(from_dir, false)? else { return Ok(Renamed::No) };
-        let stat = |dir: &OwnedFd, name: &[u8]| -> Result<Option<(Sig, u32)>> { Ok(found(statat(dir, name, AtFlags::SYMLINK_NOFOLLOW))?.filter(regular).map(|s| (sig(&s), s.st_mode))) };
         // Before any folder is made for it.
-        let Some((before, mode)) = stat(&a, from_name)? else { return Ok(Renamed::No) };
-        let into = |tree: &mut Tree| -> Result<Renamed> {
-            let Some(b) = tree.dir(to_dir, true)? else { return Ok(Renamed::No) };
-            match renameat_with(&a, from_name, &b, to_name, RenameFlags::NOREPLACE) {
-                Ok(()) => tree.dirs.insert(to_dir.to_vec()),
-                Err(Errno::EXIST | Errno::NOENT) => return Ok(Renamed::No),
-                Err(e) => return Err(e.into()),
-            };
-            // It has moved, whatever became of it since. If somebody just made it a program, or no program, only that shows it.
-            Ok(Renamed::Yes(before, stat(&b, to_name).unwrap_or(None).filter(|s| s.1 == mode).map(|s| s.0)))
+        let Some((before, mode)) = look(&a, from_name)? else { return Ok(Renamed::No) };
+        let b = match other {
+            None => {
+                let Some(b) = self.dir(to_dir, true)? else { return Ok(Renamed::No) };
+                if !self.disk.rename(&a, from_name, &b, to_name)? {
+                    return Ok(Renamed::No);
+                }
+                self.files.drop(from);
+                // Also one that an earlier run wrote and nobody flushed: that is not known here.
+                self.files.add(to);
+                self.dirs.add(to_dir);
+                b
+            }
+            Some(tree) => {
+                let Some(b) = tree.dir(to_dir, true)? else { return Ok(Renamed::No) };
+                if !self.disk.rename_into(&mut tree.disk, &a, from_name, &b, to_name)? {
+                    return Ok(Renamed::No);
+                }
+                self.files.drop(from);
+                tree.files.add(to);
+                tree.dirs.add(to_dir);
+                b
+            }
         };
-        let within = other.is_none();
-        let mut other = other;
-        let moved = match &mut other {
-            Some(tree) => into(tree)?,
-            None => into(self)?,
-        };
-        if matches!(moved, Renamed::Yes(..)) {
-            self.dirs.insert(from_dir.to_vec());
-            // Also one that an earlier run wrote and nobody flushed: that is not known here.
-            self.files.remove(from);
-            let tree = if within { self } else { other.unwrap() };
-            tree.files.insert(to.to_vec());
-        }
-        Ok(moved)
+        self.dirs.add(from_dir);
+        Ok(Renamed::Yes(before, after(&b, to_name, mode)))
     }
 
     /// Everything written, moved or removed since the last time.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires listed(old(self)),
+        ensures r is Ok ==> listed(final(self)) && flushed(old(self), final(self))))]
     pub fn flush(&mut self) -> Result<()> {
-        let (files, dirs) = (std::mem::take(&mut self.files), std::mem::take(&mut self.dirs));
-        if files.len() + dirs.len() > 64 {
-            return Ok(syncfs(&self.top)?);
+        let (files, dirs) = (self.files.take(), self.dirs.take());
+        if files.len() > 64 || dirs.len() > 64 - files.len() {
+            return self.disk.flush_all();
         }
         match self.flush_these(&files, &dirs) {
             // One of them cannot be opened now, but the whole disk can be flushed without that.
-            Err(e) if e.one_file => Ok(syncfs(&self.top)?),
+            Err(e) if e.one_file => self.disk.flush_all(),
             r => r,
         }
     }
-    fn flush_these(&mut self, files: &BTreeSet<Vec<u8>>, dirs: &BTreeSet<Vec<u8>>) -> Result<()> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires listed_in(old(self).disk, set_of(files@), set_of(dirs@)), names(old(self).files).is_empty(), names(old(self).dirs).is_empty(),
+        ensures only_flushed(old(self).disk, final(self).disk), names(final(self).files).is_empty(), names(final(self).dirs).is_empty(),
+            r is Ok ==> safe(final(self).disk, set_of(files@), set_of(dirs@))))]
+    fn flush_these(&mut self, files: &Vec<Vec<u8>>, dirs: &Vec<Vec<u8>>) -> Result<()> {
+        #[cfg_attr(verus_keep_ghost, verus_spec(iter => invariant
+            names(self.files).is_empty(), names(self.dirs).is_empty(), only_flushed(old(self).disk, self.disk),
+            forall|i: int| 0 <= i < iter.index() ==> !below(self.disk).loose.contains(#[trigger] files@[i]@) || refused(files@[i]@)))]
         for path in files {
-            if let Some(file) = self.read(path)?.filter(|f| f.link.is_none()) {
-                fsync(&file.file)?
+            if let Some(file) = self.read(path)? {
+                if !file.is_link() {
+                    self.disk.flush_file(&file)?
+                }
             }
         }
+        #[cfg_attr(verus_keep_ghost, verus_spec(iter => invariant
+            names(self.files).is_empty(), names(self.dirs).is_empty(), only_flushed(old(self).disk, self.disk),
+            forall|i: int| 0 <= i < files@.len() ==> !below(self.disk).loose.contains(#[trigger] files@[i]@) || refused(files@[i]@),
+            forall|i: int| 0 <= i < iter.index() ==> !below(self.disk).moved.contains(#[trigger] dirs@[i]@) || dirs@[i]@.len() > 0 && refused(dirs@[i]@)))]
         for path in dirs {
             if let Some(dir) = self.dir(path, false)? {
-                fsync(&dir)?
+                self.disk.flush_dir(&dir)?
             }
         }
+        #[cfg(verus_keep_ghost)]
+        proof! { in_list(files@); in_list(dirs@); }
         Ok(())
     }
 
@@ -374,6 +595,13 @@ pub enum Lease<'a> {
 }
 pub struct Held<'a>(&'a Open);
 impl Open {
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures r == is_link(*self)))]
+    fn is_link(&self) -> bool {
+        self.link.is_some()
+    }
+    fn mode(&self) -> Result<u32> {
+        Ok(fstat(&self.file)?.st_mode & 0o7777)
+    }
     pub fn sig(&self) -> Result<Sig> {
         Ok(sig(&fstat(&self.file)?))
     }
