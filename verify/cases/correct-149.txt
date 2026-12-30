@@ -1,0 +1,7 @@
+# mistake: correct
+# deleted file came back: the good file was put in place and deleted again before Syncia ran
+sync @0 power 1 1 1 true
+save 0 0 New
+sync @32 power 1 1 1 true
+sync @18 power 1 2 1 false
+save 1 0 Delete

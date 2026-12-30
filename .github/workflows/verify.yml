@@ -41,7 +41,7 @@ jobs:
           - whole others 1/4
           - whole others 2/4
           - whole others 3/4
-          - calls
+          - calls && python3 whole/mistakes.py check
           - sh tla/check.sh
           - pip install -q z3-solver==5.5.0.0 && VERIFY=verify sh proof/check.sh $N
           - gunzip -c same/windows.txt.gz > small.txt && same check small.txt
@@ -154,4 +154,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo install cargo-mutants@27.1.0 --locked
-      - run: cargo mutants --package syncia-core -j 2 --shard ${{ matrix.part }}/8 --timeout 240 -- --release --package verify --test quick || case $? in 2|3) ;; *) false;; esac
+      - run: |
+          mutants() { cargo mutants --package syncia-core --timeout 400 "$@" || case $? in 2|3) ;; *) false;; esac; }
+          mutants --output /tmp/first --shard ${{ matrix.part }}/8 -j 2 -- --release --package syncia-core --package verify --lib --test quick
+          # What nothing of this noticed, with a search twenty times as long.
+          sed 's/[][\\.|$(){}?+*^]/\\&/g; s/.*/--re=^&$/' /tmp/first/mutants.out/missed.txt > left
+          readarray -t left < left
+          if [ ${#left[@]} -gt 0 ]; then mutants --output /tmp/second "${left[@]}" -- --release --package verify --test quick -- --ignored long; fi

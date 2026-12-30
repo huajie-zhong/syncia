@@ -1,0 +1,10 @@
+# mistake: correct
+# both disks set back, and a file made in between
+save 1 0 New
+save 0 1 New
+sync
+restore 1 1
+sync @39 power 1 0 3 false
+sync @0 busy 1 1
+save 1 1 New
+restore 0 0

@@ -1,0 +1,1 @@
+(windows:(true,true),steps:[(0,Shut(l:1,p:"d/b")),(143,Save(l:0,p:"e/f/g",how:Over)),(146,Power(l:1,names:1,blocks:0)),(4294967295,DeleteDir(l:0,p:"e/f")),(18,DeleteDir(l:1,p:"e")),(232,Aside(l:0,p:"e")),(4294967295,Late(l:0)),(4294967295,Open(l:0,p:"a",kind:false)),(363,Move(l:0,p:"e",to:"e/f")),(19,Point(l:0,p:"b"))],seed:355237)

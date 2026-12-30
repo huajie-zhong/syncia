@@ -125,6 +125,9 @@ impl World {
         let known = { let r = self.d[l].row(p); r.seen.is_some_and(|s| text(Some(s.hash)) == was) || r.agreed.is_some_and(|a| text(a) == was) };
         let tag = self.oracle.write(l, p, c, !self.up[l]); if gap && !known { self.oracle.side[l].deleted[p].pop(); } if let (true, Some(b)) = (gap, half) { self.oracle.never_was(l, p, b.tag) }
         if gap && self.crashed[l] && !self.up[l] && self.unmoved(l, p) { self.oracle.never_there(l, p) }
+        // The damaged new file is still aside: the power went once more while it was being replaced. The disk looks the same if the good one was not in place yet.
+        if gap && self.crashed[l] && !self.up[l] { let d = &self.d[l]; let base = d.item(p).filter(|(no, i, _)| d.get(&At::Old(*no, i + d.packs.last().unwrap().0.items.len() as u32)).is_some()).map(|(no, i, _)| d.get(&At::Old(no, i)));
+            if let Some(b) = base { self.oracle.side[l].deleted[p].pop(); if let Some(b) = b { self.oracle.never_was(l, p, b.tag) } else { self.oracle.never_there(l, p) } } }
         if gap && !self.up[l] && !self.d[l].packs.iter().any(|k| k.0.items.iter().any(|i| number(&i.path) == p && text(i.version()) == was)) && { let r = self.d[l].row(p); r.agreed == Some(None) && r.seen.is_none() } { self.oracle.never_there(l, p) }      // came with a restored disk and was deleted before Syncia first looked
         if c == 0 { self.d[l].remove(&live(p)) } else { self.d[l].write(&live(p), Blob { c, tag, n: 0 }) }
         if self.up[l] && !self.running { self.with(l, |e, lap| e.notice(lap)); }

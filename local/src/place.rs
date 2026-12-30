@@ -469,7 +469,11 @@ impl Place {
                 Ok(Some(sig)) => seen.is_some_and(|s| s.sig == Some(sig)),
                 Ok(None) => seen.is_none(),
                 Err(e) if !e.one_file => return Err(e),
-                Err(_) => false,
+                Err(_) => {
+                    self.recent.remove(&path); // `denied` tells when to look again
+                    self.pending.insert(path);
+                    continue;
+                }
             };
             if !same {
                 if WINDOWS {

@@ -2,7 +2,8 @@
 """Puts real mistakes back into a copy of the code, one at a time. The simulator must find each of them by itself.
 
 mistakes.py [SECONDS [NAME ...]]: searches so long for each that no kept case shows. SECONDS 0: only the kept cases.
-SEARCH=1: searches for all, as if no case had been kept."""
+SEARCH=1: searches for all, as if no case had been kept.
+mistakes.py check: only whether each mistake can still be put into the code as it is now."""
 import os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
 TOP = pathlib.Path(__file__).resolve().parents[2]
@@ -26,7 +27,7 @@ ALL = [
     ("silent-watcher", "simulator", [(PLACE, "        if marks.over {", "        if false {")]),
     ("no-answer", "simulator", [(FOLDER, "                self.out.push(Talk::Sums(want, first, sums.as_ref().map_or(None, |s| s.clone().flatten())));", "                if let Ok(Some(s)) = &sums {\n                    self.out.push(Talk::Sums(want, first, s.clone()))\n                }")]),
     ("old-version-shown", "simulator, twice", [(FOLDER, "left != self.left && (news || left.iter().any(|r| r.1.card.is_some()))", "left != self.left && news")]),
-    ("old-file-is-empty", "simulator, once it knew that ext4 leaves new files empty", [("core/src/land.rs", "env.stat(old)?.is_some_and(|s| s.size == 0)", "false")]),
+    # Not here any more: an old file that a power cut left empty. It is flushed together with the new one now.
     ("only-copy-removed", "simulator: a power cut on both laptops, one some seconds after the other", [("core/src/land.rs", "row(path).lost.contains(&hash)", "row(path).lost.contains(&hash) && false")]),
     ("new-file-removed-first", "simulator: a power cut, and the repair ends between two calls", [("local/src/files/windows.rs", "        // Not removed first:", "        self.remove(path)?;\n        // Not removed first:")]),
     ("repair-only-once", "simulator: a second power cut during the repair", [("core/src/recover.rs", "                if env.stat(aside)?.is_some() {", "                if false {")]),
@@ -62,6 +63,11 @@ ALL = [
 ]
 
 def main():
+    for name, _, changes in ALL:
+        for file, old, _ in changes:
+            assert (n := (TOP / file).read_text().count(old)) == 1, f"{name}: this is {n} times in {file}, not once: {old!r}"
+    if sys.argv[1:] == ["check"]:
+        return
     seconds = sys.argv[1] if len(sys.argv) > 1 else "60"
     chosen = [m for m in ALL if not sys.argv[2:] or m[0] in sys.argv[2:]]
     copy = pathlib.Path(tempfile.gettempdir()) / "syncia-mistakes"

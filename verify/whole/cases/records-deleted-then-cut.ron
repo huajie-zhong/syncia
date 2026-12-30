@@ -1,0 +1,1 @@
+(windows:(false,false),steps:[(4294967295,Save(l:0,p:"d/b",how:New)),(184,Foreign(l:1,p:"d/b")),(0,Wipe(l:1)),(0,Fail(l:1)),(4294967295,Clock(l:0,seconds:3)),(4294967295,Power(l:1,names:4,blocks:1))],seed:0)

@@ -60,6 +60,8 @@ pub struct Judge {
     pub shut: bool,
     /// Syncia's own folder was deleted once, and with it an answer that was given but not carried out.
     pub wiped: bool,
+    /// It was deleted while Syncia ran, and that one still runs.
+    pub bare: [bool; 2],
 }
 impl Judge {
     pub fn new(windows: bool) -> Self { Judge { windows, ..Default::default() } }
@@ -82,13 +84,13 @@ impl Judge {
         self.cut |= self.down[l]; // Syncia starts after a power cut, and cannot know that this came later
         self.all.push(Version { path: path.into(), text: text.map(String::from), by: l, over: false, gone: false })
     }
-    /// All is quiet, and laptop `l` shows this.
-    pub fn quiet(&mut self, l: usize, files: &Files) {
+    /// All is quiet, and laptop `l` shows this. If Syncia is not `done`, what comes next still meets what is on its way.
+    pub fn quiet(&mut self, l: usize, files: &Files, done: bool) {
         // What nobody replaced or deleted is still there, also if it would come back later.
         for &i in &self.shown[l] { let v = &self.all[i]; if !v.over && !v.gone && !self.replaced[l].contains(&i) && !self.vague.contains(&v.path) && !self.cut && files.get(&v.path) != v.text.as_ref() && self.broken.is_none() {
             self.broken = Some(format!("VANISHED: {:?} of {} on laptop {l}, and nobody did that", v.text.as_ref().unwrap(), v.path))
         } }
-        self.old = self.all.len(); self.kinds = Default::default(); self.seen(l, files) }
+        if done { self.old = self.all.len(); self.kinds = Default::default() } self.seen(l, files) }
     /// Laptop `l` shows this now.
     pub fn seen(&mut self, l: usize, files: &Files) { for (p, t) in files { if let Some(v) = self.find(p, t) { self.shown[l].insert(v); } } }
     /// Both laptops are done, and both say so. Each version that both have shown is safe now: at least on one of them, and what came from the
@@ -98,7 +100,8 @@ impl Judge {
             let Some(t) = &v.text else { continue };
             if self.shown.iter().all(|s| s.contains(&i)) && left.iter().any(|l| l.contains(t)) { self.safe[2].insert(i); }
             // Windows cannot flush a file that Syncia may not open, and writes it some seconds later by itself. The other laptop has it.
-            for l in 0..2 { if !self.shut && !self.unflushed[l].contains(&v.path) && !self.all.iter().any(|x| x.by == l && x.text == v.text) && self.shown[l].contains(&i) && left[l].contains(t) { self.safe[l].insert(i); } }
+            // Nor can a Syncia whose own folder was deleted under it repair anything.
+            for l in 0..2 { if !self.bare[l] && !self.shut && !self.unflushed[l].contains(&v.path) && !self.all.iter().any(|x| x.by == l && x.text == v.text) && self.shown[l].contains(&i) && left[l].contains(t) { self.safe[l].insert(i); } }
         }
     }
     /// After a power cut on `l`: its files before and after, every version that it has now, and what is left on both.
@@ -127,7 +130,10 @@ impl Judge {
     }
     /// Everything that Syncia knew on `l` is gone, and its history: it can only compare both laptops then.
     pub fn wipe(&mut self, l: usize, here: &Files, before: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
-        (self.cut, self.wiped, self.opened[l]) = (true, true, false);
+        (self.cut, self.wiped, self.bare[l], self.opened[l]) = (true, true, true, false);
+        // What arrived may not be flushed yet, and what would repair it is gone. The other laptop has it.
+        let new = self.all.iter().filter(|v| v.by != l && v.text.is_some() && here.get(&v.path) == v.text.as_ref()).map(|v| v.path.clone());
+        self.unflushed[l].extend(new);
         self.safe[l].clear();
         self.safe[2].retain(|&i| self.all[i].text.as_ref().is_some_and(|t| left.contains(t)));
         for (i, v) in self.all.iter_mut().enumerate() {
@@ -140,7 +146,7 @@ impl Judge {
     /// Syncia is open again on `l`, but had nothing from the other laptop yet. What a cut had left only in its own records is back now.
     /// `was`: every version that was there before the cut.
     pub fn repaired(&mut self, l: usize, was: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
-        self.down[l] = false;
+        (self.down[l], self.bare[l]) = (false, false);
         for i in std::mem::take(&mut self.sought[l]) { if left.contains(self.all[i].text.as_ref().unwrap()) { self.all[i].gone = false } }
         // The power went on both, and the other one may still have it in what it repairs: its own repair is looked at too.
         let which = if self.down[1 - l] { 1 } else { 2 };
@@ -149,7 +155,7 @@ impl Judge {
     /// The other laptop changed it at the same time. If a person moves it in the moment when that arrives, it may count as before or after.
     pub fn racing(&self, l: usize, path: &str) -> bool { self.all.iter().enumerate().any(|(i, v)| v.path == path && v.by != l && !self.shown[l].contains(&i) && (i >= self.old || !v.over)) || self.kinds[1 - l].contains(path) }
     /// Syncia fails or ends on `l`, before it knows what a person did just now.
-    pub fn stops(&mut self, l: usize) { self.unsure[l] = true; self.cut |= self.shut; for v in &self.all[self.old..] { if v.by == l { self.vague.insert(v.path.clone()); self.unflushed[l].insert(v.path.clone()); } } }
+    pub fn stops(&mut self, l: usize) { (self.unsure[l], self.bare[l]) = (true, false); self.cut |= self.shut; for v in &self.all[self.old..] { if v.by == l { self.vague.insert(v.path.clone()); self.unflushed[l].insert(v.path.clone()); } } }
     /// These are not there just now, because Syncia replaces them. `arriving`: also those that never were there.
     pub fn stuck(&mut self, l: usize, dir: &str, here: &Files, arriving: bool) -> Vec<String> {
         let below = |p: &str| p.get(..dir.len()).is_some_and(|d| d == dir || self.windows && d.eq_ignore_ascii_case(dir)) && matches!(p.as_bytes().get(dir.len()), None | Some(b'/'));

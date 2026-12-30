@@ -1,0 +1,1 @@
+(windows:(true,true),steps:[(4294967295,Save(l:0,p:"e/f/g",how:New)),(4294967295,DeleteDir(l:1,p:"e/f")),(0,Save(l:1,p:"e/f",how:New)),(0,Fail(l:1)),(4294967295,Delete(l:0,p:"e/f")),(0,Save(l:0,p:"e/f/g",how:New)),(42,Power(l:0,names:4,blocks:8))],seed:0)

@@ -125,14 +125,16 @@ fn dir(c: &mut Computer, path: &str, now: i64) -> Result<u64, Code> {
 fn split(p: &str) -> (&str, &str) { p.rsplit_once('/').unwrap_or(("", p)) }
 fn full(p: &str) -> String { format!("{ROOT}/{p}") }
 /// All files below a folder.
-fn files(c: &Computer, top: &str) -> Files { files_if(c, top, |_| true) }
+fn files(c: &Computer, top: &str) -> Files { files_if(c, top, |p| !p.ends_with("~.swp")) }
 fn files_if(c: &Computer, top: &str, wanted: impl Fn(&str) -> bool) -> Files {
     let mut out = Files::new();
     let Ok(top) = c.find(TOP, top.as_bytes(), true) else { return out };
-    let mut left = vec![(String::new(), top)];
-    while let Some((at, n)) = left.pop() {
+    // The link may have been moved into the folder that it points to.
+    let away = c.find(TOP, ASIDE, true).ok();
+    let mut left = vec![(String::new(), top, away == Some(top))];
+    while let Some((at, n, behind)) = left.pop() {
         let Ok(all) = c.dir(n) else { continue };
-        for (name, &id) in all { let path = if at.is_empty() { String::from_utf8_lossy(name).into_owned() } else { format!("{at}/{}", String::from_utf8_lossy(name)) }; match &c.node(id).what { kernel::What::Dir(_) => left.push((path, id)), kernel::What::Link(to) if to == ASIDE => if let Ok(id) = c.find(TOP, ASIDE, true) { left.push((path, id)) }, _ if path.ends_with("~.swp") || !wanted(&path) => {} _ => { out.insert(path, text(c, id)); } } }
+        for (name, &id) in all { let path = if at.is_empty() { String::from_utf8_lossy(name).into_owned() } else { format!("{at}/{}", String::from_utf8_lossy(name)) }; match &c.node(id).what { kernel::What::Dir(_) => left.push((path, id, behind)), kernel::What::Link(to) if to == ASIDE => if let Some(id) = away.filter(|_| !behind) { left.push((path, id, true)) }, _ if !wanted(&path) => {} _ => { out.insert(path, text(c, id)); } } }
     }
     out
 }
@@ -326,7 +328,7 @@ impl Now {
                 self.judge.shut = true
             }
             // After a power cut the link may be missing.
-            Front { l } => { let aside = self.aside[l]; computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; if aside.is_empty() { c.child(home, b"aside")?; } let link = c.find(TOP, full(aside).as_bytes(), false).ok().filter(|&n| !aside.is_empty() && matches!(&c.node(n).what, kernel::What::Link(to) if to == ASIDE)).or_else(|| linked(c)); let (d, name) = match link { Some(n) => { let (d, name) = c.parent(n).unwrap(); c.remove(d, &name, false, now)?; (d, name) } None => { let (d, name) = split(aside); (dir(c, &full(d), now)?, name.into()) } }; c.child(home, b"aside")?; c.rename((home, b"aside"), (d, &name), false, now) })? }
+            Front { l } => { let aside = self.aside[l]; computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; if aside.is_empty() { c.child(home, b"aside")?; } let link = c.find(TOP, full(aside).as_bytes(), false).ok().filter(|&n| !aside.is_empty() && matches!(&c.node(n).what, kernel::What::Link(to) if to == ASIDE)).or_else(|| linked(c)); let (d, name) = match link { Some(n) => { let (d, name) = c.parent(n).unwrap(); c.remove(d, &name, false, now)?; (d, name) } None => { let (d, name) = split(aside); (dir(c, &full(d), now)?, name.into()) } }; c.child(home, b"aside")?; let moved = c.rename((home, b"aside"), (d, &name), false, now); if let (Err(_), Some(_)) = (&moved, link) { c.add(d, &name, kernel::What::Link(ASIDE.to_vec()), 0o777, now)?; } moved })? }
             Back { l } => computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; c.child(home, b"away")?; if c.child(home, b"files").is_ok() { if c.remove(home, b"files", true, now).is_err() { c.rename((home, b"files"), (home, b"other"), false, now)? } } c.rename((home, b"away"), (home, b"files"), false, now) })?,
         }
         Ok(())
@@ -504,7 +506,8 @@ impl Laptops {
 fn impossible() -> BTreeSet<String> {
     let windows = [0, 1].map(|l| computer(l, |c, _| c.windows));
     // Nor can anybody have a file and a folder of the same name, if a person made one here and the other there.
-    let all: BTreeSet<String> = (0..2).flat_map(|l| computer(l, |c, _| files(c, ROOT)).into_keys()).collect();
+    // The file that an editor leaves behind keeps its folder: Syncia never deletes what it does not sync.
+    let all: BTreeSet<String> = (0..2).flat_map(|l| computer(l, |c, _| files_if(c, ROOT, |_| true)).into_keys()).collect();
     let both: BTreeSet<String> = all.iter().filter(|p| all.iter().any(|q| q.strip_prefix(p.as_str()).or(p.strip_prefix(q.as_str())).is_some_and(|r| r.starts_with('/')))).cloned().collect();
     if windows == [false; 2] { return both }
     let mut out: BTreeSet<String> = (0..2).flat_map(|l| computer(l, |c, _| files(c, ROOT).into_keys().filter(|p| c.find(TOP, full(p).as_bytes(), false).is_ok_and(|n| matches!(c.node(n).what, kernel::What::Link(_)))).collect::<Vec<_>>())).collect();
@@ -528,7 +531,7 @@ fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
         for l in 0..2 { if let Some(e) = &all.said[l] { if (if windows[l] { ["(os error 5)", "(os error 32)"] } else { ["(os error 13)", "(os error 11)"] }).iter().any(|c| e.contains(c)) { return Err(format!("STOPPED: one file cannot be read on laptop {l}, and nothing is synced: {e:?}")) } } }
         for l in 0..2 { if computer(l, |c, _| c.find(TOP, ROOT.as_bytes(), true).is_err()) { if let Some(e) = &all.said[l] { if !now.borrow().judge.wiped && !e.contains(" is not there") && ["(os error 2)", "(os error 3)"].iter().any(|c| e.contains(c)) { return Err(format!("UNCLEAR: the folder is gone, and Syncia says {e:?}")) } } } }
         let mut n = now.borrow_mut();
-        for l in 0..2 { let f = computer(l, |c, _| own(c)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f); n.judge.unsure[l] = all.said[l].is_some() } }
+        for l in 0..2 { let f = computer(l, |c, _| own(c)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f, done); n.judge.unsure[l] = all.said[l].is_some() } }
         if done { let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c))); n.judge.done([&left[0], &left[1]]) }
         if n.steps.is_empty() && n.kill.iter().all(|k| k.is_none()) { break }
         n.left = 0;
@@ -572,8 +575,8 @@ fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
     all.until(now, trace, Duration::from_secs(3600 * hours), real() + Duration::from_secs(3600 * hours));
     let calls = now.borrow().calls - calls;
     if let Some(n @ 3..) = all.parts.take() { return Err(format!("BUSY: {n} parts of large files sent in {hours} hours without any change")) }
-    // Unless something waits for a file that is in use, or for an answer about the list.
-    let most = if !odd.is_empty() { 20_000 } else if states.iter().all(|s| s.waits == 0) { 100 } else { 5000 };
+    // Unless something waits for a file that is in use or cannot be read, or for an answer about the list.
+    let most = if !odd.is_empty() { 20_000 } else if states.iter().all(|s| s.waits == 0 && s.denied.is_empty() && s.error.is_none()) { 100 } else { 5000 };
     if calls > most * hours { return Err(format!("BUSY: {calls} calls in {hours} hours without any change")) }
     // A person answers, and then both are the same.
     if !asked.is_empty() && odd.is_empty() {

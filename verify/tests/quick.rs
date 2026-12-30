@@ -5,6 +5,14 @@ use verify::{cases, events::Event::*, sim::*, explore::{explore, Theme}, guide::
 /// The same with one change per batch, so that a round has many.
 #[test] fn narrow_batches() { let stop = std::sync::atomic::AtomicBool::new(false); if let Some((_, e, why)) = hunt("narrow", 6, 60_000, 12, &stop).1 { panic!("{why}: {e:?}") } }
 #[test] fn asked_before_deleting() { let stop = std::sync::atomic::AtomicBool::new(false); if let Some((_, e, why)) = hunt("spare", 6, 60_000, 12, &stop).1 { panic!("{why}: {e:?}") } }
+/// Where every deletion counts as many, each waits for a person, on whichever laptop it happened.
+#[test] fn a_large_deletion_waits() { for l in 0..2 { let mut w = World::new("spare"); for e in [Save(l, 0, Act::Delete), Sync([None; 2]), Sync([None; 2])] { w.apply(e) } assert!(w.wrong.is_none() && w.cards()[0] && w.d[1 - l].live(0) != 0, "laptop {l}: {:?}", w.wrong) } }
+/// For a change of the code that all the others let through (`changed` in the workflow): the same searches, twenty times as long.
+#[test] #[ignore] fn long() {
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let found: Vec<_> = std::thread::scope(|s| [("", 11), ("", 12), ("narrow", 13), ("spare", 14)].map(|(bug, seed)| { let stop = &stop; s.spawn(move || hunt(bug, seed * 1_000_000_000, 1_500_000, 14, stop).1) }).into_iter().filter_map(|h| h.join().unwrap()).collect());
+    if let Some((_, e, why)) = found.first() { panic!("{why}: {e:?}") }
+}
 #[test] fn every_order() { for (t, d) in [(Theme::Restore, 6), (Theme::Records, 3), (Theme::Race, 3), (Theme::Power, 2)] { if let Some((e, why)) = explore("", t, d, 300_000).2 { panic!("{why}: {e:?}") } } }
 #[test] fn guided() { let start = cases::all("cases"); for (h, seed) in [(How::Snapshot, 1), (How::Feedback, 2)] { if let Some((e, why)) = search(h, "", seed, std::time::Duration::from_secs(60), 12, &start, 25_000).2 { panic!("{why}: {e:?}") } } }
 /// Every single fault at every step, in every situation.

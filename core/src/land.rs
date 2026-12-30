@@ -353,8 +353,8 @@ impl Engine {
             || env.look(&At::Live(path.clone()))?.map(|s| s.hash) == Some(hash);
         Ok((!known && !self.torn(env, old, path)?).then_some(hash))
     }
-    /// After a power cut, a file that a person had just saved can be there without its content: empty, or as large and as old
-    /// as Syncia had seen it, but with something else in it. No version is lost with that.
+    /// After a power cut, a file that a person had just saved can be there without its content: as large and as old as Syncia
+    /// had seen it, but with something else in it. No version is lost with that.
     pub(crate) fn torn<E: Env>(&self, env: &mut E, old: &At, path: &Path) -> Res<bool> {
         if !env.crashed() || planted("torn") {
             return Ok(false);
@@ -363,7 +363,7 @@ impl Engine {
         let Some(now) = env.look(old)? else { return Ok(false) };
         let (Some(sig), other) = (env.stat(old)?, seen.map(|s| s.hash) != Some(now.hash)) else { return Ok(false) };
         let same = |was: Sig| (was.size, was.modified, was.file) == (sig.size, sig.modified, sig.file);
-        Ok(other && (sig.size == 0 || seen.and_then(|s| s.sig).is_some_and(same)))
+        Ok(other && seen.and_then(|s| s.sig).is_some_and(same))
     }
     /// Such a save is named in a question.
     pub(crate) fn late_saves<E: Env>(&mut self, env: &mut E, draft: &mut Draft) -> Res<bool> {

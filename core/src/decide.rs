@@ -102,3 +102,56 @@ pub(crate) fn reconcile(path: &Path, l: &Line, f: &Line, traces: Traces) -> Opti
     }
     ask
 }
+/// Whether to ask before `n` files are deleted. `all`: how many both laptops have.
+pub(crate) fn too_many(n: usize, all: impl Fn() -> usize, many: usize, few: usize) -> bool {
+    n >= many && n * 2 >= all() || n >= few && n == all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn path(i: usize) -> Path {
+        Path::new(format!("{i}").as_bytes())
+    }
+    fn line(agreed: u8, here: Option<u8>) -> Line {
+        let hash = |n| Hash([n; 32]);
+        Line { here: here.map(hash), agreed: Some(Some(hash(agreed))), card: None, doubt: false, lost: vec![], loses: false, choice: None }
+    }
+    fn asked(all: &[(Line, Option<Line>)], notes: &[Note]) -> Vec<usize> {
+        let paths: Vec<Path> = (0..all.len()).map(path).collect();
+        let gone = missing(paths.iter().zip(all).map(|(p, (l, f))| (p, l, f.as_ref())), notes);
+        assert!(gone.iter().all(|n| matches!(n, Note::Ask { forget: false, .. })));
+        gone.iter().map(|n| paths.iter().position(|p| p == n.path()).unwrap()).collect()
+    }
+    #[test]
+    fn a_deletion_is_asked_about() {
+        let (stays, gone) = (line(1, Some(1)), line(1, None));
+        assert_eq!(asked(&[(gone.clone(), None), (stays.clone(), Some(gone.clone())), (stays.clone(), None), (line(1, Some(2)), None)], &[]), [0, 1]);
+        // The question says what the other laptop still has.
+        let shown = |l: &Line, f| missing([(&path(0), l, f)].into_iter(), &[]).pop();
+        assert!(matches!(shown(&gone, None), Some(Note::Ask { leader: None, follower: Some(h), .. }) if h == Hash([1; 32])));
+        assert!(matches!(shown(&stays, Some(&gone)), Some(Note::Ask { leader: Some(h), follower: None, .. }) if h == Hash([1; 32])));
+        // Never agreed on.
+        let new = Line { agreed: Some(None), ..line(1, None) };
+        assert!(asked(&[(new, None)], &[]).is_empty());
+    }
+    #[test]
+    fn a_new_name_is_no_deletion() {
+        let new = Line { agreed: Some(None), ..line(1, Some(1)) };
+        assert!(asked(&[(line(1, None), None), (new.clone(), None)], &[]).is_empty());
+        assert!(asked(&[(line(1, Some(1)), Some(line(1, None))), (Line { here: None, ..new.clone() }, Some(new))], &[]).is_empty());
+    }
+    #[test]
+    fn what_a_person_decided_is_not_asked_about() {
+        let (stays, gone) = (line(1, Some(1)), line(1, None));
+        let lost = Line { loses: true, ..stays.clone() };
+        assert!(asked(&[(gone.clone(), Some(lost.clone())), (lost, Some(gone.clone()))], &[]).is_empty());
+        assert_eq!(asked(&[(gone.clone(), None), (gone, None)], &[Note::Same { path: path(0), version: None }]), [1]);
+    }
+    #[test]
+    fn when_to_ask() {
+        let ask = |n, all| too_many(n, || all, 100, 10);
+        assert!(ask(100, 200) && ask(150, 200) && ask(10, 10));
+        assert!(!ask(99, 198) && !ask(100, 201) && !ask(10, 11) && !ask(9, 9) && !ask(0, 0));
+    }
+}
