@@ -14,7 +14,8 @@ use verify::{cases, events::Event::*, sim::*, explore::{explore, Theme}, guide::
     if let Some((_, e, why)) = found.first() { panic!("{why}: {e:?}") }
 }
 #[test] fn every_order() { for (t, d) in [(Theme::Restore, 6), (Theme::Records, 3), (Theme::Race, 3), (Theme::Power, 2)] { if let Some((e, why)) = explore("", t, d, 300_000).2 { panic!("{why}: {e:?}") } } }
-#[test] fn guided() { let start = cases::all("cases"); for (h, seed) in [(How::Snapshot, 1), (How::Feedback, 2)] { if let Some((e, why)) = search(h, "", seed, std::time::Duration::from_secs(60), 12, &start, 25_000).2 { panic!("{why}: {e:?}") } } }
+/// From cases that never change, so that a new one does not send it elsewhere: the long run on GitHub starts from all.
+#[test] fn guided() { let start = cases::first("cases"); for (h, seed) in [(How::Snapshot, 1), (How::Feedback, 2)] { if let Some((e, why)) = search(h, "", seed, std::time::Duration::from_secs(60), 12, &start, 25_000).2 { panic!("{why}: {e:?}") } } }
 /// Every single fault at every step, in every situation.
 #[test] fn every_fault() { let r: Vec<_> = std::thread::scope(|s| (0..4).map(|i| s.spawn(move || sweep("", &[], i, 4).1)).collect::<Vec<_>>().into_iter().filter_map(|h| h.join().unwrap()).collect()); if let Some((e, why)) = r.first() { panic!("{why}: {e:?}") } }
 /// A power cut alone, without anybody saving meanwhile, is repaired without a question, at every operation: also when the new file is damaged, as long as that can be seen.
