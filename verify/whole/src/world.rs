@@ -288,10 +288,11 @@ impl Now {
             Tell { l } => computer(l, |c, _| { c.late = false; c.answer(); c.catch_up() }),
             Gone { l } | Empty { l } => computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; if c.child(home, b"away").is_ok() { return Err(Code::Exists) } c.rename((home, b"files"), (home, b"away"), false, now)?; if matches!(op, Empty { .. }) { self.judge.cut = true; c.add(home, b"files", kernel::What::Dir(Default::default()), 0o755, now)?; } Ok(()) })?,
             Wipe { l } => {
+                if computer(l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { return Err(Code::NoEntry) } // it would take the other folder for the right one, and copy everything into it
                 let (_, before) = left_on(l);
                 computer(l, |c, now| { let mut left = vec![c.find(TOP, BESIDE.as_bytes(), true)?]; let mut dirs = vec![]; while let Some(d) = left.pop() { dirs.push(d); let all: Vec<(Vec<u8>, u64)> = c.dir(d)?.iter().map(|x| (x.0.clone(), *x.1)).collect(); for (name, n) in all { if c.dir(n).is_ok() { left.push(n) } else { let _ = c.remove(d, &name, false, now); } } } for d in dirs.into_iter().rev() { if let Some((a, name)) = c.parent(d) { let _ = c.remove(a, &name, true, now); } } Ok(()) })?;
                 let (own, left) = left_on(l);
-                self.judge.wiped(l, &before, &own, &left)
+                self.judge.wipe(l, &before, &own, &left)
             }
             Aside { l, p } => {
                 let here = computer(l, |c, now| { let was = files(c, ROOT); let home = c.find(TOP, b"home", true)?; let n = c.find(TOP, full(p).as_bytes(), true)?; c.dir(n)?; let (d, name) = c.parent(n).unwrap(); if c.child(home, b"aside").is_ok() || matches!(op, Aside { .. }) && linked(c).is_some() { return Err(Code::Exists) } c.rename((d, &name), (home, b"aside"), false, now)?; c.add(d, &name, kernel::What::Link(ASIDE.to_vec()), 0o777, now)?; Ok(was) })?;
@@ -507,7 +508,7 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
         let mut times = 0;
         while !finished(&all) {
             times += 1;
-            if times > 1 && now.borrow().judge.lists.is_empty() { return Err("UNHEARD: a person answered, and the question is still there".into()) }
+            if times > 1 && now.borrow().judge.lists.is_empty() && !now.borrow().judge.wiped { return Err("UNHEARD: a person answered, and the question is still there".into()) }
             all.step(now, 0, What::Answer(Keep::Mine));
             all.until(now, trace, Duration::from_secs(100), end); if now.borrow().endless { return Ok(()) } if real() > end { return Err("NOT DONE after the answers".into()) }
         }

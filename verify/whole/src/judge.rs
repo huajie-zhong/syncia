@@ -45,6 +45,8 @@ pub struct Judge {
     pub unsure: [bool; 2],
     /// Something cannot be read. If Syncia is also interrupted then, it may ask.
     pub shut: bool,
+    /// Syncia's own folder was deleted once, and with it an answer that was given but not carried out.
+    pub wiped: bool,
 }
 impl Judge {
     fn find(&self, path: &str, text: &str) -> Option<usize> { self.all.iter().rposition(|v| v.path == path && v.text.as_deref() == Some(text)) }
@@ -102,8 +104,8 @@ impl Judge {
         }
     }
     /// Everything that Syncia knew on `l` is gone, and its history: it can only compare both laptops then.
-    pub fn wiped(&mut self, l: usize, before: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
-        self.cut = true;
+    pub fn wipe(&mut self, l: usize, before: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
+        (self.cut, self.wiped) = (true, true);
         for (i, v) in self.all.iter_mut().enumerate() {
             self.vague.insert(v.path.clone()); // a file that was deleted may come back
             let Some(t) = &v.text else { continue };
