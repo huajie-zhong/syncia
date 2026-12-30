@@ -1,0 +1,1 @@
+(windows:(true,true),steps:[(4294967295,Save(l:0,p:"d/b",how:Large)),(4294967295,Open(l:0,p:"d/b",kind:true)),(4294967295,DeleteDir(l:1,p:"d")),(4294967295,Save(l:1,p:"A",how:New)),(241,Fail(l:0)),(4294967295,Move(l:1,p:"A",to:"e/f/g"))],seed:0)

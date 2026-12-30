@@ -269,7 +269,7 @@ impl Place {
     pub fn error(&self) -> Option<Error> {
         self.error.borrow_mut().take()
     }
-    /// A round begins: the other laptop sends again whatever could not be put in place.
+    /// A round begins, and the other laptop sends again whatever could not be put in place. Or it has nothing to send.
     pub fn retry(&mut self) {
         self.impossible.clear()
     }

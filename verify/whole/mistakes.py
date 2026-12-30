@@ -64,6 +64,9 @@ ALL = [
     ("folder-in-history", "simulator, from the same case: no free name, for ever", [(PLACE, "                day[i] = b'~'\n", "")]),
     ("run-before-not-flushed", "Linux power cuts with a new seed: 34 of 60", [("local/src/files/linux.rs", "                self.files.drop(from);\n                tree.files.add(to);", "                if self.files.0.remove(from) {\n                    tree.files.add(to);\n                }")]),
     ("torn-old-file", "simulator", [("core/src/land.rs", 'if !env.crashed() || planted("torn") {', "if true {")]),
+    ("refused-for-ever", "simulator, long run on GitHub", [(FOLDER, "if let (false, 0, Some((place, _))) = (state.busy, state.open, &mut self.on) {", "if let (true, 1, Some((place, _))) = (false, state.open, &mut self.on) {")]),
+    ("landed-counts-as-new", "simulator, long run on GitHub", [("core/src/recover.rs", '!planted("landed")', "false")]),
+    ("named-but-dropped", "simulator, long run on GitHub", [("core/src/recover.rs", '!planted("unkept")', "false")]),
 ]
 
 def main():

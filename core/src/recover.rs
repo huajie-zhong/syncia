@@ -30,18 +30,24 @@ impl Engine {
             draft = Draft::new(env)
         }
 
-        let mut left = vec![];
+        let (mut left, mut stuck) = (vec![], false);
         if let Some(pack) = &pack {
-            left = self.finish_batch(env, &mut draft, pack, crashed, &came)?
+            (left, stuck) = self.finish_batch(env, &mut draft, pack, crashed, &came)?
         }
         self.walk(env, &mut draft, crashed && !planted("noask"))?;
-        for (path, hash) in left {
+        let mut named = vec![];
+        for (path, new) in left {
             let mut row = draft.row(env, &path);
+            // It is in place, but no record says that it came from the other laptop, where it may have changed since.
+            row.doubt |= stuck && row.here() == new && !planted("landed");
             // The sender was told that this one is safe. If an ordinary change is here instead, that is all right.
             // Without a record of its arrival, a file that is gone again looks like one that never came.
-            if row.doubt || row.agreed.flatten().is_none() && row.here().is_none() && !planted("fleeting") {
+            if row.doubt || new.is_some() && row.agreed.flatten().is_none() && row.here().is_none() && !planted("fleeting") {
                 row.doubt = true;
-                row.lose(hash);
+                if let Some(hash) = new {
+                    row.lose(hash);
+                    named.push((path.clone(), new))
+                }
                 draft.put(&path, row)
             }
         }
@@ -60,14 +66,28 @@ impl Engine {
                 env.keep(&old, Some(&item.path))?;
             }
         }
+        // Named in a question, and the other laptop may lose it too. Not through the slot of a new file: if the power went
+        // now, the next repair would put it in place.
+        for (i, item) in pack.iter().flat_map(|p| p.items.iter().enumerate()).filter(|_| !planted("unkept")) {
+            let (no, all) = pack.as_ref().map(|p| (p.no, p.items.len())).unwrap();
+            let slot = Slot::new(no, i, item);
+            if let (Some(new), true) = (&item.new, named.contains(&(item.path.clone(), slot.new))) {
+                if env.look(&slot.live)?.map(|s| s.hash) != slot.new && env.stat(&slot.fresh)?.is_none() {
+                    let copy = At::Old(no, (2 * all + i) as u32);
+                    env.write(&copy, new)?;
+                    env.keep(&copy, Some(&item.path))?;
+                }
+            }
+        }
         match pack {
             Some(pack) => self.give_up(env, pack.no),
             None => Ok(()),
         }
     }
 
-    /// Returns the new versions that could not be put in place.
-    fn finish_batch<E: Env>(&mut self, env: &mut E, draft: &mut Draft, pack: &Pack<E::Body>, crashed: bool, came: &[bool]) -> Res<Vec<(Path, Hash)>> {
+    /// Returns the new versions that could not be put in place. With `true` nothing was recorded, because a file was in
+    /// use, and all of the batch is returned.
+    fn finish_batch<E: Env>(&mut self, env: &mut E, draft: &mut Draft, pack: &Pack<E::Body>, crashed: bool, came: &[bool]) -> Res<(Vec<(Path, Version)>, bool)> {
         let recorded = env.points().contains(&pack.id);
         let mut results = vec![];
         let mut left = vec![];
@@ -109,7 +129,7 @@ impl Engine {
                 _ => Got::Changed(slot.new),
             };
             if let (Got::Changed(_), false, Some(hash)) = (&got, item.refused, slot.new) {
-                left.push((item.path.clone(), hash))
+                left.push((item.path.clone(), Some(hash)))
             }
             results.push((item.path.clone(), slot.new, got))
         }
@@ -122,9 +142,9 @@ impl Engine {
             }
             draft.record(env, self.me, &batch, &results)
         } else if !recorded {
-            left = results.into_iter().filter_map(|(path, new, _)| Some((path, new?))).collect()
+            left = results.into_iter().map(|(path, new, _)| (path, new)).collect()
         }
-        Ok(left)
+        Ok((left, stuck))
     }
 
     /// One file of an interrupted batch. `Edited`: the disk shows something that no swap leaves behind.

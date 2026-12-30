@@ -49,6 +49,7 @@ pub struct Judge {
     forgotten: BTreeSet<(String, String)>,
     /// Paths where it is not clear what the person saw, for example in the moment when Syncia replaced the file. Nothing
     /// may be lost there, but Syncia may ask.
+    /** Were arriving on a laptop when Syncia failed there. If another file of the batch is in use, nobody knows later whose these are. */ arriving: BTreeSet<String>,
     pub vague: BTreeSet<String>,
     /// Which versions each laptop showed while all was quiet, and which the person replaced there.
     shown: [BTreeSet<usize>; 2],
@@ -173,6 +174,7 @@ impl Judge {
         // A new name that differs only in case waits for the old one to go. A batch that ended so is compared, not finished: a file of it that
         // the person saved again meanwhile is asked about.
         let new = &self.all[self.old..]; if self.windows && new.iter().any(|a| new.iter().any(|b| a.path != b.path && a.path.eq_ignore_ascii_case(&b.path))) { for v in new { self.vague.insert(v.path.clone()); } }
+        self.arriving.extend(self.all[self.old..].iter().filter(|v| v.by != l).map(|v| v.path.clone()));
         self.unsure[l] = true; self.cut |= self.shut; for v in &self.all[self.old..] { if v.by == l { self.vague.insert(v.path.clone()); self.unflushed[l].insert(v.path.clone()); } } }
     /// These are not there just now, because Syncia replaces them. `arriving`: also those that never were there.
     pub fn stuck(&mut self, l: usize, dir: &str, here: &Files, arriving: bool) -> Vec<String> {
@@ -215,7 +217,7 @@ impl Judge {
             let vague = recased || self.vague.contains(p) || self.lists.iter().any(|line| hides(line, p));
             if asked.contains(p) {
                 let heads: BTreeSet<&Option<String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| &v.text).collect();
-                if heads.len() < 2 && !self.cut && self.lists.len() < 2 && !vague { return Err(format!("ASKED without a reason: {p}: {:?} and {:?}", now[0], now[1])) }
+                if heads.len() < 2 && !self.cut && self.lists.len() < 2 && !vague && !self.arriving.contains(p) { return Err(format!("ASKED without a reason: {p}: {:?} and {:?}", now[0], now[1])) }
                 continue
             }
             // It cannot come before somebody says what becomes of the file with the name of its folder.

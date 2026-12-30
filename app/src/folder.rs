@@ -343,6 +343,10 @@ impl Folder {
         match talk {
             Talk::State(state) => {
                 self.theirs = Some(state);
+                // What this laptop could not take from the other one may be gone there, and no round tells.
+                if let (false, 0, Some((place, _))) = (state.busy, state.open, &mut self.on) {
+                    place.retry()
+                }
                 return Ok(());
             }
             Talk::Look => return Ok(self.look(now)),

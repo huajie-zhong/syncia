@@ -46,6 +46,8 @@ pub const ALL: &[(&str, &str)] = &[
     ("outdated", "an answer stays although the file was changed after it (found by this search)"),
     ("stuck", "a file that cannot be put in place during a repair is noted as one that waits, but the other laptop may have heard that it is in place (found by this search)"),
     ("dropped", "a new file that cannot be put in place during a repair is not kept, although its sender was told that it is safe (found by this search)"),
+    ("landed", "files of a batch that could not be recorded count as new ones of this laptop, so one that was moved meanwhile comes back (found by the whole program's search)"),
+    ("unkept", "the only sure copy of a file is dropped after a repair, while the other laptop has not flushed its own yet (found by the whole program's search)"),
     ("half", "a second power cut during the repair of a damaged file: the repair is not continued"),
     ("unask", "a late answer clears the doubt about a file that a power cut set back (found by this search)"),
     ("unshown", "an answer counts although a save has gone to history since the question was shown (found by the world that may do anything)"),
@@ -60,6 +62,7 @@ pub const SURVIVE: &[(&str, &str)] = &[
     ("fleeting", "rare: cases/fleeting-1.txt keeps it"), ("number", "rare: cases/number-1.txt keeps it"),
     ("stuck", "rare: cases/stuck-1.txt keeps it"), ("half", "only when a rename is lost and its flush was not: whole/cases/cut-in-repair.ron keeps it"),
     ("list", "rare: cases/list-1.txt keeps it"), ("dropped", "rare: cases/dropped-1.txt keeps it"),
+    ("landed", "rare: whole/cases/moved-while-it-landed.ron keeps it"), ("unkept", "rare: whole/cases/cut-on-both-in-a-row.ron keeps it"),
     ("outdated", "harmless now: both laptops must show the same question before an answer counts (`unshown`)"),
     ("unshown", "found by `hostile` in 20 to 40 s: this simulator lets a program save into an old file too rarely"),
     // Never found on the core so far, by 30 s of guided search and by every single fault. Either another rule covers them, or they need more.

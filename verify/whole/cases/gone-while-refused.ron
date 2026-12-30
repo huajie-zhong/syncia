@@ -1,0 +1,1 @@
+(windows:(false,false),steps:[(4294967295,Point(l:0,p:"d/c")),(4294967295,Aside(l:1,p:"d")),(4294967295,Slow),(4294967295,Save(l:1,p:"D/b",how:Over)),(4294967295,Open(l:0,p:"b",kind:false)),(4294967295,Save(l:1,p:"e/f/g",how:New)),(4294967295,Save(l:0,p:"e/f/g",how:New)),(4294967295,Foreign(l:1,p:"e/f/g")),(4294967295,Delete(l:0,p:"e/f/g"))],seed:0)
