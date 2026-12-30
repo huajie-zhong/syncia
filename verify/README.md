@@ -32,7 +32,7 @@ The core is only as good as the answers it gets. [`calls/`](calls/src/main.rs) c
 | `OTHERS=1 NOANSWER=1 verify closed calm` | 2 min | the same file among any number of others. What the core learns about those is any answer that is possible, new each time, so it does not matter how many there are and what happens to them. Answers to questions are left out |
 | `NOANSWER=1 STEPS=1 verify closed stop > steps.txt && python3 proof/compare.py steps.txt` | 7 min | the same when the leader's program may end before any call; `stop1`: the follower's |
 | `NOANSWER=1 verify closed stop` | 1 min | one file, and the leader's program may end before any call. `stop1`: the follower's, 2 min. With answers to questions too many states for a push (15 million and more) |
-| `NOANSWER=1 verify closed cut` | does not come to an end | power cuts. `damage`: with damaged contents, `during`: with saves at any moment |
+| `GAP=1 SAVES=0 NOANSWER=1 verify closed cut` | 8 min | one file, edits on the leader, and its power may go before any call, also in a sync with an edit in it. `GAP=1`: one sync without a fault comes after each one with a fault. `SAVES=1` with `cut1`: the same for the follower, 2 min. Without `SAVES`, edits on both: every week, more than 15 million states and not known to come to an end. `STEPS=1` compares the steps with the rules here too: 9,923 so far, all among them, not finished. `damage`: with damaged contents, `during`: with saves at any moment |
 | `cargo run --release -- deep 28800` | overnight | every order in six themes, then the old random search. A baseline, not a milestone |
 | `cargo run --release --example second -- correct 20000000 <seed>` | 10–15 min | the same protocol, searched by Proptest |
 
