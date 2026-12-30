@@ -10,6 +10,7 @@
 //! wrote or moved, or was told of, are on the disk. The content of others may not be.
 use crate::{follow::{self, State}, sim::{hash, path, text, SIDES}};
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet, VecDeque}, hash::{BuildHasherDefault, Hash as _, Hasher}, sync::{Arc, Condvar, Mutex}};
+pub mod any;
 type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Mix>>;
 type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<Mix>>;
 use syncia_core::{names::{Each, Name, Names}, *};
@@ -114,7 +115,7 @@ struct Sent { id: Id, by: usize, before: State, said: String, done: Option<State
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 struct Before { sent: Vec<Sent>, status: [Option<State>; 2], /** What each was since the round began. */ recent: [Vec<State>; 2] }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct World { may: May, /** New names begin here during a step: what the core holds in its hands then is in none of the places where names are looked for. */ from: (u8, i64, u128), left: u8, /** So many rounds begin before the next fault. */ tired: u8, /** So often a program may still open the file or save into it in this round. */ hands: u8, /** Both laptops, and an old state of one disk. */ l: Vec<Laptop>, engine: [Option<Engine>; 2], wire: [VecDeque<Msg<Blob>>; 2], is: BTreeMap<u8, Is>, /** The first was made from the second. */ made: BTreeSet<(u8, u8)>, /** A power cut, and the two have not come to rest since: one question too many is fair. */ shaken: bool, before: Option<Box<Before>> }
+pub struct World { may: May, /** The file of a laptop that is off can be anything: `any`. */ any: bool, /** New names begin here during a step: what the core holds in its hands then is in none of the places where names are looked for. */ from: (u8, i64, u128), left: u8, /** So many rounds begin before the next fault. */ tired: u8, /** So often a program may still open the file or save into it in this round. */ hands: u8, /** Both laptops, and an old state of one disk. */ l: Vec<Laptop>, engine: [Option<Engine>; 2], wire: [VecDeque<Msg<Blob>>; 2], is: BTreeMap<u8, Is>, /** The first was made from the second. */ made: BTreeSet<(u8, u8)>, /** A power cut, and the two have not come to rest since: one question too many is fair. */ shaken: bool, before: Option<Box<Before>> }
 
 /// What may happen, on each laptop.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -144,7 +145,7 @@ impl World {
         db.apply(c);
         let files: Files = [(live(), file)].into();
         let l = Laptop { safe: files.clone(), files, log: vec![], todo: BTreeSet::new(), db: vec![db], flushed: 0, packs: vec![], crashed: false, all: false, event: false, held: None, odd: false };
-        World { may, from: (2, 1, 1), left: may.each, tired: 0, hands: 0, l: vec![l.clone(), l], engine: SIDES.map(|s| Some(Engine::new(s))), wire: [VecDeque::new(), VecDeque::new()], is: [(2, Is::Owed)].into(), made: BTreeSet::new(), shaken: false, before: may.follow.then(Default::default) }
+        World { may, any: false, from: (2, 1, 1), left: may.each, tired: 0, hands: 0, l: vec![l.clone(), l], engine: SIDES.map(|s| Some(Engine::new(s))), wire: [VecDeque::new(), VecDeque::new()], is: [(2, Is::Owed)].into(), made: BTreeSet::new(), shaken: false, before: may.follow.then(Default::default) }
     }
     fn live(&self, l: usize) -> u8 { self.l[l].files.get(&live()).map_or(0, |f| f.c) }
     fn row(&self, l: usize) -> Row { self.l[l].db.last().unwrap().row(&path(0)) }

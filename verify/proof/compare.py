@@ -11,7 +11,7 @@ def state(t):
     if t==['-']: return None
     d=dict(zip(F,map(int,t))); lost=d['ask']==2      # 2: only a lost version to name, no doubt about the file itself
     if d['point']==-1: d['agreed']=-1      # without a checkpoint nothing is agreed
-    d.update(card=d['card']==1,ask=d['ask']>0,past=d['past']==1,ch=d['ch']==1,late=False,put=False,al=False,wk=False,dn=False); s=S(**d); s.d['lost']=lost; return s
+    d.update(card=d['card']==1,ask=d['ask']==1,past=d['past']==1,ch=d['ch']==1,late=False,put=False,al=False,wk=False,dn=False); s=S(**d); s.d['lost']=lost; return s
 def differs(b,r,skip=()):
     """What the core has (b) and the rule does not allow (r)."""
     out=[k for k in ('file','agreed','point') if b.d[k]!=r.d[k] and k not in skip]
