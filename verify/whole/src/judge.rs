@@ -109,7 +109,7 @@ impl Judge {
     pub fn stops(&mut self, l: usize) { self.unsure[l] = true; self.cut |= self.shut; for v in &self.all[self.old..] { if v.by == l { self.vague.insert(v.path.clone()); } } }
     /// These are not there just now, because Syncia replaces them. `arriving`: also those that never were there.
     pub fn stuck(&mut self, l: usize, dir: &str, here: &Files, arriving: bool) -> Vec<String> {
-        let all: Vec<String> = self.all.iter().enumerate().filter(|(i, v)| (arriving || v.by == l || self.shown[l].contains(i)) && v.path.strip_prefix(dir).is_some_and(|r| r.is_empty() || r.starts_with('/')) && v.text.is_some() && (!v.over || self.shown[l].contains(i) && !self.replaced[l].contains(i)) && !here.contains_key(&v.path)).map(|(_, v)| v.path.clone()).collect();
+        let all: Vec<String> = self.all.iter().enumerate().filter(|(i, v)| (arriving || v.by == l || self.shown[l].contains(i)) && v.path.strip_prefix(dir).is_some_and(|r| r.is_empty() || r.starts_with('/')) && v.text.is_some() && (!v.over || if self.shown[l].contains(i) { !self.replaced[l].contains(i) } else { arriving && v.by != l }) && !here.contains_key(&v.path)).map(|(_, v)| v.path.clone()).collect();
         self.vague.extend(all.iter().cloned());
         all
     }

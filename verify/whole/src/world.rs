@@ -155,12 +155,12 @@ fn long(text: &str) -> String { let mut s = String::new(); while s.len() <= LARG
 fn own(c: &Computer) -> Files { files(c, if c.find(TOP, AWAY.as_bytes(), true).is_ok() { AWAY } else { ROOT }) }
 fn everywhere(c: &Computer) -> BTreeSet<String> {
     let own = files(c, BESIDE).into_iter().filter(|(p, _)| p.starts_with("history/") || p.starts_with("work/") || p.starts_with("large/")).map(|x| x.1);
-    files(c, ROOT).into_values().chain(files(c, AWAY).into_values()).chain(files(c, OTHER).into_values()).chain(own).collect()
+    files(c, ROOT).into_values().chain(files(c, AWAY).into_values()).chain(files(c, OTHER).into_values()).chain(files(c, "home/aside").into_values()).chain(own).collect()
 }
 
 /// Every version on laptop `l`, and every one on either.
 fn left_on(l: usize) -> (BTreeSet<String>, BTreeSet<String>) {
-    let left = (0..2).flat_map(|m| computer(m, |c, _| if m == l { everywhere(c) } else { let mut all = files(c, BESIDE); all.retain(|p, _| p.starts_with("history/") || p.ends_with(".old")); all.into_values().chain([ROOT, AWAY, OTHER].iter().flat_map(|t| files(c, t).into_values())).collect() })).collect();
+    let left = (0..2).flat_map(|m| computer(m, |c, _| if m == l { everywhere(c) } else { let mut all = files(c, BESIDE); all.retain(|p, _| p.starts_with("history/") || p.ends_with(".old")); all.into_values().chain([ROOT, AWAY, OTHER, "home/aside"].iter().flat_map(|t| files(c, t).into_values())).collect() })).collect();
     (computer(l, |c, _| everywhere(c)), left)
 }
 
@@ -220,6 +220,8 @@ impl Now {
             Delete { l, p } => {
                 let saw = self.saw(l, p).ok_or(Code::NoEntry)?;
                 computer(l, |c, now| { let (d, name) = split(p); let d = c.find(TOP, full(d).as_bytes(), true)?; c.remove(d, name.as_bytes(), false, now) })?;
+                // It had come only just now, and Syncia has not looked at it since: it may come again.
+                if self.judge.racing(l, p) { self.judge.excuse(p) }
                 self.judge.act(l, p, Some(&saw), None)
             }
             Move { l, p, to } => {
@@ -234,7 +236,7 @@ impl Now {
                 let below = format!("{p}/");
                 let all: Vec<String> = computer(l, |c, _| files(c, ROOT)).into_keys().filter(|f| f.starts_with(&below)).collect();
                 if all.is_empty() { return Err(Code::NoEntry) }
-                for f in all { let Some(saw) = self.saw(l, &f) else { continue }; if computer(l, |c, now| { let (d, name) = split(&f); let d = c.find(TOP, full(d).as_bytes(), true)?; c.remove(d, name.as_bytes(), false, now) }).is_ok() { self.judge.act(l, &f, Some(&saw), None) } }
+                for f in all { let Some(saw) = self.saw(l, &f) else { continue }; if computer(l, |c, now| { let (d, name) = split(&f); let d = c.find(TOP, full(d).as_bytes(), true)?; c.remove(d, name.as_bytes(), false, now) }).is_ok() { if self.judge.racing(l, &f) { self.judge.excuse(&f) } self.judge.act(l, &f, Some(&saw), None) } }
                 computer(l, |c, now| { while let Some(d) = deepest(c, &full(p)) { let (a, name) = c.parent(d).unwrap(); if c.remove(a, &name, true, now).is_err() { break } } })
             }
             Open { l, p, kind } => {
