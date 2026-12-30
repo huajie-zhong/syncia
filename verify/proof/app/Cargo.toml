@@ -1,0 +1,15 @@
+[package]
+name = "syncia-app-parts"
+version = "0.1.0"
+edition = "2021"
+description = "The parts of `app/` that are proved, as they are, with the proof tool Verus beside them. Not part of the workspace, so the program never depends on it."
+[lib]
+test = false
+doctest = false
+[dependencies]
+vstd = "=0.0.0-2026-12-27-0304"
+[package.metadata.verus]
+verify = true
+[workspace]
+[lints.rust]
+unexpected_cfgs = { level = "allow" }
