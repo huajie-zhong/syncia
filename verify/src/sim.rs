@@ -88,6 +88,8 @@ pub struct World {
     torn: bool, fresh: u8, past: [Vec<Arc<(Disk, crate::oracle::Side, bool)>>; 2], pub ops: u32, plan: Vec<(u32, Fault)>, cut: bool, pub interrupted: bool, dead: [bool; 2], viewed: [Vec<(u16, usize)>; 2], compared: [Vec<(u16, usize)>; 2], untold: Vec<(u32, usize, u16, u16)>, joins: Vec<(u32, u16, usize)>, cuts: u8, flaws: u8, emptied: Option<usize>, stray: Vec<(usize, usize, u8)>, over: Vec<u8>, wire: [Option<Box<(usize, u64, Msg<Blob>)>>; 2], late: Option<Box<(usize, u64, Msg<Blob>)>>, session: u64, sent: Option<Box<(usize, Id, Vec<usize>, Vec<(usize, Option<Tag>)>)>>, pub running: bool, at_flush: [(u32, Vec<u16>); 2], before_flush: [Vec<u16>; 2],
     /// Only for the guided searches: which places were passed, and which faults hit. Never part of the state.
     pub steps: u32, pub trace: bool, pub watch: bool, pub passed: Vec<u32>, at: u32, pub hit: [u32; 2],
+    /// Writes every commit down for the proof.
+    pub follow: Option<Box<crate::follow::Follow>>,
 }
 impl World {
     pub fn new(bug: &'static str) -> Self {
@@ -96,7 +98,7 @@ impl World {
         db.apply(syncia_core::Change { log: vec![syncia_core::LogOp::Pass(Id(0))], head: syncia_core::Head { point: Some(Id(0)), ..Default::default() }, ..Default::default() });
         let first = oracle.side[0].now.clone(); let d = Disk { safe: files.clone(), files, log: vec![], mark: 0, db: vec![Arc::new(db.clone())], db_before: Arc::new(db), busy: None, held: None, packs: vec![], slots: vec![], aside: 0, flushes: 0, writes: 0, events: vec![], all: false };
         let viewed: Vec<(u16, usize)> = first.iter().map(|&v| (v, PATHS)).collect();
-        World { d: [d.clone(), d], oracle, engine: SIDES.map(|s| Some(Engine::new(s))), up: [true; 2], crashed: [false; 2], next: 1, wrong: None, bug, torn: false, fresh: 2, past: [vec![], vec![]], ops: 0, plan: vec![], cut: false, interrupted: false, dead: [false; 2], viewed: [viewed.clone(), viewed.clone()], compared: [viewed.clone(), viewed], untold: vec![], joins: vec![], cuts: 0, flaws: 0, emptied: None, stray: vec![], over: vec![], wire: [None, None], late: None, session: 0, sent: None, running: false, before_flush: [first.clone(), first.clone()], at_flush: [(0, first.clone()), (0, first)], steps: 0, trace: false, watch: false, passed: vec![], at: 0, hit: [0; 2] }
+        World { d: [d.clone(), d], oracle, engine: SIDES.map(|s| Some(Engine::new(s))), up: [true; 2], crashed: [false; 2], next: 1, wrong: None, bug, torn: false, fresh: 2, past: [vec![], vec![]], ops: 0, plan: vec![], cut: false, interrupted: false, dead: [false; 2], viewed: [viewed.clone(), viewed.clone()], compared: [viewed.clone(), viewed], untold: vec![], joins: vec![], cuts: 0, flaws: 0, emptied: None, stray: vec![], over: vec![], wire: [None, None], late: None, session: 0, sent: None, running: false, before_flush: [first.clone(), first.clone()], at_flush: [(0, first.clone()), (0, first)], steps: 0, trace: false, watch: false, passed: vec![], at: 0, hit: [0; 2], follow: None }
     }
     pub fn has(&self, bug: &str) -> bool { !self.bug.is_empty() && self.bug.split('+').any(|b| b == bug) }
     pub fn id(&mut self) -> Id { self.next += 1; Id(self.next as u128 - 1) }
@@ -201,7 +203,7 @@ impl World {
             self.wire[0] = Some(Box::new((to, session, m.clone()))); self.send(1 - to).ok()?; self.wire[0] = None;
             if let Some(m) = self.late.take() { let (to, old, m) = *m; self.with(to, |e, lap| e.receive_msg(lap, old, m))?; }
             match &m {
-                Msg::Status(_) => self.compared[1] = self.viewed[1].clone(),
+                Msg::Status(_) => { self.compared[1] = self.viewed[1].clone(); if let Some(f) = &mut self.follow { f.status(1, self.d[1].db()) } }
                 Msg::Offer(b) => { let s = 1 - to; self.compared[s] = self.viewed[s].clone(); self.sent = Some(Box::new((s, b.offer.id, b.offer.notes.iter().filter_map(|n| if let Note::Same { path, .. } = n { Some(number(path)) } else { None }).collect(), b.items.iter().map(|i| (number(&i.path), i.new.map(|b| b.tag))).collect()))) }
                 _ => {}
             }

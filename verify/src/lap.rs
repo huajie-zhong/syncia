@@ -38,7 +38,7 @@ impl Store for Lap<'_> {
     fn untold(&self, again: Option<Id>) -> Vec<Past> { self.w.d[self.l].db().untold(again) }
     fn points(&self) -> Vec<Id> { self.w.d[self.l].db().points().collect() }
     #[track_caller] fn commit(&mut self, change: Change) -> Res<()> {
-        self.w.op(self.l)?; let was = self.d().db().head.point; let point = change.head.point; self.d().commit(change);
+        self.w.op(self.l)?; let was = self.d().db().head.point; let point = change.head.point; self.followed(change);
         if let (true, Some(Id(id))) = (was != point, point) { let id = id as u32; if let Some(s) = self.w.sent().filter(|s| s.0 != self.l && s.1 == Id(id as u128)) { for p in s.2 { self.w.recorded(p, id) } } if self.l == 0 { self.w.answered(id) } }
         Ok(())
     }
