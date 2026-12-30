@@ -5,7 +5,7 @@
 //! make of one file, with every error at every single call to the system, and with every such change right before every
 //! single call. That list ends. `judge` holds the promises, and it looks at the computer itself and not at the answer.
 //!
-//! `calls`: the situations, and the faults if nothing else is the case. `calls both`: every fault in every situation. `calls SYSTEM OPERATION SITUATION [FAULT]`: one, with every call.
+//! `calls`: the situations, and the faults if nothing else is the case. `calls both I N`: every fault in every situation, part I of N (from 0). `calls SYSTEM OPERATION SITUATION [FAULT]`: one, with every call.
 use sim_os::kernel::{self, computer, Code, Computer, Verdict, What, DELETE, READ, TOP, WRITE};
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet}, path::Path as File, rc::Rc, sync::{atomic::{AtomicUsize, Ordering}, Mutex}};
 use syncia_core::{At, Body as _, Change, Changes, Disk, Hash, Id, Moved, Pack, PackItem, Path, Row, Store};
@@ -36,9 +36,9 @@ fn id(c: &Computer, path: &str) -> Option<u64> { let mut at = TOP; for n in kern
 fn put(c: &mut Computer, now: i64, path: &str, text: &str) {
     let (dir, name) = path.rsplit_once('/').unwrap();
     let mut at = TOP;
-    for n in kernel::names(dir.as_bytes()) { at = match c.dir(at).unwrap().get(n) { Some(x) => *x, None => c.add(at, n, What::Dir(Default::default()), 0o755, now).unwrap() } }
-    let n = c.add(at, name.as_bytes(), What::File(0), 0o644, now).unwrap();
-    write(c, now, n, text)
+    // Nothing, if something is in the way.
+    for n in kernel::names(dir.as_bytes()) { let Ok(d) = c.dir(at) else { return }; at = match d.get(n) { Some(x) => *x, None => match c.add(at, n, What::Dir(Default::default()), 0o755, now) { Ok(x) => x, Err(_) => return } } }
+    if let Ok(n) = c.add(at, name.as_bytes(), What::File(0), 0o644, now) { write(c, now, n, text) }
 }
 fn write(c: &mut Computer, now: i64, n: u64, text: &str) { if text.is_empty() { return } let h = 1_000_000; if c.open(h, n, WRITE, 7, false).is_ok() { let _ = c.write_at(h, 0, text.as_bytes(), now); c.close(h) } }
 fn moves(c: &mut Computer, now: i64, a: &str, b: &str) { let part = |c: &Computer, p: &str| { let (d, n) = p.rsplit_once('/').unwrap(); Some((id(c, d)?, n.to_string())) }; if let (Some((a, an)), Some((b, bn))) = (part(c, a), part(c, b)) { let _ = c.rename((a, an.as_bytes()), (b, bn.as_bytes()), false, now); } }
@@ -60,7 +60,7 @@ const SITUATIONS: &[&str] = &["nothing", "saved again", "saved by replacing it",
     "the synced folder is deleted", "another folder has its place", "the synced folder is moved", "the drive is not there", "the disk is full"];
 fn happen(s: &str, c: &mut Computer, now: i64) {
     let (f, dir) = ("/sync/d/e/b", "/sync/d/e");
-    let hold = |c: &mut Computer, access, share| if let Some(n) = id(c, f) { if c.open(2_000_000, n, access, share, false).is_ok() { c.open.get_mut(&2_000_000).unwrap().person = true } };
+    let hold = |c: &mut Computer, access, share| if let (Some(n), false) = (id(c, f), c.open.contains_key(&2_000_000)) { if c.open(2_000_000, n, access, share, false).is_ok() { c.open.get_mut(&2_000_000).unwrap().person = true } };
     let rights = |c: &mut Computer, p, mode| if let Some(n) = id(c, p) { let _ = c.rights(n, mode, now); };
     let away = |c: &mut Computer, p: &str, to: &str| { moves(c, now, p, "/far/moved"); link(c, now, p, to) };
     match s {
@@ -91,7 +91,7 @@ fn happen(s: &str, c: &mut Computer, now: i64) {
         "its folder is a link to an empty folder" => away(c, dir, "/far/empty"),
         "its folder is a link to one within" => away(c, dir, "/sync/in"),
         "the folder above is a link to another drive" => away(c, "/sync/d", "/far/moved"),
-        "a drive appears in its folder" => if let Some(d) = id(c, "/sync/d") { if c.dir(d).unwrap().contains_key(&b"e"[..]) { c.mount(d, b"e", now); } },
+        "a drive appears in its folder" => if let Some(d) = id(c, "/sync/d") { if c.dir(d).is_ok_and(|d| d.get(&b"e"[..]).is_some_and(|e| c.dir(*e).is_ok())) { c.mount(d, b"e", now); } },
         "nobody may enter its folder" => rights(c, dir, 0),
         "its folder can be entered but not listed" => rights(c, dir, 0o311),
         "its folder can be listed but not entered" => rights(c, dir, 0o444),
@@ -142,6 +142,8 @@ fn walk(c: &Computer, top: u64, path: &[u8]) -> Truth {
 fn hash(text: &[u8]) -> Hash { sim_local_linux::Body::new(sim_local_linux::Kind::File, text.to_vec()).hash() }
 trait Version { fn version_of(self, bytes: &[u8]) -> Hash; }
 impl Version for sim_local_linux::Kind { fn version_of(self, bytes: &[u8]) -> Hash { sim_local_linux::Body::new(self, bytes.to_vec()).hash() } }
+/// In what was moved out of the synced folder as a whole: as if the folder had been moved a moment later.
+fn within_moved(c: &Computer, n: u64) -> bool { id(c, "/far/moved").is_some_and(|m| c.under(n, m)) }
 /// Every content that is somewhere on this computer.
 fn texts(c: &Computer, top: u64) -> BTreeSet<Vec<u8>> { c.nodes.iter().filter(|n| matches!(n.1.what, What::File(_)) && n.1.len < 100 && (c.path(*n.0).is_some() || c.under(*n.0, top))).map(|n| c.bytes(*n.0).to_vec()).filter(|b| !b.is_empty()).collect() }
 
@@ -185,7 +187,8 @@ macro_rules! system { ($name:ident, $local:ident) => { mod $name {
             c.settle();
             id(c, ROOT).unwrap()
         });
-        let folder = computer(0, |c, _| id(c, "/sync/d/e").unwrap());
+        let born = computer(0, |c, _| c.node(top).born);
+        let folder = computer(0, |c, _| id(c, "/sync/d").unwrap());
         kernel::pause(std::time::Duration::from_secs(1));
         let mut place = open();
         // The records know all of it.
@@ -271,6 +274,7 @@ macro_rules! system { ($name:ident, $local:ident) => { mod $name {
                     computer(0, |c, _| {
                         let mut paths: BTreeSet<Vec<u8>> = FILES.iter().map(|f| f.0.as_bytes().to_vec()).collect();
                         for n in c.nodes.keys() { if let (true, false, Some(p)) = (c.under(*n, top), c.dir(*n).is_ok(), c.path(*n)) { if let Some(p) = p.strip_prefix(b"/sync/") { paths.insert(p.to_vec()); } } }
+                        if id(c, ROOT) != Some(top) { return None } // the next step notices it
                         for path in paths {
                             let q = Path::new(&path);
                             let was = FILES.iter().find(|f| f.0.as_bytes() == path).map(|f| hash(f.1.as_bytes()));
@@ -278,7 +282,8 @@ macro_rules! system { ($name:ident, $local:ident) => { mod $name {
                             // Changed while Syncia looked: the next event, or the next look, tells.
                             let late = |n| c.open.values().any(|h| h.node == n && h.late); // NTFS tells it when the program closes the file
                             if id(c, &format!("{ROOT}/{}", String::from_utf8_lossy(&path))).is_some_and(late) { continue }
-                            if now == was || !steady && seen.borrow().len() > 1 { continue }
+                            let at = |c: &Computer| id(c, &format!("{ROOT}/{}", String::from_utf8_lossy(&path)));
+                            if now == was || !steady && (truth(&before, top, &path) != truth(c, top, &path) || at(&before) != at(c)) { continue }
                             let hidden = denied.iter().any(|d| d.bytes().is_empty() || path == d.bytes() || path.starts_with(&[d.bytes(), b"/"].concat()));
                             if !(list.contains(&q) || all && was.is_some() || hidden || p.unsure()) { return Some(format!("does not name {q:?}, which {}", if now.is_none() { "is gone" } else { "is new or changed" })) }
                         }
@@ -286,7 +291,8 @@ macro_rules! system { ($name:ident, $local:ident) => { mod $name {
                     }).into_iter().for_each(&mut bad)
                 }
             }
-            "is it in use" => if let Some(x) = ok!(p.in_use(&live)) { let writes = computer(0, |c, _| id(c, "/sync/d/e/b").is_some_and(|n| c.open.values().any(|h| h.person && h.node == n && h.access & WRITE != 0))); if !x && writes { bad("says that no program writes into it, but one does".into()) } },
+            "is it in use" => if let Some(x) = ok!(p.in_use(&live)) { let writes = computer(0, |c, _| id(c, "/sync/d/e/b").is_some_and(|n| c.open.values().any(|h| h.person && h.node == n && c.dir(n).is_err() && h.access & WRITE != 0))); let unknown = !case.windows && (matches!(case.fault, Fault::Error(..)) || format!("{case:?}").contains("somebody else")); // Linux does not tell it about files of somebody else
+                if !x && writes && !unknown { bad("says that no program writes into it, but one does".into()) } },
             "take it out" => {
                 match ok!(p.rename(&live, &old)) {
                     Some(Moved::Done(_)) => if text(&old).is_none() { bad("says that it moved, and it did not".into()) },
@@ -376,10 +382,11 @@ macro_rules! system { ($name:ident, $local:ident) => { mod $name {
         }
         // And nothing of it is somewhere outside. Windows moves by name: if somebody puts a link in the place of the folder
         // between the last look at it and the move, the new file goes there. The other laptop still has it.
+        let moved_later = matches!(case.fault, Fault::Happens(..)) || matches!(case.op, "damaged" | "keep the old one in history");
         let race = case.windows && matches!(case.fault, Fault::Happens(_, s) if s.contains("link"));
-        if let (Some(far), false) = (id(&after, "/far"), race) { for (n, x) in &after.nodes { if matches!(x.what, What::File(_)) && after.under(*n, far) && !after.under(*n, top) && after.bytes(*n) == b"new text" && after.parent(*n).is_none_or(|p| p.0 != folder) { bad("the new file went to another drive".into()) } } }
+        if let (Some(far), false) = (id(&after, "/far"), race) { for (n, x) in &after.nodes { if matches!(x.what, What::File(_)) && after.under(*n, far) && !after.under(*n, top) && after.bytes(*n) == b"new text" && !(moved_later && (after.nodes.contains_key(&folder) && after.under(*n, folder) || within_moved(&after, *n))) { bad("the new file went to another drive".into()) } } }
         // The next start is as good as ever.
-        if stopped { drop(place.take()); kernel::end_background(0); if id(&after, ROOT) == Some(top) { computer(0, |c, _| { c.full = false; c.open.clear() }); match try_open() { Ok(p) => if p.row(&file).here() != recorded { bad("the records are gone after the next start".into()) }, Err(e) => bad(format!("the next start fails: {e}")) } } }
+        if stopped { drop(place.take()); kernel::end_background(0); if id(&after, ROOT) == Some(top) && after.node(top).born == born { computer(0, |c, _| { c.full = false; c.open.clear() }); match try_open() { Ok(p) => if p.row(&file).here() != recorded { bad("the records are gone after the next start".into()) }, Err(e) => bad(format!("the next start fails: {e}")) } } }
         if calls.get() > ENOUGH { wrong = Some("goes on and on".into()) }
         Ran { calls: calls.get(), wrong, stopped }
     }
@@ -402,7 +409,7 @@ fn describe(case: &Case) -> String {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::panic::set_hook(Box::new(|p| if std::env::var("TALK").is_ok() { println!("{p}") }));
-    if args.len() >= 3 {
+    if args.len() >= 3 && args[0] != "both" {
         let windows = args[0] == "windows";
         let (watch, first) = args[2].strip_prefix("unwatched ").map_or((true, &args[2][..]), |f| (false, f));
         let find = |all: &[&'static str], x: &str| *all.iter().find(|s| **s == x).unwrap_or_else(|| panic!("{x}: one of {all:?}"));
@@ -417,12 +424,14 @@ fn main() {
         return
     }
     let both = args.first().is_some_and(|a| a == "both");
+    let (part, parts): (usize, usize) = if both { (args[1].parse().unwrap(), args[2].parse().unwrap()) } else { (0, 1) };
     // One job: a system, an operation and a situation, with every fault at every call.
     let mut jobs = vec![];
     for windows in [false, true] { for op in OPERATIONS { for first in SITUATIONS { for watch in [true, false] {
         if !possible(windows, first) || !watch && !matches!(*op, "changes" | "all changes") { continue }
         jobs.push(Case { windows, op, first, fault: Fault::None, watch })
     } } } }
+    let jobs: Vec<Case> = jobs.into_iter().enumerate().filter(|j| j.0 % parts == part).map(|j| j.1).collect();
     let (next, runs, stops, found) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(BTreeMap::<String, (usize, String)>::new()));
     std::thread::scope(|s| for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) { s.spawn(|| while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
         let one = |case: Case| {
