@@ -42,7 +42,7 @@ ALL = [
     ("killed-then-cut", "simulator, a random run on GitHub: `every` had no second fault yet", [(PLACE, "            self.root.also(item.path.bytes());\n            self.side.also(format!(\"work/{no}/{i}.old\").as_bytes())\n", "            let _ = (i, item);\n")]),
     ("unclear-error", "two real Windows machines: the folder is gone, and Syncia only shows what the system said", [(FOLDER, "place.still_there().err().or(error)", "error")]),
     ("large-sent-again", "while looking at another finding", [(PLACE, "if self.kept_for_later(&path)? {", "if false && self.kept_for_later(&path)? {")]),
-    ("name-in-another-case", "simulator", [("local/src/files/windows.rs", "Ok(if tree.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })", "Ok(if false && tree.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })")]),
+    ("name-in-another-case", "simulator", [("local/src/files/windows.rs", "Ok(if self.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })", "Ok(if false && tree.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })")]),
     ("folder-in-another-case", "simulator", [(PLACE, "matches!(r, Ok(Renamed::Busy)) && self.recase(b)?", "false && matches!(r, Ok(Renamed::Busy)) && self.recase(b)?")]),
     ("impossible-for-ever", "simulator", [(FOLDER, "        place.retry();\n", "")]),
     # Nor that a file which is deleted on both laptops in the same moment counts as edited: the next round finds it gone on both.

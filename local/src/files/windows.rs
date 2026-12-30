@@ -1,6 +1,6 @@
 //! Windows: every file is opened, and its full name then says whether that is the file that was meant. This finds
 //! links, short names (`PROGRA~1`) and names that differ only in case.
-use super::{split, usable, Kind, Renamed};
+use super::{split, usable, Kind, Names, Renamed};
 use crate::{
     ignore::ignored,
     os::{
@@ -22,6 +22,13 @@ use std::{
     path::{Path, PathBuf},
 };
 use syncia_core::Sig;
+#[cfg(verus_keep_ghost)]
+use {super::paths::*, proof::*, vstd::prelude::*};
+
+/// What the proof says and believes. Only there when it is checked: `verify/proof/verus.sh`.
+#[cfg(verus_keep_ghost)]
+#[path = "../../../verify/proof/windows.rs"]
+pub(super) mod proof;
 
 /// Write the file's data and its part of the journal, but do not empty the disk's own cache (ntifs.h).
 const FLUSH_FLAGS_NO_SYNC: u32 = 2;
@@ -123,35 +130,13 @@ fn wide(at: &Path) -> Vec<u16> {
     at.as_os_str().encode_wide().collect()
 }
 
-/// A folder that everything below it is reached from.
-pub struct Tree {
+/// A folder, and every call that changes something below it. What is said here about these calls is all that the proof
+/// (`verify/proof/windows.rs`) believes about the disk. The paths are usable.
+struct Disk {
     top: PathBuf,
     handle: File,
-    /// Written or moved since the last flush.
-    files: BTreeSet<Vec<u8>>,
-    /// Folders that `list` could not look into.
-    pub unread: BTreeSet<Vec<u8>>,
 }
-
-impl Tree {
-    pub fn open(at: &Path) -> Result<Self> {
-        let handle = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(SHARE_ALL).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(at)?;
-        let top = PathBuf::from(<std::ffi::OsString as OsStringExt>::from_wide(&name_of(&handle)?));
-        Ok(Tree { top, handle, files: BTreeSet::new(), unread: BTreeSet::new() })
-    }
-    /// The next `flush` includes this file.
-    pub fn also(&mut self, path: &[u8]) {
-        self.files.insert(path.to_vec());
-    }
-    /// Of this folder on this disk, and no later one: NTFS counts how often a number was used.
-    pub fn id(&self) -> Result<Vec<u8>> {
-        let id: FILE_ID_INFO = info(&self.handle, FileIdInfo)?;
-        Ok([&id.VolumeSerialNumber.to_le_bytes()[..], &id.FileId.Identifier].concat())
-    }
-    pub fn device(&self) -> Result<u64> {
-        let id: FILE_ID_INFO = info(&self.handle, FileIdInfo)?;
-        Ok(id.VolumeSerialNumber)
-    }
+impl Disk {
     /// Only for a usable path.
     fn full(&self, path: &[u8]) -> PathBuf {
         let mut at = self.top.clone();
@@ -191,7 +176,8 @@ impl Tree {
         Ok(self.entry(path, access, share)?.filter(|x| !x.1).map(|x| x.0))
     }
     /// Makes the folders that are missing. `false`: something else has the name of one.
-    fn make(&self, path: &[u8]) -> Result<bool> {
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures named(old(self), final(self))))]
+    fn make(&mut self, path: &[u8]) -> Result<bool> {
         if path.is_empty() {
             return Ok(true);
         }
@@ -211,12 +197,148 @@ impl Tree {
         }
         Ok(self.entry(path, FILE_READ_ATTRIBUTES, SHARE_ALL)?.is_some_and(|x| x.1)) // it may just be deleted
     }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures wrote(old(self), final(self), path@)))]
+    fn write(&mut self, path: &[u8], bytes: &[u8]) -> Result<()> {
+        use io::Write;
+        let at = self.full(path);
+        // Not removed first: if it ends in between, a damaged new file would look like one that has left its slot.
+        let mut file = patiently(PATIENCE, || File::create(&at))?;
+        Ok(file.write_all(bytes)?)
+    }
+    /// Over any file that is there.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures replaced(old(self), final(self), from@, to@, r is Ok)))]
+    fn replace(&mut self, from: &[u8], to: &[u8]) -> Result<()> {
+        let (a, b) = (self.full(from), self.full(to));
+        Ok(patiently(PATIENCE, || fs::rename(&a, &b))?)
+    }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures removed(old(self), final(self), path@, r is Ok)))]
+    fn unlink(&mut self, path: &[u8]) -> Result<()> {
+        let at = self.full(path);
+        match patiently(PATIENCE * 5, || fs::remove_file(&at)) {
+            Err(e) if !missing(&e) => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+    /// If somebody looks into it just now, or it is not empty, it stays.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures named(old(self), final(self))))]
+    fn unlink_dir(&mut self, path: &[u8]) -> Result<()> {
+        match fs::remove_dir(self.full(path)) {
+            Err(e) if !missing(&e) && !only_this(&e) && code(&e) != ERROR_DIR_NOT_EMPTY => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+    /// `false`: it is no folder, or not now.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures recased(old(self), final(self), from@, to@, r)))]
+    fn recase(&mut self, from: &[u8], to: &[u8]) -> bool {
+        let (a, b) = (self.full(from), self.full(to));
+        fs::symlink_metadata(&a).is_ok_and(|m| m.is_dir()) && move_to(&wide(&a), &wide(&b)).is_ok()
+    }
+    /// `false`: the target exists, or the source does not.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures renamed(old(self), final(self), old(self), final(self), from@, to@, true, r)))]
+    fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<bool> {
+        rename(&self.full(from), &self.full(to))
+    }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures renamed(old(self), final(self), old(other), final(other), from@, to@, false, r)))]
+    fn rename_into(&mut self, other: &mut Disk, from: &[u8], to: &[u8]) -> Result<bool> {
+        rename(&self.full(from), &other.full(to))
+    }
+    /// `None`: there is no such file. An error about this file alone: a program has it open and allows no writing, or
+    /// nobody may write into it.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures opened(old(self), final(self), path@, r)))]
+    fn open_to_flush(&mut self, path: &[u8]) -> Result<Option<File>> {
+        self.file(path, FILE_WRITE_DATA | FILE_READ_ATTRIBUTES, SHARE_ALL)
+    }
+    /// It is still in the disk's own cache.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures flushed_file(old(self), final(self), file, r is Ok)))]
+    fn flush_file(&mut self, file: &File) -> Result<()> {
+        let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is open, and there are no parameters for this flag.
+        let r = unsafe { NtFlushBuffersFileEx(file.as_raw_handle(), FLUSH_FLAGS_NO_SYNC, std::ptr::null(), 0, &mut status) };
+        if r < 0 { Err(Error::new(format!("flushing failed: {r:#x}"))) } else { Ok(()) }
+    }
+    /// The disk's cache, and the journal with every name on this disk.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures emptied(old(self), final(self), r is Ok)))]
+    fn empty_cache(&mut self) -> Result<()> {
+        use io::Write;
+        let mut file = File::create(self.full(b"flushed"))?;
+        file.write_all(b"x")?;
+        Ok(file.sync_all()?)
+    }
+    /// The same for another folder on this disk.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures emptied(old(self), final(self), r is Ok), emptied(old(other), final(other), r is Ok)))]
+    fn empty_cache_of(&mut self, other: &mut Disk) -> Result<()> {
+        let _ = other;
+        self.empty_cache()
+    }
+    /// Fills a page of the journal with the names of a file that nobody needs.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => ensures named(old(self), final(self))))]
+    fn pad(&mut self, pads: u32) -> Result<()> {
+        let mut from = self.full(b"pad.0");
+        fs::write(&from, b"x")?;
+        for i in 1..=pads {
+            let to = self.full(format!("pad.{i}").as_bytes());
+            patiently(PATIENCE * 5, || fs::rename(&from, &to))?;
+            from = to
+        }
+        Ok(())
+    }
+}
+fn rename(from: &Path, to: &Path) -> Result<bool> {
+    let (from, to) = (wide(from), wide(to));
+    match patiently(PATIENCE, || move_to(&from, &to)) {
+        Ok(()) => Ok(true),
+        Err(e) if matches!(code(&e), ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) || missing(&e) => Ok(false),
+        // A file has the name of the folder by now.
+        Err(e) if code(&e) == ERROR_INVALID_PARAMETER => Err(Error { one_file: true, ..e.into() }),
+        Err(e) => Err(e.into()),
+    }
+}
+fn no_folder() -> Error {
+    Error::new("a file has the name of a folder")
+}
+fn new_name(path: &[u8]) -> Vec<u8> {
+    [path, b".new"].concat()
+}
+fn busy(e: Error) -> Result<Renamed> {
+    if e.one_file { Ok(Renamed::Busy) } else { Err(e) }
+}
+
+/// A folder that everything below it is reached from.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub struct Tree {
+    disk: Disk,
+    /// Written or moved since the last flush.
+    files: Names,
+    /// Folders that `list` could not look into.
+    pub unread: BTreeSet<Vec<u8>>,
+}
+
+impl Tree {
+    pub fn open(at: &Path) -> Result<Self> {
+        let handle = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(SHARE_ALL).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(at)?;
+        let top = PathBuf::from(<std::ffi::OsString as OsStringExt>::from_wide(&name_of(&handle)?));
+        Ok(Tree { disk: Disk { top, handle }, files: Names::default(), unread: BTreeSet::new() })
+    }
+    /// The next `flush` includes this file.
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires listed(old(self)), ensures listed(final(self)), also_listed(old(self), final(self), path@)))]
+    pub fn also(&mut self, path: &[u8]) {
+        self.files.add(path);
+    }
+    /// Of this folder on this disk, and no later one: NTFS counts how often a number was used.
+    pub fn id(&self) -> Result<Vec<u8>> {
+        let id: FILE_ID_INFO = info(&self.disk.handle, FileIdInfo)?;
+        Ok([&id.VolumeSerialNumber.to_le_bytes()[..], &id.FileId.Identifier].concat())
+    }
+    pub fn device(&self) -> Result<u64> {
+        let id: FILE_ID_INFO = info(&self.disk.handle, FileIdInfo)?;
+        Ok(id.VolumeSerialNumber)
+    }
 
     /// A file or folder is in the way because its name differs only in case: its name, and how it would have to be.
     pub fn twin(&self, path: &[u8]) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
         let mut top = path;
         while !top.is_empty() {
-            let at = self.full(top);
+            let at = self.disk.full(top);
             let file = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(SHARE_ALL).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(&at);
             let name = match file.and_then(|f| name_of(&f)) {
                 Err(e) if missing(&e) => {
@@ -225,15 +347,15 @@ impl Tree {
                 }
                 name => String::from_utf16_lossy(&name?),
             };
-            let below = String::from_utf16_lossy(&wide(&self.top)).len() + 1;
-            let Some(real) = name.get(below..).map(|n| n.replace('\\', "/")) else { return Ok(None) };
+            let below = String::from_utf16_lossy(&wide(&self.disk.top)).len() + 1;
+            let Some(there) = name.get(below..).map(|n| n.replace('\\', "/")) else { return Ok(None) };
             let wanted = String::from_utf8_lossy(top);
             let mut end = (0, 0);
-            for (a, b) in real.split('/').zip(wanted.split('/')) {
+            for (a, b) in there.split('/').zip(wanted.split('/')) {
                 end = (end.0 + a.len(), end.1 + b.len());
                 if a != b {
                     let same = a.to_lowercase() == b.to_lowercase();
-                    return Ok(same.then(|| (real[..end.0].into(), wanted[..end.1].into())));
+                    return Ok(same.then(|| (there[..end.0].into(), wanted[..end.1].into())));
                 }
                 end = (end.0 + 1, end.1 + 1)
             }
@@ -242,58 +364,62 @@ impl Tree {
         Ok(None)
     }
     /// Only the case of a folder's name changes. `false`: it is no folder, or not now.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => requires listed(old(self)), ensures r is Ok ==> listed(final(self))))]
     pub fn recase(&mut self, from: &[u8], to: &[u8]) -> Result<bool> {
-        let (a, b) = (self.full(from), self.full(to));
-        Ok(fs::symlink_metadata(&a).is_ok_and(|m| m.is_dir()) && move_to(&wide(&a), &wide(&b)).is_ok())
+        if !usable(to) {
+            return Ok(false);
+        }
+        self.flush()?; // it goes by the names that the files had
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost before = self.disk; }
+        let done = self.disk.recase(from, to);
+        #[cfg(verus_keep_ghost)]
+        proof! { if done { recased_well(before, self.disk, from@, to@) } }
+        Ok(done)
     }
     pub fn is_folder(&mut self, path: &[u8]) -> Result<bool> {
-        Ok(self.entry(path, FILE_READ_ATTRIBUTES, SHARE_ALL)?.is_some_and(|e| e.1))
+        Ok(self.disk.entry(path, FILE_READ_ATTRIBUTES, SHARE_ALL)?.is_some_and(|e| e.1))
     }
     pub fn stat(&mut self, path: &[u8]) -> Result<Option<Sig>> {
-        let file = patiently(PATIENCE, || self.file(path, FILE_READ_ATTRIBUTES, SHARE_ALL))?;
-        Ok(file.map(|f| sig(&f)).transpose()?)
+        self.before(path)
     }
     pub fn read(&mut self, path: &[u8]) -> Result<Option<Open>> {
-        let file = patiently(PATIENCE, || self.file(path, GENERIC_READ, SHARE_ALL))?;
-        Ok(file.map(|file| Open { file, at: self.full(path) }))
+        let file = patiently(PATIENCE, || self.disk.file(path, GENERIC_READ, SHARE_ALL))?;
+        Ok(file.map(|file| Open { file, at: self.disk.full(path) }))
     }
     /// Links need rights that most people on Windows do not have.
     pub fn holds(path: &[u8], kind: Kind) -> bool {
         usable(path) && kind != Kind::Link
     }
     /// A new file, in the place of any that is there. Only for Syncia's own names.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => requires listed(old(self)), ensures listed(final(self)), r is Ok ==> !refused(path@)))]
     pub fn write(&mut self, path: &[u8], bytes: &[u8], _: Kind) -> Result<()> {
-        use io::Write;
-        if !self.make(split(path).0)? {
-            return Err(Error::new("a file has the name of a folder"));
+        if !usable(path) || !self.disk.make(split(path).0)? {
+            return Err(no_folder());
         }
-        let at = self.full(path);
-        // Not removed first: if it ends in between, a damaged new file would look like one that has left its slot.
-        let mut file = patiently(PATIENCE, || File::create(&at))?;
-        file.write_all(bytes)?;
-        self.files.insert(path.to_vec());
-        Ok(())
+        self.files.add(path);
+        self.disk.write(path, bytes)
     }
     /// In the place of any file that is there. Only for Syncia's own names.
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires listed(old(self)), ensures listed(final(self))))]
     pub fn replace(&mut self, path: &[u8], bytes: &[u8]) -> Result<()> {
-        let new = [path, b".new"].concat();
+        let new = new_name(path);
         self.write(&new, bytes, Kind::File)?;
-        let (a, b) = (self.full(&new), self.full(path));
-        patiently(PATIENCE, || fs::rename(&a, &b))?;
-        self.files.remove(&new);
-        self.files.insert(path.to_vec());
+        if !usable(path) {
+            return Err(no_folder());
+        }
+        self.files.add(path);
+        self.disk.replace(&new, path)?;
+        self.files.drop(&new);
         Ok(())
     }
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires listed(old(self)), ensures listed(final(self))))]
     pub fn remove(&mut self, path: &[u8]) -> Result<()> {
         if !usable(path) {
             return Ok(());
         }
-        let at = self.full(path);
-        match patiently(PATIENCE * 5, || fs::remove_file(&at)) {
-            Err(e) if !missing(&e) => return Err(e.into()),
-            _ => {}
-        }
-        self.files.remove(path);
+        self.disk.unlink(path)?;
+        self.files.drop(path);
         Ok(())
     }
     pub fn set_kind(&mut self, _: &[u8], _: Kind, _: Option<u32>) -> Result<()> {
@@ -302,95 +428,106 @@ impl Tree {
     pub fn mode(&mut self, _: &[u8]) -> Result<Option<u32>> {
         Ok(None)
     }
-    /// Only if the folder is empty. If somebody looks into it just now, it stays.
+    /// Only if the folder is empty.
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires listed(old(self)), ensures listed(final(self))))]
     pub fn remove_dir(&mut self, path: &[u8]) -> Result<()> {
-        let at = self.full(path);
-        match fs::remove_dir(&at) {
-            Err(e) if !missing(&e) && !only_this(&e) && code(&e) != ERROR_DIR_NOT_EMPTY => Err(e.into()),
-            _ => Ok(()),
-        }
+        self.disk.unlink_dir(path)
     }
     /// Into another tree, or within this one. It goes by the name, so a file that somebody moves away in this moment is
     /// not fetched back.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires listed(old(self)), other matches Some(tree) ==> listed(tree),
+        ensures listed(final(self)), other matches Some(tree) ==> listed(final(tree))))]
     pub fn rename(&mut self, from: &[u8], other: Option<&mut Tree>, to: &[u8]) -> Result<Renamed> {
-        let busy = |e: Error| if e.one_file { Ok(Renamed::Busy) } else { Err(e) };
-        let before = match patiently(PATIENCE, || self.file(from, FILE_READ_ATTRIBUTES, SHARE_ALL)) {
-            Ok(Some(file)) => sig(&file)?,
+        let before = match self.before(from) {
+            Ok(Some(sig)) => sig,
             Ok(None) => return Ok(Renamed::No),
             Err(e) => return busy(e),
-        };
-        let source = wide(&self.full(from));
-        let within = other.is_none();
-        let mut other = other;
-        let tree = match &mut other {
-            Some(tree) => tree,
-            None => &mut *self,
         };
         if !usable(to) {
             return Ok(Renamed::No);
         }
-        // Another case is in the way: until that name is gone, which is often only a moment.
-        let no = |tree: &Tree| Ok(if tree.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No });
-        if !tree.make(split(to).0)? {
-            return no(tree);
-        }
-        let target = wide(&tree.full(to));
-        match patiently(PATIENCE, || move_to(&source, &target)) {
-            Ok(()) => {}
-            Err(e) if matches!(code(&e), ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) || missing(&e) => return no(tree),
-            Err(e) if code(&e) == ERROR_INVALID_PARAMETER => return Ok(Renamed::Busy), // a file has the name of the folder by now
-            Err(e) => return busy(e.into()),
-        }
-        self.files.remove(from);
-        let tree = if within { self } else { other.unwrap() };
-        tree.files.insert(to.to_vec());
-        Ok(Renamed::Yes(before, tree.stat(to).unwrap_or(None))) // it has moved, whatever became of it since
+        // It has moved, whatever became of it since.
+        let after = match other {
+            None => {
+                if !self.disk.make(split(to).0)? {
+                    return self.no(to);
+                }
+                match self.disk.rename(from, to) {
+                    Ok(true) => {}
+                    Ok(false) => return self.no(to),
+                    Err(e) => return busy(e),
+                }
+                self.files.drop(from);
+                self.files.add(to);
+                self.after(to)
+            }
+            Some(tree) => {
+                if !tree.disk.make(split(to).0)? {
+                    return tree.no(to);
+                }
+                match self.disk.rename_into(&mut tree.disk, from, to) {
+                    Ok(true) => {}
+                    Ok(false) => return tree.no(to),
+                    Err(e) => return busy(e),
+                }
+                self.files.drop(from);
+                tree.files.add(to);
+                tree.after(to)
+            }
+        };
+        Ok(Renamed::Yes(before, after))
+    }
+    fn before(&self, path: &[u8]) -> Result<Option<Sig>> {
+        let file = patiently(PATIENCE, || self.disk.file(path, FILE_READ_ATTRIBUTES, SHARE_ALL))?;
+        Ok(file.map(|f| sig(&f)).transpose()?)
+    }
+    fn after(&self, path: &[u8]) -> Option<Sig> {
+        self.before(path).unwrap_or(None)
+    }
+    /// Another case is in the way: until that name is gone, which is often only a moment.
+    fn no(&self, to: &[u8]) -> Result<Renamed> {
+        Ok(if self.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })
     }
 
     /// Everything written or moved since the last time. It leaves the disk's own cache with `flush_disk`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => requires listed(old(self)), ensures r is Ok ==> listed(final(self)) && nothing_listed(final(self)) && written_out(old(self), final(self))))]
     pub fn flush(&mut self) -> Result<()> {
-        for path in std::mem::take(&mut self.files) {
-            // A program may have it open and allow no writing. Its name is in the journal anyway.
-            let file = match self.file(&path, FILE_WRITE_DATA | FILE_READ_ATTRIBUTES, SHARE_ALL) {
-                Ok(Some(file)) => file,
-                Ok(None) => continue,
-                Err(e) if e.one_file => continue,
+        let files = self.files.take();
+        #[cfg_attr(verus_keep_ghost, verus_spec(iter => invariant
+            names(self.files).is_empty(), only_flushed(old(self).disk, self.disk),
+            forall|i: int| 0 <= i < iter.index() ==> done_with(self.disk, #[trigger] files@[i]@)))]
+        for path in &files {
+            match self.disk.open_to_flush(path) {
+                Ok(Some(file)) => self.disk.flush_file(&file)?,
+                Ok(None) => {}
+                // Its name is in the journal anyway, and Windows writes what is in it by itself.
+                Err(e) if e.one_file => {}
                 Err(e) => return Err(e),
-            };
-            let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
-            // SAFETY: the handle is open, and there are no parameters for this flag.
-            let r = unsafe { NtFlushBuffersFileEx(file.as_raw_handle(), FLUSH_FLAGS_NO_SYNC, std::ptr::null(), 0, &mut status) };
-            if r < 0 {
-                return Err(Error::new(format!("flushing failed: {r:#x}")));
             }
         }
+        #[cfg(verus_keep_ghost)]
+        proof! { in_list(files@); }
         Ok(())
     }
-    /// Also flushes the journal, and with it every name. Only in Syncia's own folder.
-    pub fn flush_disk(&mut self) -> Result<()> {
-        use io::Write;
-        let mut file = File::create(self.full(b"flushed"))?;
-        file.write_all(b"x")?;
-        Ok(file.sync_all()?)
+    /// Also flushes the journal, and with it every name in both folders. Only in Syncia's own folder.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r is Ok ==> lasts(old(self), final(self)) && lasts(old(other), final(other))))]
+    pub fn flush_disk(&mut self, other: &mut Tree) -> Result<()> {
+        self.disk.empty_cache_of(&mut other.disk)
     }
     /// The newest page of the journal can be torn by a power cut although it was flushed. After this it holds nothing
     /// that matters (measured, `tools/powercut`). Only in Syncia's own folder.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r is Ok ==> lasts(old(self), final(self))))]
     pub fn harden(&mut self, pads: u32) -> Result<()> {
-        let mut from = self.full(b"pad.0");
-        fs::write(&from, b"x")?;
-        for i in 1..=pads {
-            let to = self.full(format!("pad.{i}").as_bytes());
-            patiently(PATIENCE * 5, || fs::rename(&from, &to))?;
-            from = to
-        }
-        self.flush_disk()
+        self.disk.pad(pads)?;
+        self.disk.empty_cache()
     }
 
     /// Every ordinary file below `path` that is not ignored, in no order. Folders that `skip` names are left out.
     pub fn list(&mut self, path: &[u8], skip: impl Fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>> {
         let mut out = vec![];
         if !path.is_empty() {
-            match self.entry(path, FILE_READ_ATTRIBUTES, SHARE_ALL) {
+            match self.disk.entry(path, FILE_READ_ATTRIBUTES, SHARE_ALL) {
                 Ok(Some((_, true))) => {}
                 Err(e) if e.held() => {
                     self.unread.insert(path.into());
@@ -402,7 +539,7 @@ impl Tree {
         }
         let mut left = vec![path.to_vec()];
         while let Some(path) = left.pop() {
-            let entries = match fs::read_dir(self.full(&path)) {
+            let entries = match fs::read_dir(self.disk.full(&path)) {
                 Ok(entries) => entries,
                 Err(e) if missing(&e) => continue,
                 Err(e) if only_this(&e) => {

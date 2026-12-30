@@ -1,5 +1,5 @@
 //! Linux: every folder on the way is opened by itself and must not be a link.
-use super::{split, usable, Kind, Renamed};
+use super::{split, usable, Kind, Names, Renamed};
 use crate::{ignore::ignored, os::{self, fs::File, rustix::{
     fd::{AsRawFd, OwnedFd},
     fs::*,
@@ -8,7 +8,7 @@ use crate::{ignore::ignored, os::{self, fs::File, rustix::{
 use std::{collections::BTreeSet, path::PathBuf};
 use syncia_core::Sig;
 #[cfg(verus_keep_ghost)]
-use {proof::*, vstd::prelude::*};
+use {super::paths::*, proof::*, vstd::prelude::*};
 
 /// What the proof says and believes. Only there when it is checked: `verify/proof/check.sh`.
 #[cfg(verus_keep_ghost)]
@@ -194,25 +194,6 @@ fn rename(dir: &OwnedFd, name: &[u8], to_dir: &OwnedFd, to_name: &[u8]) -> Resul
         Ok(()) => Ok(true),
         Err(Errno::EXIST | Errno::NOENT) => Ok(false),
         Err(e) => Err(e.into()),
-    }
-}
-
-/// A set of names.
-#[derive(Default)]
-struct Names(BTreeSet<Vec<u8>>);
-impl Names {
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(ensures names(*final(self)) == names(*old(self)).insert(name@)))]
-    fn add(&mut self, name: &[u8]) {
-        self.0.insert(name.to_vec());
-    }
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(ensures names(*final(self)) == names(*old(self)).remove(name@)))]
-    fn drop(&mut self, name: &[u8]) {
-        self.0.remove(name);
-    }
-    /// All of them. Then it is empty.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(all => ensures taken(*old(self), *final(self), all)))]
-    fn take(&mut self) -> Vec<Vec<u8>> {
-        std::mem::take(&mut self.0).into_iter().collect()
     }
 }
 
@@ -525,11 +506,13 @@ impl Tree {
     }
 
     /// `flush` did it.
-    pub fn flush_disk(&mut self) -> Result<()> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures *final(self) == *old(self), *final(_other) == *old(_other)))]
+    pub fn flush_disk(&mut self, _other: &mut Tree) -> Result<()> {
         Ok(())
     }
     /// ext4 keeps what was flushed once (measured, `tools/powercut`).
-    pub fn harden(&mut self, _: u32) -> Result<()> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures *final(self) == *old(self)))]
+    pub fn harden(&mut self, _pads: u32) -> Result<()> {
         Ok(())
     }
 

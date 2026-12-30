@@ -1,10 +1,10 @@
 //! Files and folders by name, without ever following a link out of the synced folder. The same for each system.
 use crate::Result;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::{fmt, io, sync::Arc};
+use std::{collections::BTreeSet, fmt, io, sync::Arc};
 use syncia_core::{Hash, Sig};
 #[cfg(verus_keep_ghost)]
-use {linux::proof::*, vstd::prelude::*};
+use {paths::*, proof::*, vstd::prelude::*};
 
 #[cfg(all(unix, not(feature = "ntfs")))]
 mod linux;
@@ -14,6 +14,11 @@ pub use linux::*;
 mod windows;
 #[cfg(any(windows, feature = "ntfs"))]
 pub use windows::*;
+
+/// What the proofs say about names. Only there when they are checked: `verify/proof/verus.sh`.
+#[cfg(verus_keep_ghost)]
+#[path = "../../../verify/proof/paths.rs"]
+mod paths;
 
 /// How a rename ended. It never replaces a file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,6 +52,43 @@ fn split(path: &[u8]) -> (&[u8], &[u8]) {
         }
     }
     (&path[..0], path)
+}
+
+/// A set of names.
+#[derive(Default)]
+struct Names(BTreeSet<Vec<u8>>);
+impl Names {
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(ensures names(*final(self)) == names(*old(self)).insert(name@)))]
+    fn add(&mut self, name: &[u8]) {
+        self.0.insert(name.to_vec());
+    }
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(ensures names(*final(self)) == names(*old(self)).remove(name@)))]
+    fn drop(&mut self, name: &[u8]) {
+        self.0.remove(name);
+    }
+    /// All of them. Then it is empty.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(all => ensures taken(*old(self), *final(self), all)))]
+    fn take(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.0).into_iter().collect()
+    }
+}
+
+/// Everything written, moved or removed in both folders since the last time, and what `also` named.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires listed(old(root)), listed(old(side)),
+    ensures r is Ok ==> listed(final(root)) && listed(final(side)) && flushed(old(root), final(root)) && flushed(old(side), final(side))))]
+pub fn flush(root: &mut Tree, side: &mut Tree) -> Result<()> {
+    root.flush()?;
+    side.flush()?;
+    side.flush_disk(root)
+}
+/// Only Syncia's own folder, and so that not even NTFS loses it.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires listed(old(side)),
+    ensures r is Ok ==> listed(final(side)) && flushed(old(side), final(side))))]
+pub fn flush_hard(side: &mut Tree, pads: u32) -> Result<()> {
+    side.flush()?;
+    side.harden(pads)
 }
 
 /// What belongs to a file besides its bytes. Windows knows only the first.
