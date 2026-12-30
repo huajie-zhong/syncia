@@ -410,6 +410,9 @@ impl Laptops {
             if let Power { names, blocks, .. } = op {
                 let mut n = now.borrow_mut();
                 n.held.retain(|h| h.0 != l);
+                // Syncia cannot see what the cut did to a file that is shut to it.
+                let shut: Vec<String> = computer(l, |c, _| own(c).into_keys().filter(|p| p.match_indices('/').map(|m| m.0).chain([p.len()]).any(|end| c.find(TOP, full(&p[..end]).as_bytes(), true).is_ok_and(|x| c.node(x).mode == 0))).collect());
+                n.judge.new.extend(shut);
                 let (was, before, after) = computer(l, |c, _| {
                     let (was, before) = (everywhere(c), own(c));
                     cut(c, names, blocks);
@@ -494,7 +497,7 @@ fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
         let rest = std::mem::take(&mut now.borrow_mut().rest).max(5) as u64;
         all.until(now, trace, Duration::from_secs(rest), real() + Duration::from_secs(600));
         let done = all.done();
-        { let mut n = now.borrow_mut(); n.calm = done && (0..2).all(|l| !computer(l, |c, _| c.late)) && n.held.is_empty() && !n.judge.shut && n.waits.is_empty(); }
+        { let mut n = now.borrow_mut(); n.calm = done && (0..2).all(|l| !computer(l, |c, _| c.late)) && n.held.is_empty() && !n.judge.shut && n.waits.is_empty() && n.asleep == [None, None]; }
         // Access denied, or in use: one such file waits, and Syncia goes on with the others.
         for l in 0..2 { if let Some(e) = &all.said[l] { if (if windows[l] { ["(os error 5)", "(os error 32)"] } else { ["(os error 13)", "(os error 11)"] }).iter().any(|c| e.contains(c)) { return Err(format!("STOPPED: one file cannot be read on laptop {l}, and nothing is synced: {e:?}")) } } }
         for l in 0..2 { if computer(l, |c, _| c.find(TOP, ROOT.as_bytes(), true).is_err()) { if let Some(e) = &all.said[l] { if !e.contains(" is not there") && ["(os error 2)", "(os error 3)"].iter().any(|c| e.contains(c)) { return Err(format!("UNCLEAR: the folder is gone, and Syncia says {e:?}")) } } } }

@@ -1,0 +1,12 @@
+name: exclusive
+on: { push: { paths: [tools/exclusive/**, .github/workflows/exclusive.yml] } }
+permissions: { contents: read }
+jobs:
+  exclusive:
+    strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustc -O tools/exclusive/exclusive.rs && ./exclusive.exe 60
+        shell: bash

@@ -105,6 +105,7 @@ fn all(name: &str, most: u32, case: impl Fn(u64) -> Option<world::Case> + Sync) 
         std::fs::write(&name, ron::to_string(&case).unwrap()).unwrap();
         println!("{name}: {e}\n  {:?} seed {}", case.windows, case.seed);
         for (n, op) in &case.steps { println!("  {} {op:?}", if *n == u32::MAX { "quiet".into() } else { n.to_string() }) }
+        println!("  {}", ron::to_string(&case).unwrap())
     }); });
     let found = found.into_inner().unwrap();
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) as u64;

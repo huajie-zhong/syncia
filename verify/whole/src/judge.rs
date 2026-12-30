@@ -31,9 +31,9 @@ pub struct Judge {
     /// The power went, and Syncia has not repaired it yet: a person who saves now may do that on top of damage.
     down: [bool; 2],
     /// Syncia is open on this laptop, or ended without a word, so its records tell of a power cut. It cannot know of one while
-    /// it does not run. `new`: what one damaged before that.
+    /// it does not run. `new`: what one damaged before that, or while Syncia could not read it.
     pub opened: [bool; 2],
-    new: BTreeSet<String>,
+    pub new: BTreeSet<String>,
     /// What cuts left of files on each laptop. If that is the same on both, there is nothing to choose from.
     ruins: [BTreeSet<(String, String)>; 2],
     /// Paths where it is not clear what the person saw, for example in the moment when Syncia replaced the file. Nothing
