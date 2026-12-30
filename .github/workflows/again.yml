@@ -15,3 +15,4 @@ jobs:
         run: |
           sed -i '/^            ResetEvent/d' local/src/watch/windows.rs
           ! cargo test --release -p syncia-local --lib -- --nocapture ended_before
+# again

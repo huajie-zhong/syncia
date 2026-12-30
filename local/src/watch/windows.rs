@@ -138,30 +138,34 @@ impl Drop for Source {
     }
 }
 
-/// The thread that made the request is busy, so Windows takes a while to end it.
+/// The thread that made the request waits for its turn, and until then Windows does not end it.
 #[cfg(all(test, windows))]
 #[test]
 fn ended_before_it_goes() {
-    use std::sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::channel, Arc};
+    use std::{sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::channel}, thread};
     let dir = tempfile::tempdir().unwrap();
-    let mut early = 0;
-    for _ in 0..500 {
-        let (give, take) = channel();
-        let (root, done) = (dir.path().to_path_buf(), Arc::new(AtomicBool::new(false)));
-        let over = done.clone();
-        let busy = std::thread::spawn(move || {
-            give.send(Source::new(&root).unwrap()).unwrap();
-            while !over.load(SeqCst) {
-                std::hint::spin_loop()
-            }
-        });
-        let mut source = take.recv().unwrap();
-        source.wake();
-        source.end();
-        // SAFETY: Windows may still write there: that is the question.
-        early += (unsafe { std::ptr::read_volatile(&source.request.Internal) } == STATUS_PENDING as usize) as u32;
-        done.store(true, SeqCst);
-        busy.join().unwrap()
-    }
+    let (done, mut early) = (AtomicBool::new(false), 0);
+    let busy = || while !done.load(SeqCst) { std::hint::spin_loop() };
+    let (give, take) = channel();
+    thread::scope(|s| {
+        for _ in 0..4 * thread::available_parallelism().unwrap().get() {
+            let (give, dir, busy) = (give.clone(), dir.path(), &busy);
+            s.spawn(move || {
+                for _ in 0..10 {
+                    give.send(Source::new(dir).unwrap()).unwrap()
+                }
+                busy()
+            });
+        }
+        drop(give);
+        thread::sleep(std::time::Duration::from_millis(300));
+        while let Ok(mut source) = take.try_recv() {
+            source.wake();
+            source.end();
+            // SAFETY: Windows may still write there: that is the question.
+            early += (unsafe { std::ptr::read_volatile(&source.request.Internal) } == STATUS_PENDING as usize) as u32
+        }
+        done.store(true, SeqCst)
+    });
     assert_eq!(early, 0)
 }
