@@ -18,6 +18,7 @@ use std::{collections::BTreeMap, sync::{atomic::{AtomicU64, Ordering}, Mutex}, t
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::panic::set_hook(Box::new(|p| if std::env::var("CALLS").is_ok() || p.location().is_none_or(|l| !l.file().contains("local/src")) { println!("{p}") }));
+    search::watch();
     let bad = match args.iter().map(|s| s.as_str()).collect::<Vec<_>>()[..] {
         ["find", seconds] => { let s = seconds.parse().unwrap(); if random(s, 7, 1) == 1 { 1 } else { every(false, 4 * s, 1, (0, 1)) | every(true, 4 * s, 1, (0, 1)) } }
         ["near"] => near(u32::MAX),

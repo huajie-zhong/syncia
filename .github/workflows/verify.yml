@@ -122,7 +122,8 @@ jobs:
       fail-fast: false
       matrix:
         run:
-          - whole random $SECONDS_EACH $GITHUB_RUN_ID
+          - whole random $SECONDS_EACH ${N}0
+          - whole random $SECONDS_EACH ${N}9
           - whole twice $SECONDS_EACH ${N}1
           - whole twice $SECONDS_EACH ${N}2
           - whole twice $SECONDS_EACH ${N}3
@@ -134,7 +135,6 @@ jobs:
           - verify mutants 60
           - cargo run --release --example second -- correct 20000000 $(date +%s)
           - sh tla/check.sh large
-          - cargo install cargo-mutants@27.1.0 --locked && { cargo mutants --package syncia-core --test-workspace true -j 4 --timeout 60 -- --release || [ $? = 2 ]; }      # 2: survivors, they are in the report
           - sudo apt-get install -qy qemu-utils > /dev/null && sudo python3 ../tools/powercut/linux.py bin/two_folders /tmp/cuts $N 400 400
     steps:
       - uses: actions/checkout@v4
@@ -144,4 +144,14 @@ jobs:
       - run: ${{ matrix.run }}
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "deep-${{ strategy.job-index }}", path: "verify/cases\n/tmp/whole-*.ron\nmutants.out/*.txt\nverify/mutants.out/*.txt" }
+        with: { name: "deep-${{ strategy.job-index }}", path: "verify/cases\n/tmp/whole-*.ron" }
+  # Changes every line of the core that can be changed, one at a time. MISSED in the log: no quick test noticed it.
+  changed:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy: { fail-fast: false, matrix: { part: [0, 1, 2, 3, 4, 5, 6, 7] } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install cargo-mutants@27.1.0 --locked
+      - run: cargo mutants --package syncia-core --test-package verify -j 2 --shard ${{ matrix.part }}/8 --timeout 240 -- --release --test quick || case $? in 2|3) ;; *) false;; esac

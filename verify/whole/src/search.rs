@@ -1,6 +1,6 @@
 //! Finds cases that go wrong, and makes them small.
 use crate::world::{play, run, Case, How, Name, Op, Op::*, Outcome, CUTS, READS};
-use std::collections::{hash_map::Entry, HashMap};
+use std::{collections::{hash_map::Entry, BTreeMap, HashMap}, sync::{atomic::{AtomicU64, Ordering}, Mutex}, time::{Duration, Instant}};
 
 pub struct Dice(pub u64);
 impl Dice {
@@ -182,8 +182,21 @@ pub fn twice(all: &[Case], seed: u64) -> Case {
 }
 /// The kind of a mistake.
 pub fn kind(e: &str) -> &str { e.split([':', ' ']).next().unwrap() }
+/// A case that takes a minute of real time hangs without a single call, so nothing in the simulator can stop it. Otherwise the whole search would wait for ever.
+static RUNNING: Mutex<BTreeMap<u64, (Instant, Case)>> = Mutex::new(BTreeMap::new());
+pub fn watch() {
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(5));
+        if let Some((_, case)) = RUNNING.lock().unwrap().values().find(|r| r.0.elapsed().as_secs() > 60) { println!("STUCK for a minute: {}", ron::to_string(case).unwrap()); std::process::exit(1) }
+    });
+}
 pub fn attempt(case: &Case) -> Result<(), String> {
-    std::panic::catch_unwind(|| run(case, false)).unwrap_or_else(|e| Err(format!("PANIC: {}", e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()))).map(drop)
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    RUNNING.lock().unwrap().insert(id, (Instant::now(), case.clone()));
+    let out = std::panic::catch_unwind(|| run(case, false)).unwrap_or_else(|e| Err(format!("PANIC: {}", e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()))).map(drop);
+    RUNNING.lock().unwrap().remove(&id);
+    out
 }
 pub fn small(mut case: Case, error: &str) -> (Case, String) {
     let mut error = error.to_string();

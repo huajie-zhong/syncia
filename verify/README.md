@@ -21,7 +21,7 @@ The core is only as good as the answers it gets. [`calls/`](calls/src/main.rs) c
 | `cargo run --release -- effective` | 10 s | how many planned faults really happen |
 | `TRACE=1 cargo run --release -- replay "<events>"` (or a file, and a mistake) | instant | shows one counterexample: every step with its line in the core, every message, the records |
 | `cargo run --release -- refit <case files>` | minutes | moves the faults of a kept case when the steps of the core have changed |
-| `cargo mutants --package syncia-core --test-workspace true -j 3 -- --release` | not run yet | automatic changes to the core |
+| `cargo mutants --package syncia-core --test-package verify -j 2 --shard 0/8 --timeout 240 -- --release --test quick` | 1 h for each of 8 parts | automatic changes to the core |
 | `sh tla/check.sh` | 40 s | the TLA+ specification with 2 saves and 2 faults, and five rules switched off that must be missed |
 | `sh tla/check.sh large` | 15 min | 3 saves and 3 faults |
 | `cargo run --release -- pairs correct 60` | as given | every earlier state of one laptop synchronizes with every earlier state of the other, 70,000 pairs a second |
