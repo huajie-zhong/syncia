@@ -520,7 +520,9 @@ impl Place {
     }
     fn try_changes(&mut self) -> Result<Changes> {
         self.gather()?;
-        if self.stale {
+        // The list changed, and `take_rules` comes first. After a crash everything is compared with the records in any case,
+        // or what the power cut damaged would look like an edit later.
+        if self.stale && !self.crashed {
             self.still_there()?;
             return Ok(Changes::Some(vec![]));
         }

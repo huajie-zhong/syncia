@@ -30,6 +30,10 @@ pub struct Judge {
     own_over: [BTreeSet<usize>; 2],
     /// The power went, and Syncia has not repaired it yet: a person who saves now may do that on top of damage.
     down: [bool; 2],
+    /// Syncia is open on this laptop, or ended without a word, so its records tell of a power cut. It cannot know of one while
+    /// it does not run. `new`: what one damaged before that.
+    pub opened: [bool; 2],
+    new: BTreeSet<String>,
     /// Paths where it is not clear what the person saw, for example in the moment when Syncia replaced the file. Nothing
     /// may be lost there, but Syncia may ask.
     pub vague: BTreeSet<String>,
@@ -90,6 +94,7 @@ impl Judge {
     pub fn power(&mut self, l: usize, before: &Files, after: &Files, own: &BTreeSet<String>, left: &BTreeSet<String>, calm: bool) {
         self.cut |= !calm; // otherwise only what the person's own programs saved here was not flushed
         self.down[l] = true;
+        if !self.opened[l] { self.new.extend(before.keys().chain(after.keys()).filter(|p| before.get(*p) != after.get(*p)).cloned()) }
         let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
         for p in paths { if before.get(p) != after.get(p) && (!calm || self.all.iter().any(|v| v.by == l && v.path == *p)) { self.vague.insert(p.clone()); } }
         for &i in &self.shown[l] { let v = &self.all[i]; if !own.contains(v.text.as_ref().unwrap()) || after.get(&v.path) != v.text.as_ref() { self.replaced[l].insert(i); } }
@@ -107,7 +112,7 @@ impl Judge {
     }
     /// Everything that Syncia knew on `l` is gone, and its history: it can only compare both laptops then.
     pub fn wipe(&mut self, l: usize, here: &Files, before: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
-        (self.cut, self.wiped) = (true, true);
+        (self.cut, self.wiped, self.opened[l]) = (true, true, false);
         for (i, v) in self.all.iter_mut().enumerate() {
             self.vague.insert(v.path.clone()); // a file that was deleted may come back
             let Some(t) = &v.text else { continue };
@@ -158,6 +163,8 @@ impl Judge {
                 continue
             }
             if now[0] != now[1] { return Err(format!("DIFFERENT: {p}: {:?} and {:?}", now[0], now[1])) }
+            // What a power cut left of a file may stay on one laptop with a question, but never goes to the other one as if a person had saved it.
+            if now[0].is_some_and(|t| !self.new.contains(p) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
             if vague { continue }
             let heads: BTreeSet<Option<&String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| v.text.as_ref()).collect();
             if self.wiped && heads.iter().all(Option::is_none) { continue } // Syncia started anew, perhaps while the file could not be read: a deleted one may come back

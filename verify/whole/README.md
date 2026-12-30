@@ -11,7 +11,7 @@
 | `… -- twice 120 [seed]` | one of the cases of `every`, and a second fault soon after the first, most of the time in the repair |
 | `… -- others` | the same stories, and before every call one of 18 things that a person, a program, the clock or the network does. 450,000 cases |
 | `TALK=1 cargo run --release -p whole -- case <file>` | one case, step by step. `CALLS=1`: also every call to the system |
-| `python3 verify/whole/mistakes.py [seconds]` | puts 35 real mistakes back in, one at a time. Most are shown by a kept case at once; for the others, how long the search needs |
+| `python3 verify/whole/mistakes.py [seconds]` | puts 34 real mistakes back in, one at a time. Most are shown by a kept case at once; for the others, how long the search needs |
 
 ## How it works
 

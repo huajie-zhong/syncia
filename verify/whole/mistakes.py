@@ -22,11 +22,13 @@ ALL = [
     ("busy-round", "simulator", [(FOLDER, "        if self.running {\n            return [t.reopen, t.walk]", "        if false {\n            return [t.reopen, t.walk]")]),
     ("seen-by-checkpoint", "simulator", [(FOLDER, "        if place.open_rows() != self.left || check(place.new_rules(&self.left), &mut self.error)? {\n            self.timers.look = Some(now)", "        if false {\n            self.timers.look = Some(now)")]),
     ("denied-for-ever", "simulator", [(PLACE, "for path in std::mem::take(&mut self.denied) {", "for path in std::collections::BTreeSet::<Path>::new() {")]),
+    ("list-hides-damage", "simulator", [(PLACE, "if self.stale && !self.crashed {", "if self.stale {")]),
     ("silent-watcher", "simulator", [(PLACE, "        if marks.over {", "        if false {")]),
     ("no-answer", "simulator", [(FOLDER, "                self.out.push(Talk::Sums(want, first, sums.as_ref().map_or(None, |s| s.clone().flatten())));", "                if let Ok(Some(s)) = &sums {\n                    self.out.push(Talk::Sums(want, first, s.clone()))\n                }")]),
     ("old-version-shown", "simulator, twice", [(FOLDER, "left != self.left && (news || left.iter().any(|r| r.1.card.is_some()))", "left != self.left && news")]),
     ("question-for-shut-folder", "simulator", [("core/src/land.rs", "return Ok(if here == slot.base { Swap::Busy } else { Swap::Edited });", "let _ = here;\n                    return Ok(Swap::Edited);")]),
-    ("large-again-and-again", "simulator", [(FOLDER, "                self.timers.retry = Some(now + RETRY)\n", "                self.again = true\n")]),
+    # Not here: a large file that was received wrong is asked for again at once and not after 30 s. That ends by itself, because
+    # the sender hears of every change of its file, so the second try is right.
     ("other-folder-recorded", "simulator", [(PLACE, "self.still_there().and_then(|_| self.records.commit(change))", "self.records.commit(change)")]),
     ("rounds-while-in-use", "simulator", [(FOLDER, "!place.untold(None).is_empty() || place.open_rows() != self.left;", "news(place) || place.open_rows() != self.left;")]),
     ("unread-after-cut", "simulator", [(PLACE, "if let (true, At::Live(path), Err(e)) = (self.crashed, at, &r)", "if let (true, At::Live(path), Err(e)) = (false, at, &r)")]),
