@@ -478,7 +478,7 @@ fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
         n.quiet = true;
         n.fail = [false; 2];
         n.asleep = [None, None];
-        for l in 0..2 { while n.held.iter().any(|h| h.0 == l) { n.happen(Close { l }) } n.happen(Room { l }); n.happen(Front { l }); n.happen(Back { l }); n.happen(Tell { l }); computer(l, |c, now| { let shut: Vec<u64> = c.nodes.iter().filter(|x| x.1.mode == 0).map(|x| *x.0).collect(); for s in shut { let m = if c.dir(s).is_ok() { 0o755 } else { 0o644 }; c.own(s, true, now); c.rights(s, m, now).unwrap() } }) }
+        for l in 0..2 { while n.held.iter().any(|h| h.0 == l) { n.happen(Close { l }) } n.happen(Room { l }); computer(l, |c, now| { let shut: Vec<u64> = c.nodes.iter().filter(|x| x.1.mode == 0).map(|x| *x.0).collect(); for s in shut { let m = if c.dir(s).is_ok() { 0o755 } else { 0o644 }; c.own(s, true, now); c.rights(s, m, now).unwrap() } }); n.happen(Front { l }); n.happen(Back { l }); n.happen(Tell { l }); }
         for op in std::mem::take(&mut n.waits) { n.happen(op) }
         // A firewall and a slow network may stay as they are.
         let mut w = n.net.wires.borrow_mut();
