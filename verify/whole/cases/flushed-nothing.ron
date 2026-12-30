@@ -1,0 +1,1 @@
+(windows:(true,false),steps:[(119,Save(l:1,p:"a",how:Over)),(253,Shut(l:0,p:"a")),(4294967295,Power(l:1,names:5,blocks:7)),(4294967295,Save(l:0,p:"b",how:Over)),(4294967295,Power(l:0,names:5,blocks:2))],seed:1)
