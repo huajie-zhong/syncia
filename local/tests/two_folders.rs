@@ -654,6 +654,55 @@ fn rights_and_links() {
     }
 }
 
+/// Like `mklink /J`, which needs no rights, or a link on Linux.
+fn link(at: &File, to: &File) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([at, to]).output().unwrap().status.success())
+}
+/// A folder is moved to another place, and a link is left where it was. Its files are not deleted, wherever it leads.
+#[test]
+fn moved_behind_a_link() {
+    behind_a_link(true)
+}
+#[test]
+fn moved_behind_a_link_unwatched() {
+    behind_a_link(false)
+}
+fn behind_a_link(watched: bool) {
+    let mut p = Pair::new(false);
+    p.watched = watched;
+    for i in 0..5 {
+        p.save(0, &format!("d/in/{i}"), &format!("text {i}"))
+    }
+    p.save(0, "d/out", "beside it");
+    p.sync();
+    let all = p.files(1);
+    let at = p.laptops[0].root.join("d/in");
+    let other = p.laptops[0].root.with_file_name("another drive");
+    fs::rename(&at, &other).unwrap();
+    link(&at, &other);
+    p.sync();
+    assert_eq!(p.files(1), all, "the link leads to the files, watched {watched}");
+    // That drive is not there now.
+    fs::rename(&other, other.with_extension("gone")).unwrap();
+    println!("behind a link that leads nowhere: {:?}, {:?}", fs::File::open(at.join("1")).err(), fs::read_dir(&at).err());
+    p.save(1, "d/in/2", "changed on the other laptop");
+    p.save(0, "d/out", "this one still works");
+    p.sync();
+    let kept = |p: &Pair| p.files(1).into_iter().filter(|f| f.0.starts_with("d/in")).count();
+    assert_eq!((kept(&p), p.text(1, "d/out").as_deref()), (5, Some("this one still works")), "the link leads nowhere, watched {watched}");
+    fs::rename(other.with_extension("gone"), &other).unwrap();
+    // The person takes the files back.
+    fs::remove_dir(&at).or_else(|_| fs::remove_file(&at)).unwrap();
+    fs::rename(&other, &at).unwrap();
+    p.sync();
+    assert_eq!(p.files(0), p.files(1));
+    assert_eq!((p.files(1).len(), p.text(0, "d/in/2").as_deref()), (6, Some("changed on the other laptop")));
+    assert!(p.cards().is_empty(), "{:?}", p.cards())
+ }
+
 /// Whole folders come, go and move, and only events say so.
 #[test]
 fn moved_folders() {
