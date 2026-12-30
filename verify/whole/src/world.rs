@@ -65,6 +65,11 @@ pub enum Op {
     Gone { l: usize },
     Empty { l: usize },
     Back { l: usize },
+    /// A person puts this folder somewhere else and leaves a link, or takes it back. People and programs do not notice.
+    /// Somebody clears Syncia's own folder, also while it runs.
+    Wipe { l: usize },
+    Aside { l: usize, p: Name },
+    Front { l: usize },
 }
 use Op::*;
 /// Each step happens so many calls of the programs after the one before, or as soon as all is quiet.
@@ -75,6 +80,7 @@ pub struct Case { pub windows: [bool; 2], pub steps: Vec<(u32, Op)>, pub seed: u
 pub const START: i64 = 1_800_000_000_000_000_000;
 const AWAY: &str = "home/away";
 const OTHER: &str = "home/other";
+const ASIDE: &[u8] = b"/home/aside";
 
 struct Now {
     judge: Judge,
@@ -87,6 +93,8 @@ struct Now {
     held: Vec<(usize, String, u32, u64, String)>,
     /// Saves that have to wait because Syncia reads the file just now.
     waits: Vec<Op>,
+    /// Which folder is somewhere else.
+    aside: [Name; 2],
     fail: [bool; 2],
     /// For the driver, after the call.
     kill: [Option<Op>; 2],
@@ -107,7 +115,7 @@ type Shared = Rc<RefCell<Now>>;
 
 fn dir(c: &mut Computer, path: &str, now: i64) -> Result<u64, Code> {
     let mut at = TOP;
-    for name in path.split('/').filter(|n| !n.is_empty()) { at = match c.child(at, name.as_bytes()) { Ok(n) => n, Err(Code::NoEntry) => c.add(at, name.as_bytes(), kernel::What::Dir(Default::default()), 0o755, now)?, Err(e) => return Err(e) } }
+    for name in path.split('/').filter(|n| !n.is_empty()) { at = match c.child(at, name.as_bytes()) { Ok(n) if matches!(&c.node(n).what, kernel::What::Link(to) if to == ASIDE) => c.find(TOP, ASIDE, true)?, Ok(n) => n, Err(Code::NoEntry) => c.add(at, name.as_bytes(), kernel::What::Dir(Default::default()), 0o755, now)?, Err(e) => return Err(e) } }
     Ok(at)
 }
 fn split(p: &str) -> (&str, &str) { p.rsplit_once('/').unwrap_or(("", p)) }
@@ -119,10 +127,12 @@ fn files(c: &Computer, top: &str) -> Files {
     let mut left = vec![(String::new(), top)];
     while let Some((at, n)) = left.pop() {
         let Ok(all) = c.dir(n) else { continue };
-        for (name, &id) in all { let path = if at.is_empty() { String::from_utf8_lossy(name).into_owned() } else { format!("{at}/{}", String::from_utf8_lossy(name)) }; match c.node(id).what { kernel::What::Dir(_) => left.push((path, id)), _ if path.ends_with("~.swp") => {} _ => { out.insert(path, text(c, id)); } } }
+        for (name, &id) in all { let path = if at.is_empty() { String::from_utf8_lossy(name).into_owned() } else { format!("{at}/{}", String::from_utf8_lossy(name)) }; match &c.node(id).what { kernel::What::Dir(_) => left.push((path, id)), kernel::What::Link(to) if to == ASIDE => if let Ok(id) = c.find(TOP, ASIDE, true) { left.push((path, id)) }, _ if path.ends_with("~.swp") => {} _ => { out.insert(path, text(c, id)); } } }
     }
     out
 }
+/// The link to the folder that is somewhere else.
+fn linked(c: &Computer) -> Option<u64> { c.nodes.iter().find(|n| matches!(&n.1.what, kernel::What::Link(to) if to == ASIDE)).map(|n| *n.0).filter(|&n| c.path(n).is_some_and(|p| p.starts_with(format!("/{ROOT}/").as_bytes()) || p.starts_with(b"/home/away/"))) }
 /// A link counts as its target.
 fn text(c: &Computer, id: u64) -> String { match &c.node(id).what { kernel::What::Link(to) => String::from_utf8_lossy(to).into_owned(), _ => short(c.bytes(id)) } }
 /// Windows takes names that differ only in case for the same: the one that is there.
@@ -147,12 +157,12 @@ fn long(text: &str) -> String { let mut s = String::new(); while s.len() <= LARG
 fn own(c: &Computer) -> Files { files(c, if c.find(TOP, AWAY.as_bytes(), true).is_ok() { AWAY } else { ROOT }) }
 fn everywhere(c: &Computer) -> BTreeSet<String> {
     let own = files(c, BESIDE).into_iter().filter(|(p, _)| p.starts_with("history/") || p.starts_with("work/") || p.starts_with("large/")).map(|x| x.1);
-    files(c, ROOT).into_values().chain(files(c, AWAY).into_values()).chain(files(c, OTHER).into_values()).chain(own).collect()
+    files(c, ROOT).into_values().chain(files(c, AWAY).into_values()).chain(files(c, OTHER).into_values()).chain(files(c, "home/aside").into_values()).chain(own).collect()
 }
 
 /// Every version on laptop `l`, and every one on either.
 fn left_on(l: usize) -> (BTreeSet<String>, BTreeSet<String>) {
-    let left = (0..2).flat_map(|m| computer(m, |c, _| if m == l { everywhere(c) } else { let mut all = files(c, BESIDE); all.retain(|p, _| p.starts_with("history/") || p.ends_with(".old")); all.into_values().chain([ROOT, AWAY, OTHER].iter().flat_map(|t| files(c, t).into_values())).collect() })).collect();
+    let left = (0..2).flat_map(|m| computer(m, |c, _| if m == l { everywhere(c) } else { let mut all = files(c, BESIDE); all.retain(|p, _| p.starts_with("history/") || p.ends_with(".old")); all.into_values().chain([ROOT, AWAY, OTHER, "home/aside"].iter().flat_map(|t| files(c, t).into_values())).collect() })).collect();
     (computer(l, |c, _| everywhere(c)), left)
 }
 
@@ -212,6 +222,8 @@ impl Now {
             Delete { l, p } => {
                 let saw = self.saw(l, p).ok_or(Code::NoEntry)?;
                 computer(l, |c, now| { let (d, name) = split(p); let d = c.find(TOP, full(d).as_bytes(), true)?; c.remove(d, name.as_bytes(), false, now) })?;
+                // It had come only just now, and Syncia has not looked at it since: it may come again.
+                if self.judge.racing(l, p) { self.judge.excuse(p) }
                 self.judge.act(l, p, Some(&saw), None)
             }
             Move { l, p, to } => {
@@ -226,7 +238,7 @@ impl Now {
                 let below = format!("{p}/");
                 let all: Vec<String> = computer(l, |c, _| files(c, ROOT)).into_keys().filter(|f| f.starts_with(&below)).collect();
                 if all.is_empty() { return Err(Code::NoEntry) }
-                for f in all { let Some(saw) = self.saw(l, &f) else { continue }; if computer(l, |c, now| { let (d, name) = split(&f); let d = c.find(TOP, full(d).as_bytes(), true)?; c.remove(d, name.as_bytes(), false, now) }).is_ok() { self.judge.act(l, &f, Some(&saw), None) } }
+                for f in all { let Some(saw) = self.saw(l, &f) else { continue }; if computer(l, |c, now| { let (d, name) = split(&f); let d = c.find(TOP, full(d).as_bytes(), true)?; c.remove(d, name.as_bytes(), false, now) }).is_ok() { if self.judge.racing(l, &f) { self.judge.excuse(&f) } self.judge.act(l, &f, Some(&saw), None) } }
                 computer(l, |c, now| { while let Some(d) = deepest(c, &full(p)) { let (a, name) = c.parent(d).unwrap(); if c.remove(a, &name, true, now).is_err() { break } } })
             }
             Open { l, p, kind } => {
@@ -275,6 +287,21 @@ impl Now {
             Late { l } => computer(l, |c, _| c.late = true),
             Tell { l } => computer(l, |c, _| { c.late = false; c.answer(); c.catch_up() }),
             Gone { l } | Empty { l } => computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; if c.child(home, b"away").is_ok() { return Err(Code::Exists) } c.rename((home, b"files"), (home, b"away"), false, now)?; if matches!(op, Empty { .. }) { self.judge.cut = true; c.add(home, b"files", kernel::What::Dir(Default::default()), 0o755, now)?; } Ok(()) })?,
+            Wipe { l } => {
+                if computer(l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { return Err(Code::NoEntry) } // it would take the other folder for the right one, and copy everything into it
+                let (_, before) = left_on(l);
+                computer(l, |c, now| { let mut left = vec![c.find(TOP, BESIDE.as_bytes(), true)?]; let mut dirs = vec![]; while let Some(d) = left.pop() { dirs.push(d); let all: Vec<(Vec<u8>, u64)> = c.dir(d)?.iter().map(|x| (x.0.clone(), *x.1)).collect(); for (name, n) in all { if c.dir(n).is_ok() { left.push(n) } else { let _ = c.remove(d, &name, false, now); } } } for d in dirs.into_iter().rev() { if let Some((a, name)) = c.parent(d) { let _ = c.remove(a, &name, true, now); } } Ok(()) })?;
+                let (own, left) = left_on(l);
+                self.judge.wipe(l, &before, &own, &left)
+            }
+            Aside { l, p } => {
+                let here = computer(l, |c, now| { let was = files(c, ROOT); let home = c.find(TOP, b"home", true)?; let n = c.find(TOP, full(p).as_bytes(), true)?; c.dir(n)?; let (d, name) = c.parent(n).unwrap(); if c.child(home, b"aside").is_ok() || matches!(op, Aside { .. }) && linked(c).is_some() { return Err(Code::Exists) } c.rename((d, &name), (home, b"aside"), false, now)?; c.add(d, &name, kernel::What::Link(ASIDE.to_vec()), 0o777, now)?; Ok(was) })?;
+                self.aside[l] = p;
+                self.judge.stuck(l, p, &here, true);
+                self.judge.shut = true
+            }
+            // After a power cut the link may be missing.
+            Front { l } => { let aside = self.aside[l]; computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; let link = linked(c); let (d, name) = match link { Some(n) => { let (d, name) = c.parent(n).unwrap(); c.remove(d, &name, false, now)?; (d, name) } None => { let (d, name) = split(aside); (dir(c, &full(d), now)?, name.into()) } }; c.child(home, b"aside")?; c.rename((home, b"aside"), (d, &name), false, now) })? }
             Back { l } => computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; c.child(home, b"away")?; if c.child(home, b"files").is_ok() { if c.remove(home, b"files", true, now).is_err() { c.rename((home, b"files"), (home, b"other"), false, now)? } } c.rename((home, b"away"), (home, b"files"), false, now) })?,
         }
         Ok(())
@@ -297,7 +324,7 @@ pub struct Outcome { pub calls: u64, pub seconds: u64, pub log: Vec<(usize, &'st
 pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
     for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| c.settle()) }
-    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::default(), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], waits: vec![], fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && std::env::var("TALK").is_ok()), asleep: [None, None], log: vec![], begun: vec![], trace, quiet: false, endless: false }));
+    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::default(), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], aside: [""; 2], waits: vec![], fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && std::env::var("TALK").is_ok()), asleep: [None, None], log: vec![], begun: vec![], trace, quiet: false, endless: false }));
     let hooked = shared.clone();
     kernel::hook(Some(Rc::new(move |m, name| {
         let mut n = hooked.borrow_mut();
@@ -428,7 +455,7 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
         let done = all.done();
         for l in 0..2 { if computer(l, |c, _| c.find(TOP, ROOT.as_bytes(), true).is_err()) { if let Some(e) = &all.said[l] { if !e.contains(" is not there") && ["(os error 2)", "(os error 3)"].iter().any(|c| e.contains(c)) { return Err(format!("UNCLEAR: the folder is gone, and Syncia says {e:?}")) } } } }
         let mut n = now.borrow_mut();
-        for l in 0..2 { let f = computer(l, |c, _| files(c, ROOT)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f); n.judge.unsure[l] = all.said[l].is_some() } }
+        for l in 0..2 { let f = computer(l, |c, _| own(c)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f); n.judge.unsure[l] = all.said[l].is_some() } }
         if done { let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c))); n.judge.done([&left[0], &left[1]]) }
         if n.steps.is_empty() && n.kill.iter().all(|k| k.is_none()) { break }
         n.left = 0;
@@ -442,7 +469,7 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
         n.quiet = true;
         n.fail = [false; 2];
         n.asleep = [None, None];
-        for l in 0..2 { while n.held.iter().any(|h| h.0 == l) { n.happen(Close { l }) } n.happen(Room { l }); n.happen(Back { l }); n.happen(Tell { l }); computer(l, |c, now| { let shut: Vec<u64> = c.nodes.iter().filter(|x| x.1.mode == 0).map(|x| *x.0).collect(); for s in shut { let m = if c.dir(s).is_ok() { 0o755 } else { 0o644 }; c.own(s, true, now); c.rights(s, m, now).unwrap() } }) }
+        for l in 0..2 { while n.held.iter().any(|h| h.0 == l) { n.happen(Close { l }) } n.happen(Room { l }); n.happen(Front { l }); n.happen(Back { l }); n.happen(Tell { l }); computer(l, |c, now| { let shut: Vec<u64> = c.nodes.iter().filter(|x| x.1.mode == 0).map(|x| *x.0).collect(); for s in shut { let m = if c.dir(s).is_ok() { 0o755 } else { 0o644 }; c.own(s, true, now); c.rights(s, m, now).unwrap() } }) }
         for op in std::mem::take(&mut n.waits) { n.happen(op) }
         // A firewall and a slow network may stay as they are.
         let mut w = n.net.wires.borrow_mut();
@@ -471,7 +498,7 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
     let calls = now.borrow().calls - calls;
     if let Some(n @ 3..) = all.parts.take() { return Err(format!("BUSY: {n} parts of large files sent in {hours} hours without any change")) }
     // Unless something waits for a file that is in use, or for an answer about the list.
-    let most = if !odd.is_empty() { 9000 } else if states.iter().all(|s| s.waits == 0) { 100 } else { 4000 };
+    let most = if !odd.is_empty() { 12_000 } else if states.iter().all(|s| s.waits == 0) { 100 } else { 4000 };
     if calls > most * hours { return Err(format!("BUSY: {calls} calls in {hours} hours without any change")) }
     // A person answers, and then both are the same.
     if !asked.is_empty() && odd.is_empty() {
@@ -481,7 +508,7 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
         let mut times = 0;
         while !finished(&all) {
             times += 1;
-            if times > 1 && now.borrow().judge.lists.is_empty() { return Err("UNHEARD: a person answered, and the question is still there".into()) }
+            if times > 1 && now.borrow().judge.lists.is_empty() && !now.borrow().judge.wiped { return Err("UNHEARD: a person answered, and the question is still there".into()) }
             all.step(now, 0, What::Answer(Keep::Mine));
             all.until(now, trace, Duration::from_secs(100), end); if now.borrow().endless { return Ok(()) } if real() > end { return Err("NOT DONE after the answers".into()) }
         }

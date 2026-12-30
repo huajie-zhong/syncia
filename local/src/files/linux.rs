@@ -95,10 +95,10 @@ impl Tree {
         Ok([s.stx_ino.to_le_bytes(), s.stx_btime.tv_sec.to_le_bytes(), (s.stx_btime.tv_nsec as u64).to_le_bytes()].concat())
     }
     pub fn device(&self) -> Result<u64> {
-        Ok(self.device)
+        Ok(fstat(&self.top)?.st_dev)
     }
-    /// `make`: missing folders are made. `None`: there is no such folder, or a file has the name of one. A folder on another
-    /// disk, or behind a link that leads out of this tree, is an error.
+    /// `make`: missing folders are made. `None`: there is no such folder, or a file has the name of one. An error if the
+    /// name is a link that leads out of this tree, or if another disk is there: what was in it is not gone.
     fn dir(&mut self, path: &[u8], make: bool) -> Result<Option<OwnedFd>> {
         if !path.is_empty() && !usable(path) {
             return Ok(None);
@@ -117,12 +117,13 @@ impl Tree {
                 }
                 other => other,
             };
-            match next {
-                Ok(next) if fstat(&next)?.st_dev == self.device => dir = next,
-                Ok(_) => return Err(Error::elsewhere()),
-                Err(Errno::NOTDIR | Errno::LOOP) if leaves(&dir, name, &path[..done])? => return Err(Error::elsewhere()),
-                Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => return Ok(None),
-                Err(e) => return Err(e.into()),
+            match found(next)? {
+                Some(next) => dir = next,
+                None if leaves(&dir, name, &path[..done])? => return Err(Error::elsewhere()),
+                None => return Ok(None),
+            }
+            if fstat(&dir)?.st_dev != self.device {
+                return Err(Error::elsewhere());
             }
             done += name.len() + (done > 0) as usize
         }
@@ -298,12 +299,13 @@ impl Tree {
     pub fn list(&mut self, path: &[u8], skip: impl Fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>> {
         let mut out = vec![];
         let mut left = vec![path.to_vec()];
-        while let Some(path) = left.pop() {
-            let dir = match self.dir(&path, false) {
+        while let Some(at) = left.pop() {
+            let dir = match self.dir(&at, false) {
                 Ok(Some(dir)) => dir,
                 Ok(None) => continue,
+                Err(e) if e.elsewhere && at == path => continue,
                 Err(e) if e.one_file => {
-                    self.unread.insert(path);
+                    self.unread.insert(at); // also another disk, so that somebody knows that it is not synced
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -311,7 +313,7 @@ impl Tree {
             let entries = match Dir::read_from(&dir) {
                 // It can be listed, but not entered.
                 Err(Errno::ACCESS | Errno::PERM) => {
-                    self.unread.insert(path);
+                    self.unread.insert(at);
                     continue;
                 }
                 entries => entries?,
@@ -322,7 +324,7 @@ impl Tree {
                 if name == b"." || name == b".." || ignored(name) {
                     continue;
                 }
-                let full = if path.is_empty() { name.to_vec() } else { [&path[..], b"/", name].concat() };
+                let full = if at.is_empty() { name.to_vec() } else { [&at[..], b"/", name].concat() };
                 let kind = match entry.file_type() {
                     FileType::Unknown => found(statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW))?.map_or(FileType::Unknown, |s| FileType::from_raw_mode(s.st_mode)),
                     kind => kind,

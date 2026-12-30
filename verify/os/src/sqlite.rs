@@ -39,6 +39,7 @@ unsafe extern "C" fn open(_: *mut sqlite3_vfs, at: *const c_char, f: *mut sqlite
     let f = f as *mut Open;
     (*f).base.pMethods = std::ptr::null();
     let mut o = File::options();
+    o.share = 3; // on Windows nobody can delete it while it is open
     match o.read(true).write(flags & SQLITE_OPEN_READWRITE != 0).create(flags & SQLITE_OPEN_CREATE != 0).open(name(at)) {
         Err(_) => SQLITE_CANTOPEN,
         Ok(file) => {

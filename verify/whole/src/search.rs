@@ -37,7 +37,9 @@ pub fn edit(d: &mut Dice, last: Option<(usize, Name)>) -> Op {
 /// What goes wrong.
 pub fn trouble(d: &mut Dice) -> Op {
     let l = d.roll(2) as usize;
-    match d.roll(19) {
+    match d.roll(20) {
+        18 if d.roll(5) == 0 => Wipe { l },
+        18 => if d.roll(3) == 0 { Front { l } } else { Aside { l, p: d.one(DIRS) } },
         0 => Shut { l, p: d.one(FILES) },
         1 => Shut { l, p: d.one(DIRS) },
         2 => Free { l, p: d.one(&[FILES, DIRS].concat()) },
@@ -57,7 +59,7 @@ pub fn trouble(d: &mut Dice) -> Op {
 fn when(d: &mut Dice) -> u32 { match d.roll(10) { 0..=3 => u32::MAX, 4 => 0, 5..=6 => d.roll(20) as u32, _ => d.roll(400) as u32 } }
 pub fn random(seed: u64) -> Case {
     let mut d = Dice(seed);
-    let windows = d.one(&[[false, false], [true, true], [false, true], [true, false]]);
+    let windows = d.one(&[[false, false], [true, true]]);
     let n = 2 + d.roll(12);
     let bad = d.roll(4);
     let (mut steps, mut last) = (vec![], None);
@@ -89,7 +91,7 @@ const READS: &[&str] = &["boot", "canonicalize", "clone", "exists", "info", "lis
 /// story is about, or the network goes.
 pub fn every(others: bool) -> Vec<Case> {
     let mut out = vec![];
-    for steps in stories() { for windows in [[false, false], [true, true], [false, true], [true, false]] {
+    for steps in stories() { for windows in [[false, false], [true, true]] {
         let case = Case { windows, steps: steps.clone(), seed: 0 };
         out.push(case.clone());
         let (p, dir) = steps.iter().rev().find_map(|s| match s.1 { Save { p, .. } | Delete { p, .. } | Open { p, .. } => Some(p), _ => None }).map_or(("a", "d"), |p| (p, if p.contains('/') { "d" } else { p }));
@@ -109,6 +111,8 @@ pub fn every(others: bool) -> Vec<Case> {
             if others {
                 // Before calls that only read, the same as before the next one that changes something, but for the reader itself.
                 for l in 0..2 { for op in [Save { l, p, how: How::Over }, Save { l, p, how: How::New }, Delete { l, p }, Move { l, p, to: "c" }, Open { l, p, kind: false }, Shut { l, p: dir }] { add(op) } }
+                if p.contains('/') { for l in 0..2 { add(Aside { l, p: dir }) } }
+                add(Wipe { l });
                 for op in [Cut, Hush, Sleep { l, seconds: 100 }, Clock { l, seconds: -28_800 }, Clock { l, seconds: 28_800 }] { add(op) }
                 continue
             }

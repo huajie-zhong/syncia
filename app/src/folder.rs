@@ -86,6 +86,8 @@ pub struct Question {
     pub path: Path,
     pub here: Version,
     pub there: Version,
+    /// So many versions that were in neither place when the question came up are in the history only.
+    pub lost: usize,
     pub answered: bool,
 }
 
@@ -466,7 +468,7 @@ impl Folder {
         let question = |(path, row): (Path, Row)| {
             let there = row.card?;
             let answered = row.choice.is_some() || given.contains(&path);
-            Some(Question { path, here: row.here(), there, answered })
+            Some(Question { path, here: row.here(), there, lost: row.lost.len(), answered })
         };
         place.open_rows().into_iter().filter_map(question).collect()
     }

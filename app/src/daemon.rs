@@ -68,12 +68,15 @@ pub struct Shown {
     pub path: String,
     pub here: Option<String>,
     pub there: Option<String>,
+    /// So many more versions, which nobody saw before they were replaced, are in the history.
+    #[serde(default)]
+    pub lost: usize,
     pub answered: bool,
 }
 impl Shown {
     fn new(q: &Question) -> Self {
         let short = |v: syncia_core::Version| v.map(|h| h.0[..8].iter().map(|b| format!("{b:02x}")).collect());
-        Shown { path: String::from_utf8_lossy(q.path.bytes()).into(), here: short(q.here), there: short(q.there), answered: q.answered }
+        Shown { path: String::from_utf8_lossy(q.path.bytes()).into(), here: short(q.here), there: short(q.there), lost: q.lost, answered: q.answered }
     }
 }
 
@@ -81,6 +84,13 @@ impl Shown {
 pub fn run(home: &File, port: Option<u16>) -> io::Result<()> {
     let why = home.join("stopped");
     let _ = std::fs::remove_file(&why);
+    // One thread that is gone would leave a folder that is never synced again, and nobody would know.
+    let (tell, before) = (why.clone(), std::panic::take_hook());
+    std::panic::set_hook(Box::new(move |p| {
+        let _ = std::fs::write(&tell, format!("a mistake in Syncia: {p}"));
+        before(p);
+        std::process::exit(101)
+    }));
     run_until(home, port).inspect_err(|e| drop(std::fs::write(why, e.to_string())))
 }
 /// Why it is not running, as far as it knew.
@@ -325,6 +335,7 @@ pub fn ask<T: serde::de::DeserializeOwned>(home: &File, ask: &Ask) -> io::Result
 /// get their first common checkpoint: if records are lost later, nothing may look like new.
 pub fn prepare(config: &FolderConfig, key: &link::Key) -> io::Result<()> {
     std::fs::create_dir_all(&config.root)?;
+    syncia_local::fits(&config.root).map_err(io::Error::other)?;
     let mut place = Place::adopt(&config.root, &config.side, Options::default()).map_err(io::Error::other)?;
     if place.head().point.is_none() {
         place.pair(config.first(key)).map_err(io::Error::other)?

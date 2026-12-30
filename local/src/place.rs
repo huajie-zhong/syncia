@@ -117,7 +117,9 @@ impl Place {
         if another && !adopt {
             return Err(Error::new(format!("{} is not the folder that was synced before, so nothing in it is synced or deleted. If it is the right one: `syncia remove` and `syncia add`", root.display())));
         }
-        let records = match known.filter(|_| !another) {
+        // Somebody may have deleted what Windows let go while Syncia ran. Records alone do not say what was unfinished.
+        let whole = fs::exists(&file)?;
+        let records = match known.filter(|_| whole && !another) {
             Some(records) => records,
             None => {
                 for name in ["records.db", "records.db-wal", "records.db-shm"] {
@@ -274,10 +276,12 @@ impl Place {
     /// error must never look like a deletion. Any other such file is as good as none.
     fn answer<T>(&mut self, at: &At, r: Result<T>, before: impl FnOnce(Option<Seen>) -> T) -> Res<T> {
         let r = match (r, at) {
-            (Err(e), At::Live(path)) if e.one_file => {
-                self.denied.insert(path.clone());
-                self.records.row(path).map(|row| before(row.seen))
-            }
+            (Err(e), At::Live(path)) if e.one_file => self.records.row(path).map(|row| {
+                if !e.elsewhere || row.seen.is_some() {
+                    self.denied.insert(path.clone());
+                }
+                before(row.seen)
+            }),
             (Err(e), _) if e.one_file => Ok(before(None)),
             (r, _) => r,
         };

@@ -237,7 +237,9 @@ fn show(status: &Status) -> u8 {
             (_, None) => "gone on the other laptop, but not here. `there` deletes, `here` brings back",
             _ => "changed on both laptops. Which one stays?",
         };
-        println!("{:3}. {folder}: {} {what}: syncia answer {} here|there", n + 1, which(&q), n + 1)
+        let lost: usize = q.iter().map(|q| q.lost).sum();
+        let more = if lost == 0 { String::new() } else { format!(" ({lost} more in the history)") };
+        println!("{:3}. {folder}: {}{more} {what}: syncia answer {} here|there", n + 1, which(&q), n + 1)
     }
     code
 }
