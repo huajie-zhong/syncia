@@ -62,6 +62,8 @@ function Press($name) {
   Until "the button '$name'" { $b = Find $name; $b -and $b.Current.IsEnabled }
   (Find $name).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
+# While a file is replaced it is not there for a moment.
+function Text($at) { Get-Content $at -ErrorAction SilentlyContinue }
 $name = [Net.Dns]::GetHostName()
 $text = "$($roots[0])\a.txt", "$($roots[1])\a.txt"
 try {
@@ -107,18 +109,18 @@ try {
   Start-Sleep 2
   Picture 'asks'
   Press "Keep this one, $name"
-  Until 'the answer counts' { (Get-Content $text[0]) -eq 'the other one' }
+  Until 'the answer counts' { (Text $text[0]) -eq 'the other one' }
   Until 'safe after the answer' { Find 'Safe to switch' }
 
   # The version that lost comes back.
-  Until 'it is in the old versions' { Get-ChildItem -Recurse -File "$top\one\.syncia\notes\history" -ErrorAction SilentlyContinue | Where-Object { (Get-Content $_.FullName) -eq 'mine' } } 90
+  Until 'it is in the old versions' { Get-ChildItem -Recurse -File "$top\one\.syncia\notes\history" -ErrorAction SilentlyContinue | Where-Object { (Text $_.FullName) -eq 'mine' } } 90
   Press 'a.txt, notes'
   Until 'its old versions' { Like 'Bring this one back' }
   Picture 'old'
   Press (Like 'Bring this one back').Current.Name
-  Until 'it is restored on both' { (Get-Content $text[1]) -and (Get-Content $text[1]) -ne 'the other one' }
+  Until 'it is restored on both' { $t = Text $text[1]; $t -and $t -ne 'the other one' }
   Press 'Undo'
-  Until 'and undone on both' { (Get-Content $text[1]) -eq 'the other one' }
+  Until 'and undone on both' { (Text $text[1]) -eq 'the other one' }
   Until 'safe after that' { Find 'Safe to switch' }
 
   # What it costs while nothing happens.
