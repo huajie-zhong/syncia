@@ -245,7 +245,7 @@ fn one(seed: u64, lists: bool) {
             w.save(l, ".synciaignore", LISTS[dice.roll(6) as usize].0)
         }
         let path = ["a", "b/c", "b/d", "e/f/g"][dice.roll(4) as usize];
-        match dice.roll(11) {
+        match dice.roll(12) {
             0..3 => {
                 w.files(l).get(path).map(|old| saved.remove(old));
                 w.save(l, path, &format!("{seed}.{i}"));
@@ -266,6 +266,7 @@ fn one(seed: u64, lists: bool) {
             7 => w.step(l, Event::Now),
             8 => w.deliver(dice.roll(12)),
             9 => w.folders[l].questions().into_iter().for_each(|q| q.there.into_iter().for_each(|h| w.step(l, Event::Show(q.path.clone(), h)))),
+            10 => w.step(l, Event::Seen),
             _ => w.wait(Duration::from_millis(dice.roll(9000))),
         }
     }

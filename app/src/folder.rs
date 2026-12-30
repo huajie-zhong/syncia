@@ -78,6 +78,8 @@ pub enum Event {
     Up(u32),
     Down,
     Peer(Talk),
+    /// A person looks at the list of files, which should have what was saved while the other laptop is away.
+    Seen,
     /// A person wants it now.
     Now,
     /// What a person was shown, and which version they want.
@@ -143,6 +145,8 @@ pub struct Folder {
     fetch: BTreeMap<Path, Fetch>,
     /// The version that a person wants to see, and the answer.
     shown: Option<(Path, Hash, Option<Option<Saved>>)>,
+    /// After `Event::Seen`: the next look is done also without the other laptop.
+    seen: bool,
     timers: Timers,
     said: Option<State>,
     /// What the other laptop said last on this connection.
@@ -155,7 +159,7 @@ impl Folder {
     /// `Event::Changed`.
     pub fn new(root: PathBuf, side: PathBuf, me: Side, options: Options, told: impl Fn() -> Box<dyn Fn() + Send> + Send + 'static) -> Self {
         let timers = Timers { reopen: Some(Time::ZERO), ..Timers::default() };
-        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), shown: None, timers, said: None, theirs: None, out: vec![] }
+        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), shown: None, seen: false, timers, said: None, theirs: None, out: vec![] }
     }
     /// When `Tick` is due.
     pub fn next(&self) -> Option<Time> {
@@ -163,8 +167,8 @@ impl Folder {
         if self.running {
             return [t.reopen, t.walk].into_iter().flatten().min(); // `tick` leaves the others until the round has ended
         }
-        // While the other laptop is away no file is read. All of it waits until it is back.
-        [t.look.filter(|_| self.link.is_some()), t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day].into_iter().flatten().min()
+        // While the other laptop is away no file is read, unless a person looks. All of it waits until it is back.
+        [t.look.filter(|_| self.link.is_some() || self.seen), t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day].into_iter().flatten().min()
     }
     /// Returns what to send.
     pub fn step(&mut self, now: Time, event: Event) -> Vec<Talk> {
@@ -229,6 +233,7 @@ impl Folder {
                     self.timers.reopen = Some(now)
                 }
             }
+            Event::Seen => self.seen = self.link.is_none() && self.timers.since.is_some(),
             Event::Answer(questions, keep) => self.answers.push((questions, keep)),
             Event::Show(path, hash) if self.link.is_some() => {
                 self.out.push(Talk::AskVersion(path.clone(), hash));
@@ -275,7 +280,8 @@ impl Folder {
             let answers: Vec<_> = questions.into_iter().filter(same).map(|q| (q.path, keep)).collect();
             self.again |= engine.choose_all(place, &answers)?
         }
-        if self.link.is_some() && due(&mut self.timers.look) {
+        if (self.link.is_some() || self.seen) && due(&mut self.timers.look) {
+            self.seen = false;
             self.timers.since = None;
             engine.notice(place)?;
             // What the last round left open waits for `retry`, or this would go on for as long as a file is in use.

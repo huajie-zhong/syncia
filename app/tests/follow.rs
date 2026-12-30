@@ -71,8 +71,12 @@ fn follow() {
     for i in 0..2 {
         fs::write(dir.path().join(format!("laptop{i}/a/f")), format!("same\nfrom {i}\n")).unwrap()
     }
-    until("it is seen", &|s| s.folders[0].here.open == 1);
-    assert!(!recent(None)[0].same);
+    // Without the other laptop files are looked at only for a person who wants to see them.
+    let begin = Instant::now();
+    while recent(None)[0].same {
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(50))
+    }
     let two = start(1);
     let s = until("a question", &|s| s.connected && !s.folders[0].questions.is_empty() && !s.folders[0].here.busy);
     let ask = || daemon::ask::<Compared>(&home, &Ask::Compare("a".into(), s.folders[0].questions[0].clone())).unwrap().unwrap();

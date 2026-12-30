@@ -104,7 +104,10 @@ fn headline(status: &Status, cards: &[Card], [to, from]: [u32; 2], clock: impl F
     if !status.connected {
         // Only what this laptop knows: what was done on the other one since then may be anything.
         let had = status.same.map(|at| format!("Both had the same files at {}.", clock(at)));
+        // It has not looked at everything yet that was saved here.
+        let busy = status.folders.iter().any(|f| f.here.busy);
         let detail = match (to, had) {
+            _ if busy => "What you changed goes over when it is back.".into(),
             (0, Some(had)) => format!("{had} What was done there since then isn't here."),
             (0, None) => "Open it on the same Wi-Fi.".into(),
             (n, _) => format!("{} over when it is back.", count(n as usize, "file goes", "files go")),
@@ -293,6 +296,8 @@ mod tests {
         s.other = Some("Aria".into());
         s.folders[0].here.open = 3;
         assert_eq!((&*at(&s).headline, &*at(&s).detail), ("Aria is away", "3 files go over when it is back."));
+        s.folders[0].here.busy = true;
+        assert_eq!(at(&s).detail, "What you changed goes over when it is back.");
         s.connected = true;
         s.folders[0].denied = vec!["db".into()];
         assert_eq!(at(&s).headline, "Safe, except for one file");

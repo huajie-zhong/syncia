@@ -359,6 +359,7 @@ fn control(known: &Arc<Known>) -> io::Result<()> {
                     return Ok(true);
                 }
                 Ask::Recent(find, most, only) => {
+                    rooms.iter().for_each(|r| drop(r.to.send(Do::Event(Event::Seen))));
                     let find = find.to_lowercase();
                     let mut files: Vec<File> = rooms.iter().filter(|r| only.as_ref().is_none_or(|o| *o == r.config.name)).flat_map(|room| {
                         let (folder, find) = (room.config.name.clone(), find.clone());
