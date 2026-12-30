@@ -130,17 +130,19 @@ pub fn every(others: bool, seed: u64) -> (Vec<Case>, Vec<(usize, Case)>) {
             }
             add([at64, 0, 0, 0], Fail { l }, None);
             if changes[at] {
-                add([disk[0], disk[1], 0, 0], Kill { l }, None);
+                // After the last call of a step the program still sends what it has to say.
+                let ends = o.marks.get(at + 1).is_none_or(|m| m.0.turn != mark.turn) as u64;
+                add([disk[0], disk[1], 0, ends], Kill { l }, None);
                 for (i, (names, blocks)) in CUTS.into_iter().enumerate() {
                     // The first of these six that leaves this disk.
                     let i = cuts[..i].iter().position(|c| *c == cuts[i]).unwrap_or(i);
-                    if CUTS[i] == (names, blocks) { add([cuts[i], mark.seen, 0, 0], Power { l, names, blocks }, None) }
+                    if CUTS[i] == (names, blocks) { add([cuts[i], mark.seen, 0, ends], Power { l, names, blocks }, None) }
                 }
                 // The next run does not know what this one wrote, and says that all is done. Then the power fails.
-                add([disk[0], disk[1], cuts[4], 0], Restart { l }, Some(Power { l, names: 8, blocks: 0 }));
+                add([disk[0], disk[1], cuts[4], ends], Restart { l }, Some(Power { l, names: 8, blocks: 0 }));
                 for (names, blocks, i) in [(8, 0, 4), (0, 8, 1)] {
                     add([at64, 0, 0, 0], Fail { l }, Some(Power { l, names, blocks }));
-                    add([disk[0], disk[1], cuts[i], 0], Kill { l }, Some(Power { l, names, blocks }))
+                    add([disk[0], disk[1], cuts[i], ends], Kill { l }, Some(Power { l, names, blocks }))
                 }
             }
         }

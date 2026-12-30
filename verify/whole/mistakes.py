@@ -52,6 +52,13 @@ ALL = [
     ("pack-not-flushed", "planted: real power cuts showed it", [(PLACE, "self.keep_error(large.and_then(|_| self.packs.flush()))", "self.keep_error(large)")]),
     ("log-not-safe", "simulator: SQLite moves its log into the database after a single flush", [("local/src/records.rs", 'db.pragma_update(None, "wal_autocheckpoint", 0)?;', 'db.pragma_update(None, "wal_autocheckpoint", 8)?;')]),
     ("slow-looks-dead", "simulator", [("app/src/hub.rs", "            open.conn.push(Class::Control, 0, vec![PONG])\n        }\n    }\n    fn proved", "        }\n    }\n    fn proved")]),
+    ("looks-once", "simulator: a file that cannot be read stays in the list although it is free again", [(FOLDER, "        self.look_later(now);\n", "")]),
+    ("gone-while-it-ends", "simulator", [(PLACE, "        self.still_there()?; // or nothing of it was flushed\n", "")]),
+    ("replaced-while-it-starts", "simulator", [(PLACE, "if root.id()? != id {", "if false {")]),
+    ("folder-in-the-way", "simulator, only by a rare random case: a file becomes a folder", [(PLACE, "Ok(true) => Ok(Renamed::Busy),", "Ok(true) => Ok(Renamed::No),")]),
+    ("folder-in-history", "simulator, from the same case: no free name, for ever", [(PLACE, "                day[i] = b'~'\n", "")]),
+    ("run-before-not-flushed", "Linux power cuts with a new seed: 34 of 60", [("local/src/files/linux.rs", "            self.files.remove(from);\n            let tree = if within { self } else { other.unwrap() };\n            tree.files.insert(to.to_vec());", "            if self.files.remove(from) {\n                let tree = if within { self } else { other.unwrap() };\n                tree.files.insert(to.to_vec());\n            }")]),
+    ("torn-old-file", "simulator", [("core/src/land.rs", 'if !env.crashed() || planted("torn") {', "if true {")]),
 ]
 
 def main():
