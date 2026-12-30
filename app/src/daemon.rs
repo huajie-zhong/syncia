@@ -68,12 +68,15 @@ pub struct Shown {
     pub path: String,
     pub here: Option<String>,
     pub there: Option<String>,
+    /// So many more versions, which nobody saw before they were replaced, are in the history.
+    #[serde(default)]
+    pub lost: usize,
     pub answered: bool,
 }
 impl Shown {
     fn new(q: &Question) -> Self {
         let short = |v: syncia_core::Version| v.map(|h| h.0[..8].iter().map(|b| format!("{b:02x}")).collect());
-        Shown { path: String::from_utf8_lossy(q.path.bytes()).into(), here: short(q.here), there: short(q.there), answered: q.answered }
+        Shown { path: String::from_utf8_lossy(q.path.bytes()).into(), here: short(q.here), there: short(q.there), lost: q.lost, answered: q.answered }
     }
 }
 
@@ -332,6 +335,7 @@ pub fn ask<T: serde::de::DeserializeOwned>(home: &File, ask: &Ask) -> io::Result
 /// get their first common checkpoint: if records are lost later, nothing may look like new.
 pub fn prepare(config: &FolderConfig, key: &link::Key) -> io::Result<()> {
     std::fs::create_dir_all(&config.root)?;
+    syncia_local::fits(&config.root).map_err(io::Error::other)?;
     let mut place = Place::adopt(&config.root, &config.side, Options::default()).map_err(io::Error::other)?;
     if place.head().point.is_none() {
         place.pair(config.first(key)).map_err(io::Error::other)?

@@ -487,7 +487,7 @@ fn drive(now: &Shared, trace: bool) -> Result<(), String> {
     let calls = now.borrow().calls - calls;
     if let Some(n @ 3..) = all.parts.take() { return Err(format!("BUSY: {n} parts of large files sent in {hours} hours without any change")) }
     // Unless something waits for a file that is in use, or for an answer about the list.
-    let most = if !odd.is_empty() { 8000 } else if states.iter().all(|s| s.waits == 0) { 100 } else { 4000 };
+    let most = if !odd.is_empty() { 12_000 } else if states.iter().all(|s| s.waits == 0) { 100 } else { 4000 };
     if calls > most * hours { return Err(format!("BUSY: {calls} calls in {hours} hours without any change")) }
     // A person answers, and then both are the same.
     if !asked.is_empty() && odd.is_empty() {

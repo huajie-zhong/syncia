@@ -150,10 +150,10 @@ impl Tree {
     pub fn also(&mut self, path: &[u8]) {
         self.files.insert(path.to_vec());
     }
-    /// Of this folder and no later one: NTFS counts how often a number was used.
+    /// Of this folder on this disk, and no later one: NTFS counts how often a number was used.
     pub fn id(&self) -> Result<Vec<u8>> {
         let id: FILE_ID_INFO = info(&self.handle, FileIdInfo)?;
-        Ok(id.FileId.Identifier.to_vec())
+        Ok([&id.VolumeSerialNumber.to_le_bytes()[..], &id.FileId.Identifier].concat())
     }
     pub fn device(&self) -> Result<u64> {
         let id: FILE_ID_INFO = info(&self.handle, FileIdInfo)?;

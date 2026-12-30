@@ -19,12 +19,16 @@ mod ignore;
 mod large;
 #[cfg(not(feature = "sim"))]
 mod os;
+#[cfg(not(feature = "sim"))]
+mod fits;
 mod packs;
 mod place;
 mod records;
 mod watch;
 
 pub use files::{Body, Kind};
+#[cfg(not(feature = "sim"))]
+pub use fits::fits;
 pub use large::{Sum, Want, BLOCK};
 pub use place::{absent, Options, Place};
 pub use records::Records;
