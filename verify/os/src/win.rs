@@ -48,8 +48,8 @@ pub unsafe fn GetFileInformationByHandleEx(h: HANDLE, class: fs::FILE_INFO_BY_HA
         match class {
             fs::FileBasicInfo => { let out = &mut *(out as *mut fs::FILE_BASIC_INFO); (out.LastWriteTime, out.ChangeTime) = (n.modified, n.changed) }
             fs::FileStandardInfo => (*(out as *mut fs::FILE_STANDARD_INFO)).EndOfFile = n.len as i64,
-            fs::FileIdInfo => { let out = &mut *(out as *mut fs::FILE_ID_INFO); out.VolumeSerialNumber = 1; out.FileId.Identifier[..8].copy_from_slice(&node.to_le_bytes()) }
-            _ => (*(out as *mut fs::FILE_ATTRIBUTE_TAG_INFO)).FileAttributes = match n.what { What::File(_) => 0x20, What::Dir(_) => fs::FILE_ATTRIBUTE_DIRECTORY, What::Link(_) => fs::FILE_ATTRIBUTE_REPARSE_POINT },
+            fs::FileIdInfo => { let out = &mut *(out as *mut fs::FILE_ID_INFO); out.VolumeSerialNumber = n.device as u64; out.FileId.Identifier[..8].copy_from_slice(&node.to_le_bytes()) }
+            _ => (*(out as *mut fs::FILE_ATTRIBUTE_TAG_INFO)).FileAttributes = match n.what { _ if n.away => fs::FILE_ATTRIBUTE_REPARSE_POINT, What::File(_) => 0x20, What::Dir(_) => fs::FILE_ATTRIBUTE_DIRECTORY, What::Link(_) => fs::FILE_ATTRIBUTE_REPARSE_POINT },
         }
         Ok(())
     }))
