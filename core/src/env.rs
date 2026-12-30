@@ -1,5 +1,5 @@
 //! Everything the core needs from outside.
-use crate::{record::*, types::*};
+use crate::{record::*, types::*, message::Memory};
 
 /// The content of a file. The core moves it and compares its hash, and never looks inside.
 pub trait Body: Clone {
@@ -31,6 +31,8 @@ pub struct Pack<B> {
     /// This laptop's last checkpoint before the batch.
     pub after: Option<Id>,
     pub items: Vec<PackItem<B>>,
+    /// What the other laptop remembers. Whoever records the batch has learned it, also after a power cut.
+    pub memory: Memory,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

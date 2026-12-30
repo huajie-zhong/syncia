@@ -40,7 +40,7 @@ pub fn trouble(d: &mut Dice) -> Op {
         13 => Overflow { l },
         14 => if d.roll(2) == 0 { Late { l } } else { Tell { l } },
         15 => if d.roll(2) == 0 { Gone { l } } else { Empty { l } },
-        16 => Sleep { l, seconds: d.one(&[3, 20, 100, 4000]) },
+        16 => if d.roll(3) == 0 { Pause { seconds: 70 } } else { Sleep { l, seconds: d.one(&[3, 20, 100, 4000]) } },
         _ => Back { l },
     }
 }

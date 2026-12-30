@@ -89,7 +89,7 @@ impl Engine {
             if self.unflushed && !planted("order") {
                 self.flush_records(env)?; // a durable pack must not follow a lost record
             }
-            let pack = Pack { no, id: offer.id, after: env.head().point, items };
+            let pack = Pack { no, id: offer.id, after: env.head().point, items, memory: memory.clone() };
             env.add_pack(pack.clone())?;
             env.flush_packs()?;
             self.prepare(env, &pack)?;
@@ -363,10 +363,11 @@ impl Engine {
     }
 
     /// Drops the oldest part of the list of past versions. Not while a power cut could bring back an old file that
-    /// the list must explain.
+    /// the list must explain, and not while an answer is awaited: the checkpoint that comes with it would make the shorter
+    /// list look complete.
     pub fn forget_oldest<E: Env>(&mut self, env: &mut E) -> Res<bool> {
         self.tidy(env)?;
-        if env.past().is_empty() || !env.leftovers()?.is_empty() {
+        if env.head().offer.is_some() && !planted("openprune") || env.past().is_empty() || !env.leftovers()?.is_empty() {
             return Ok(false);
         }
         if self.moved {

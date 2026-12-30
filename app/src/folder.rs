@@ -447,6 +447,10 @@ impl Folder {
             self.out.push(Talk::State(state))
         }
     }
+    /// What a power cut had left unfinished is repaired.
+    pub fn is_open(&self) -> bool {
+        self.on.is_some()
+    }
     pub fn linked(&self) -> bool {
         self.link.is_some()
     }
