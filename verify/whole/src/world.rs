@@ -97,6 +97,8 @@ struct Now {
     waits: Vec<Op>,
     /// Which folder is somewhere else.
     aside: [Name; 2],
+    /// Links that a person moved.
+    links: Vec<(Name, Name)>,
     fail: [bool; 2],
     /// Both laptops were done for some seconds, and nothing has happened since. A power cut now takes nothing at all.
     calm: bool,
@@ -191,6 +193,8 @@ impl Now {
                 let (l, p, how) = match *op { Save { l, p, how } => (l, p, how), List { l, .. } => (l, LIST, How::New), _ => unreachable!() };
                 let old = known(l, p);
                 let saw = self.saw(l, old);
+                // The other laptop moved the link that leads there, and this one does not know it yet.
+                for (from, to) in &self.links { if let Some(rest) = old.strip_prefix(from).filter(|r| r.starts_with('/')) { self.judge.excuse(old); self.judge.excuse(&format!("{to}{rest}")) } }
                 // Saved under the old name, or the file gets the new one.
                 let p = if how == How::New { p } else { old };
                 let mut text = self.text(l);
@@ -250,7 +254,7 @@ impl Now {
                 for path in self.judge.stuck(l, p, &before, true) { self.judge.excuse(&path.replacen(p, to, 1)) }
                 computer(l, |c, now| { let (a, an) = split(p); let (b, bn) = split(to); let a = c.find(TOP, full(a).as_bytes(), true)?; if c.child(a, an.as_bytes()).is_err() { return Err(Code::NoEntry) } let b = dir(c, &full(b), now)?; c.rename((a, an.as_bytes()), (b, bn.as_bytes()), false, now) })?;
                 // Other laptops see a link that is moved, and not what is behind it.
-                if link { self.judge.excuse_all(p); let there = computer(1 - l, |c, _| files(c, ROOT)); for q in before.keys().chain(there.keys()) { if let Some(rest) = q.strip_prefix(&format!("{p}/")) { self.judge.excuse(&format!("{to}/{rest}")) } } }
+                if link { self.links.push((p, to)); self.judge.excuse_all(p); let there = computer(1 - l, |c, _| files(c, ROOT)); for q in before.keys().chain(there.keys()) { if let Some(rest) = q.strip_prefix(&format!("{p}/")) { self.judge.excuse(&format!("{to}/{rest}")) } } }
                 let below = format!("{p}/");
                 for (path, text) in &before { let new = if path == p { to.to_string() } else if let Some(rest) = path.strip_prefix(&below) { format!("{to}/{rest}") } else { continue }; if new.contains("~.swp") { continue } if self.judge.racing(l, path) { self.judge.excuse(&new); self.judge.excuse(path) } self.judge.act(l, path, Some(text), None); self.judge.act(l, &new, None, Some(text)); for h in &mut self.held { /* unless Syncia had just taken that one out, and this was saved in the gap */ if h.0 == l && h.1 == *path && computer(l, |c, _| c.path(h.3)).is_some_and(|at| at == format!("/{}", full(&new)).as_bytes() || at.starts_with(ASIDE)) { self.judge.excuse(path); self.judge.excuse(&new); h.1 = new.clone() } } }
             }
@@ -277,6 +281,8 @@ impl Now {
                 r?;
                 let here = at.as_deref() == Some(format!("/{}", full(&p)).as_bytes());
                 if !here { self.judge.excuse(&p) }
+                // Its folder was moved in the moment in which Syncia had taken the file out.
+                if let Some(q) = at.as_deref().filter(|_| !here).and_then(|q| std::str::from_utf8(q).ok()).and_then(|q| q.strip_prefix(&format!("/{ROOT}/"))) { self.judge.excuse(q) }
                 if at.is_some() { self.judge.act(l, &p, Some(&saw), Some(&text)) } // otherwise the person had deleted it
             }
             Shut { l, p } => {
@@ -374,7 +380,7 @@ pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> { play(case, tra
 pub fn play(case: &Case, trace: bool, marks: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
     for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| { c.settle(); if marks { c.counted = c.find(TOP, ROOT.as_bytes(), true).ok() } }) }
-    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, left_at: 0, n: 0, held: vec![], aside: [""; 2], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false }));
+    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, left_at: 0, n: 0, held: vec![], aside: [""; 2], links: vec![], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false }));
     let hooked = shared.clone();
     kernel::hook(Some(Rc::new(move |m, name| {
         let mut n = hooked.borrow_mut();
