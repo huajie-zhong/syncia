@@ -57,6 +57,10 @@ pub struct Place {
     clock: Clock,
     /// The time of day when a file was last found settled.
     wall: Cell<SystemTime>,
+    /// When this was opened: for each clock, and as the time of a file.
+    opened: (Instant, SystemTime, i64),
+    /// How far the clock was behind at most, seen from then. Somebody may set it while Syncia runs.
+    behind: Cell<Duration>,
     fine: bool,
     /// Where files went in history.
     kept: HashMap<u64, Vec<u8>>,
@@ -154,6 +158,7 @@ impl Place {
         crate::large::forget_old(&side)?;
         let clock = Clock::new(&side.join("clock"))?;
         let fine = !options.coarse && clock.fine()?;
+        let opened = (Instant::now(), SystemTime::now(), clock.now()?);
         let (at, beside) = (root.clone(), side.clone());
         let (root, side) = (Tree::open(&root)?, Tree::open(&side)?);
         if root.id()? != id {
@@ -164,7 +169,7 @@ impl Place {
         }
         let rules: Vec<Vec<u8>> = records.meta("rules")?.map_or(Ok(vec![]), |b| postcard::from_bytes(&b))?;
         let rules = rules.into_iter().map(Rules::new).collect();
-        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(SystemTime::now()), fine, kept: HashMap::new(), denied: BTreeSet::new(), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, error: RefCell::new(None), _alone: alone })
+        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), denied: BTreeSet::new(), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, error: RefCell::new(None), _alone: alone })
     }
     /// From now on only what changes is looked at. `told` is called after every change, from another thread.
     pub fn watch(&mut self, told: impl Fn() + Send + 'static) -> Result<()> {
@@ -255,7 +260,9 @@ impl Place {
         }
         self.still_there()?;
         // A power cut right after this could still damage what the person has just saved, and the next start would not look.
-        for path in self.records.after(self.clock.now()? - Clock::LONG)? {
+        // Whatever the clock says now, no such file has an earlier time than this.
+        let ago = self.opened.0.elapsed().as_secs() as i64 - self.behind.get().as_secs() as i64 - 121;
+        for path in self.records.after(self.opened.2 + ago * (Clock::LONG / 120))? {
             self.root.also(path.bytes())
         }
         self.flush_files()?;
@@ -329,6 +336,8 @@ impl Place {
     fn settled(&self, sig: Sig) -> Result<Option<Sig>> {
         // If the clock was set back, what the file system said before is worth nothing.
         let wall = SystemTime::now();
+        let late = (self.opened.1 + self.opened.0.elapsed()).duration_since(wall).unwrap_or_default();
+        self.behind.set(self.behind.get().max(late));
         if !self.fine && wall < self.wall.replace(wall) {
             self.clock.now()?;
         }
