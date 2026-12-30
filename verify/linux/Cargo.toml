@@ -20,3 +20,5 @@ postcard = { version = "1", features = ["use-std"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 rustix = { version = "1", features = ["event", "fs"] }
 serde = { version = "1", features = ["derive", "rc"] }
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }

@@ -1,0 +1,24 @@
+[package]
+name = "syncia-local"
+version = "0.1.0"
+edition = "2021"
+description = "`local/` as it is, with the proof tool Verus beside it. Not part of the workspace, so the program never depends on it."
+[lib]
+path = "../../../local/src/lib.rs"
+test = false
+doctest = false
+[dependencies]
+syncia-core = { path = "../../../core", features = ["serde"] }
+blake3 = "1"
+getrandom = "0.3"
+libc = "0.2"
+postcard = { version = "1", features = ["use-std"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+rustix = { version = "1", features = ["event", "fs"] }
+serde = { version = "1", features = ["derive", "rc"] }
+vstd = "=0.0.0-2026-12-27-0304"
+[package.metadata.verus]
+verify = true
+[workspace]
+[lints.rust]
+unexpected_cfgs = { level = "allow" }
