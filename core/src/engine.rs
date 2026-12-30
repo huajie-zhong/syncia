@@ -7,7 +7,7 @@ pub struct Engine {
     pub(crate) me: Side,
     /// The connection. A message of an earlier one is ignored.
     session: u64,
-    stage: Stage,
+    pub(crate) stage: Stage,
     /// Commits that a power cut could still take.
     pub(crate) unflushed: bool,
     /// Such a commit that may well be lost.
@@ -26,7 +26,7 @@ pub struct Engine {
 
 /// What this laptop waits for.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-enum Stage {
+pub(crate) enum Stage {
     Idle,
     Hello(Hello),
     /// The answer to a batch of an earlier connection.
@@ -39,9 +39,9 @@ enum Stage {
     Puts(Option<Last>),
 }
 /// The last change of a batch: is it a deletion, and its path.
-type Last = (bool, Path);
+pub(crate) type Last = (bool, Path);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-struct Known {
+pub(crate) struct Known {
     /// Both have the same last checkpoint.
     known: bool,
     /// One of the two learned something from a late answer. It gets a checkpoint of its own, or a restored disk would

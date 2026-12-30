@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct MemDb {
     pub head: Head,
-    rows: BTreeMap<Path, Row>,
-    log: Vec<Entry>,
+    pub(crate) rows: BTreeMap<Path, Row>,
+    pub(crate) log: Vec<Entry>,
 }
 /// Past versions and checkpoints in the order they came.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-enum Entry {
+pub(crate) enum Entry {
     Past(Past),
     Point(Id),
 }

@@ -17,6 +17,8 @@ mod env;
 mod land;
 mod memdb;
 mod message;
+#[cfg(feature = "planted")]
+pub mod names;
 mod planted;
 mod recover;
 mod record;
