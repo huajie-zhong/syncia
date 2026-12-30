@@ -192,6 +192,11 @@ fn size(bytes: u64) -> String {
     }
 }
 
+/// It ended while it was asked. Windows' words for that mean nothing to a person.
+fn ended(e: io::Error) -> io::Error {
+    use io::ErrorKind::*;
+    if matches!(e.kind(), ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof) { io::Error::other(NOT_RUNNING) } else { e }
+}
 /// Why the list is asked for again.
 enum Again {
     /// Something was synced or saved, maybe many times in a second.
@@ -358,11 +363,11 @@ impl App {
     }
     fn sync_now(&self) -> io::Result<()> {
         let gone = || io::Error::other(NOT_RUNNING);
-        daemon::ask::<()>(&self.home, &Ask::Now)?.ok_or_else(gone)?;
+        daemon::ask::<()>(&self.home, &Ask::Now).map_err(ended)?.ok_or_else(gone)?;
         let start = Instant::now();
         loop {
             // As `syncia now`: it goes on as long as something can still happen by itself.
-            let code = say::code(&daemon::ask(&self.home, &Ask::Status)?.ok_or_else(gone)?);
+            let code = say::code(&daemon::ask(&self.home, &Ask::Status).map_err(ended)?.ok_or_else(gone)?);
             match code {
                 12 if start.elapsed() > Duration::from_secs(10) => return Err(io::Error::other("The other laptop can't be reached. Is it open, on the same Wi-Fi, and does Syncia run there?")),
                 11 | 12 if start.elapsed() < Duration::from_secs(600) => thread::sleep(Duration::from_millis(200)),
@@ -454,7 +459,7 @@ fn connect(ui: &MainWindow, app: &Arc<App>) {
         a.work(
             "Passing on your answer",
             move |a| {
-                let done = match daemon::ask::<bool>(&a.home, &Ask::Answer(card.folder, card.shown, here))? {
+                let done = match daemon::ask::<bool>(&a.home, &Ask::Answer(card.folder, card.shown, here)).map_err(ended)? {
                     Some(true) => return Ok(()),
                     Some(false) => "This has changed since the question was shown, so nothing was done. Please look again.",
                     None => "Syncia is not running, so nothing was done.",
