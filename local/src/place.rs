@@ -301,7 +301,7 @@ impl Place {
     }
     /// The signature, if any later write would give another one.
     fn settled(&self, sig: Sig) -> Result<Option<Sig>> {
-        Ok((self.fine || self.clock.after(sig.modified.max(sig.changed))?).then_some(sig))
+        Ok((self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig))
     }
 
     /// The tree and the name below it.

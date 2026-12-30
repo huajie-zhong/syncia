@@ -2,7 +2,7 @@
 pub const ALL: &[(&str, &str)] = &[
     ("blind", "does not notice that records do not fit together"),
     ("reuse", "offers a batch again under the same number"), ("nodup", "a batch whose answer was lost is not recognised"),
-    ("pending", "ignores a deletion that was not sent yet"), ("content", "looks for deleted contents instead of deleted paths"), ("copy", "always copies a file only one laptop has"), ("pruned", "trusts a shortened list"), ("unlearned", "a batch finished after a power cut forgets what the other laptop remembers"), ("openprune", "shortens the list while an answer is open"), ("autodelete", "deletes without asking"),
+    ("pending", "ignores a deletion that was not sent yet"), ("content", "looks for deleted contents instead of deleted paths"), ("copy", "always copies a file only one laptop has"), ("pruned", "trusts a shortened list"), ("unlearned", "a batch finished after a power cut forgets what the other laptop remembers"), ("unequal", "does not tell of an agreed file that is gone, though a power cut may have made the two agree on different versions"), ("openprune", "shortens the list while an answer is open"), ("autodelete", "deletes without asking"),
     ("nocheck", "replaces without looking at the file"), ("gap", "an ordinary rename, which replaces a file created in the gap"),
     ("noflush", "confirms before the pack is on disk"), ("early", "gives packs up before the second flush"), ("forget", "recovery gives packs up before flushing"),
     ("noprep", "recovery cannot tell a refused swap from a finished one"),

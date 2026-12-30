@@ -11,7 +11,8 @@ ALL = [
     ("folder-gone", "by accident: the deletion of the whole folder was sent", [(PLACE, "            Ok(id) if id == self.id => Ok(()),", "            _ => Ok(()),")]),
     ("one-shut-folder", "by accident: a file that cannot be read stops the whole folder", [(PLACE, "            (Err(e), At::Live(path)) if e.one_file => {", "            (Err(e), At::Live(path)) if false && e.one_file => {")]),
     # Not here: a report of Windows that comes late (`drain` for `drain_all`). It is only acted on later, and all ends well.
-    ("same-time", "by accident: two saves within one tick of the clock", [(PLACE, "(self.fine || self.clock.after(sig.modified.max(sig.changed))?).then_some(sig)", "Some(sig)")]),
+    ("same-time", "by accident: two saves within one tick of the clock", [(PLACE, "(self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig)", "Some(sig)")]),
+    ("future-date", "two real Windows machines after a wrong clock: a file with a date in the future is never done", [(PLACE, "(self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig)", "(self.fine || sig.modified.max(sig.changed) < self.clock.now()?).then_some(sig)")]),
     ("not-watched-again", "by accident: a folder that can be read again is not looked at", [(PLACE, "marks.names.extend(std::mem::take(&mut self.root.unread).into_iter().map(|name| (name, true)));", "")]),
     ("list-too-early", "by accident: lines that leave the list while changes wait", [(PLACE, "self.stale || self.rules.len() > 1 && looked &&", "self.stale || self.rules.len() > 1 ||")]),
     ("flush-nothing", "simulator", [("local/src/records.rs", "randomblob(16)", "1")]),

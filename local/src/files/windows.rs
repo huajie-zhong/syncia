@@ -418,9 +418,13 @@ impl Clock {
         self.last.set(sig(&file)?.changed);
         Ok(self.last.get())
     }
-    /// It is later than `time`. Asks the file system only if the last answer does not say so already.
-    pub fn after(&self, time: i64) -> Result<bool> {
-        Ok(time < self.last.get() || time < self.now()?)
+    /// A file that is changed from now on gets another time than this. Asks the file system only if the last answer does
+    /// not say so already. A time far in the future comes from an archive, or the clock was wrong.
+    pub fn apart(&self, time: i64) -> Result<bool> {
+        Ok(time < self.last.get() || {
+            let now = self.now()?;
+            time < now || time > now + Self::LONG
+        })
     }
     /// Four of ten writes on NTFS had the same time as the write before.
     pub fn fine(&self) -> Result<bool> {

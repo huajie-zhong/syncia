@@ -28,5 +28,10 @@ pub fn sweep(bug: &'static str, after: &[Event], i: usize, n: usize) -> (u64, Op
             let mut e = pre.clone(); e.push(Sync([Some((k, f)), None])); e.extend(after); if let Some(why) = run(bug, &e) { if bug.is_empty() || run("", &e).is_none() { return (runs, Some((e, why))) } } } } }
     (runs, None)
 }
+/// The same runs, for something else than looking for a finding.
+pub fn each(after: &[Event], i: usize, n: usize, f: &mut dyn FnMut(&[Event])) {
+    let mut at = 0; for pre in situations() { let mut w = World::new(""); for &e in &pre { w.apply(e) } w.apply(Sync([None; 2])); let steps = w.steps;
+        for g in faults() { for k in 0..steps { at += 1; if at % n == i { let mut e = pre.clone(); e.push(Sync([Some((k, g)), None])); e.extend(after); f(&e) } } } }
+}
 /// What may come next: nothing, a save, an old disk image, the program again.
 pub fn afters() -> Vec<Vec<Event>> { let q = Sync([None; 2]); vec![vec![], vec![Save(0, 0, Act::New)], vec![Save(1, 0, Act::New)], vec![Save(1, 0, Act::Delete)], vec![Save(0, 0, Act::Delete)], vec![q, Restore(0, 1)], vec![q, Restore(1, 1)], vec![Restore(0, 1)], vec![Restore(1, 1)], vec![Power(0, 1, 1, false)], vec![Power(1, 1, 1, false)], vec![Restore(1, 1), q, Restore(0, 1)], vec![q, Restore(1, 1), q, Restore(0, 1)]] }

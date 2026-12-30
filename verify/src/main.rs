@@ -1,6 +1,6 @@
 //! verify quick | deep [seconds] | mutants | hunt <mistake|correct> [seed] [runs] | explore <mistake|correct> [theme|each] [depth] [states] | replay <file|events> [mistake] | record <mistake> <seed>
 use std::{fs, time::Instant};
-use verify::{cases::{self, known}, events::Event, explore, hunt, guide, pairs, sweep, mutations, sim::World};
+use verify::{cases::{self, known}, events::Event, explore, hunt, guide, pairs, sweep, follow, mutations, sim::World};
 fn text(e: &[Event], sep: &str) -> String { e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(sep) }
 fn keep(e: &[Event], why: &str, bug: &str) -> String { let name = if bug.is_empty() { "correct" } else { bug }; let mut n = 1; let f = loop { let f = format!("cases/{name}-{n}.txt"); if !std::path::Path::new(&f).exists() { break f } n += 1 }; fs::write(&f, format!("# mistake: {name}\n# {why}\n{}\n", text(e, "\n"))).unwrap(); f }
 /// One seed range per thread. Prints and keeps what it finds.
@@ -55,6 +55,13 @@ fn main() {
             let r: Vec<_> = std::thread::scope(|s| { let e = &e; (0..threads as usize).map(|i| s.spawn(move || cases::refit(bug, e, i, threads as usize))).collect::<Vec<_>>().into_iter().filter_map(|h| h.join().unwrap()).collect() });
             match r.first() { Some(e) => { let why = verify::events::run(bug, e).unwrap(); let (e, why) = hunt::small(bug, e, &why); fs::write(f, format!("# mistake: {bug}\n# {why}\n{}\n", text(&e, "\n"))).unwrap(); println!("{f}: {} ({:.1} s)", text(&e, ", "), t.elapsed().as_secs_f32()) } None => println!("{f}: not again ({:.1} s)", t.elapsed().as_secs_f32()) } } true }
         "sweep" => { let mut ok = true; for m in a.get(2).map_or("correct", |s| s).split(',') { let bug = known(m); if sweeps(bug, threads).is_some() { ok = bug != "" } else if bug != "" { ok = false } } ok }
+        // Every different step of the core, for tla/steps.py: follow <mistake|correct> [seed] [runs]
+        "follow" => { let bug = known(a.get(2).map_or("correct", |s| s)); let (seed, runs) = (num(3).unwrap_or(1), num(4).unwrap_or(1_000_000)); let after = &sweep::afters();
+            let all: Vec<_> = std::thread::scope(|s| (0..threads).map(|i| s.spawn(move || { let one = |e: &[Event]| { follow::follow(bug, &follow::proved(e)) };
+                for e in &cases::all("cases") { one(e) } if runs > 0 { for a in after.iter().skip(seed as usize % 3).step_by(3) { sweep::each(a, i as usize, threads as usize, &mut |e| one(e)) } }
+                for n in (i..runs).step_by(threads as usize) { one(&hunt::random(&mut hunt::Rng::new(seed + n), 12)) } follow::take() })).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());
+            let mut lines = std::collections::BTreeMap::new(); let mut n = 0; for (l, k) in all { n += k; for (l, e) in l { let old = lines.entry(l).or_insert_with(|| e.clone()); if e.len() < old.len() { *old = e } } }
+            eprintln!("{n} steps, {} different", lines.len()); for (l, e) in lines { println!("{l} # {e}") } true }
         "find" => { for m in a[2].split(',') { find(known(m), num(3).unwrap_or(20), threads, true); } true }
         "hunt" => !random(known(&a[2]), num(3).unwrap_or(1), num(4).unwrap_or(1_000_000), threads),
         "explore" => !every(known(&a[2]), a.get(3).map_or("each", |s| s), num(4).map(|n| n as usize), num(5).unwrap_or(2_000_000) as usize),

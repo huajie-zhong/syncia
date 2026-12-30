@@ -15,7 +15,7 @@ pub fn edit(d: &mut Dice, last: Option<(usize, Name)>) -> Op {
     let (l, p) = (d.roll(2) as usize, d.one(FILES));
     let (l, p) = match last { Some(x) if d.roll(3) == 0 => x, Some(x) if d.roll(3) == 0 => (l, x.1), _ => (l, p) };
     match d.roll(17) {
-        0..=6 => Save { l, p, how: d.one(&[How::Over, How::New, How::Large]) },
+        0..=6 => Save { l, p, how: d.one(&[How::Over, How::New, How::Large, How::Dated]) },
         7..=8 => Delete { l, p },
         9 => Move { l, p, to: d.one(FILES) },
         10..=11 => Move { l, p: d.one(DIRS), to: d.one(DIRS) },
@@ -28,7 +28,7 @@ pub fn edit(d: &mut Dice, last: Option<(usize, Name)>) -> Op {
 /// What goes wrong.
 pub fn trouble(d: &mut Dice) -> Op {
     let l = d.roll(2) as usize;
-    match d.roll(18) {
+    match d.roll(19) {
         0 => Shut { l, p: d.one(FILES) },
         1 => Shut { l, p: d.one(DIRS) },
         2 => Free { l, p: d.one(&[FILES, DIRS].concat()) },
@@ -40,6 +40,7 @@ pub fn trouble(d: &mut Dice) -> Op {
         13 => Overflow { l },
         14 => if d.roll(2) == 0 { Late { l } } else { Tell { l } },
         15 => if d.roll(2) == 0 { Gone { l } } else { Empty { l } },
+        17 => Clock { l, seconds: d.one(&[-28_800, -3, 3, 28_800]) },
         16 => if d.roll(3) == 0 { Pause { seconds: 70 } } else { Sleep { l, seconds: d.one(&[3, 20, 100, 4000]) } },
         _ => Back { l },
     }
@@ -92,7 +93,7 @@ pub fn every(others: bool) -> Vec<Case> {
             if others {
                 // Before calls that only read, the same as before the next one that changes something, but for the reader itself.
                 for l in 0..2 { for op in [Save { l, p, how: How::Over }, Save { l, p, how: How::New }, Delete { l, p }, Move { l, p, to: "c" }, Open { l, p, kind: false }, Shut { l, p: dir }] { add(op) } }
-                for op in [Cut, Hush, Sleep { l, seconds: 100 }] { add(op) }
+                for op in [Cut, Hush, Sleep { l, seconds: 100 }, Clock { l, seconds: -28_800 }, Clock { l, seconds: 28_800 }] { add(op) }
                 continue
             }
             add(Fail { l });

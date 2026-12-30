@@ -159,6 +159,8 @@ pub struct Computer {
     pub late: bool,
     /// So many ns the clock of its programs lacks: on Linux it stands still while the computer sleeps.
     pub slept: i64,
+    /// So many ns its clock is wrong. Files get such times.
+    pub wrong: i64,
 }
 pub const TOP: u64 = 1;
 
@@ -169,7 +171,7 @@ impl Computer {
     pub fn new(windows: bool) -> Self {
         let top = Node { what: What::Dir(BTreeMap::new()), len: 0, mode: 0o755, mine: true, modified: 0, changed: 0, born: 0 };
         let nodes: Nodes = [(TOP, Rc::new(top))].into();
-        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0 }
+        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0, wrong: 0 }
     }
     pub fn node(&self, id: u64) -> &Node { &self.nodes[&id] }
     fn edit(&mut self, id: u64) -> &mut Node { Rc::make_mut(self.nodes.get_mut(&id).unwrap()) }
@@ -177,7 +179,7 @@ impl Computer {
     /// Names were changed: a step of the journal.
     fn log(&mut self) { self.journal.push(self.nodes.clone()) }
     /// 100 ns on Windows, 1 ns on Linux.
-    fn time(&self, now: i64) -> i64 { let now = now - now % self.grain; if self.windows { now / 100 } else { now } }
+    fn time(&self, now: i64) -> i64 { let now = now + self.wrong; let now = now - now % self.grain; if self.windows { now / 100 } else { now } }
     fn may(&self, id: u64, what: u32) -> bool { let n = self.node(id); let rights = if n.mine { n.mode >> 6 } else { n.mode }; rights & what == what }
     fn key(&self, dir: u64, name: &[u8]) -> Res<Option<Vec<u8>>> {
         let d = self.dir(dir)?;
@@ -433,6 +435,8 @@ impl Computer {
         Ok(())
     }
     pub fn own(&mut self, id: u64, mine: bool, now: i64) { let t = self.time(now); let n = self.edit(id); (n.mine, n.changed) = (mine, t); self.report_node(id, How::Rights); self.log() }
+    /// A program gives it this time, as when it comes from an archive.
+    pub fn date(&mut self, id: u64, modified: i64, now: i64) { let (m, t) = (if self.windows { modified / 100 } else { modified }, self.time(now)); let n = self.edit(id); (n.modified, n.changed) = (m, t) }
     pub fn touch(&mut self, id: u64, now: i64) { let t = self.time(now); let n = self.edit(id); (n.modified, n.changed) = (t, t) }
 
     /// Content.

@@ -271,12 +271,7 @@ fn log(db: &Connection, op: LogOp) -> Result<()> {
         }
         LogOp::From(None) => forget(db, "true", [])?,
         LogOp::From(Some(first)) => forget(db, "no < (SELECT min(no) FROM log INDEXED BY point WHERE path IS NULL AND id = ?)", [raw(first)])?,
-        LogOp::DropOldest => {
-            let first: Option<i64> = db.query_row("SELECT min(no) FROM log WHERE path IS NULL", [], |r| r.get(0))?;
-            let first = first.unwrap_or(i64::MAX);
-            db.execute("DELETE FROM log WHERE path IS NOT NULL AND no <= ?", [first])?;
-            forget(db, "no <= ?", [first])?
-        }
+        LogOp::Forget => drop(db.execute("DELETE FROM log", [])?),
     }
     Ok(())
 }
@@ -338,7 +333,7 @@ mod tests {
                     8 => LogOp::Tell(self.id(), self.roll(4) == 0),
                     9 => LogOp::KeepPoints((0..9).map(|_| self.id()).collect()),
                     10 => LogOp::From((self.roll(9) > 0).then(|| self.id())),
-                    _ => LogOp::DropOldest,
+                    _ => LogOp::Forget,
                 })
             }
             c.head.released = self.roll(100);

@@ -302,17 +302,16 @@ impl Engine {
 
     /// `whole`: everything. Otherwise what the other laptop may not know yet, and what it was told in batch `again`.
     fn memory<E: Env>(&self, env: &E, whole: bool, again: Option<Id>) -> Memory {
-        if !whole {
-            let past = env.untold(again).into_iter().map(|p| (p.path, p.hash)).collect();
-            return Memory { past, points: Points::From(env.first_point()) };
-        }
-        let mut past: Vec<_> = env.past().into_iter().map(|p| (p.path, p.hash)).collect();
-        // An agreed file that is gone or changed is about to be in the list.
+        let past = if whole { env.past() } else { env.untold(again) };
+        let mut past: Vec<_> = past.into_iter().map(|p| (p.path, p.hash)).collect();
+        // An agreed file that is gone or changed is about to be in the list. After a power cut the other laptop may
+        // have agreed on something else, so it must hear of this too.
         past.extend(env.open_rows().into_iter().filter_map(|(path, r)| match r.agreed {
-            Some(Some(old)) if r.here() != Some(old) => Some((path, old)),
+            Some(Some(old)) if r.here() != Some(old) && (whole || !planted("unequal")) => Some((path, old)),
             _ => None,
         }));
-        Memory { past, points: Points::All(env.points()) }
+        let points = if whole { Points::All(env.points()) } else { Points::From(env.first_point()) };
+        Memory { past, points }
     }
     /// Afterwards both remember the same: every version that either of them knew, complete since a checkpoint that both
     /// had passed.

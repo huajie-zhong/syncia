@@ -1,0 +1,1 @@
+(windows:(true,false),steps:[(4294967295,Clock(l:0,seconds:28800)),(4294967295,Save(l:0,p:"a",how:Over)),(0,Clock(l:0,seconds:-28800)),(4294967295,Save(l:1,p:"b",how:New))],seed:1)

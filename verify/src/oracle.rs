@@ -7,7 +7,7 @@
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct Tag(u16);
 #[derive(Clone, PartialEq, Eq, Hash, Debug)] struct Version { path: usize, parents: Vec<u16>, content: u8, joined: bool, seen: [bool; 2], by: Option<usize>, undoes: Option<u16>, loose: bool }
 /// What one laptop's owner sees and remembers of each path; goes back together with a restored disk.
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)] pub struct Side { pub now: Vec<u16>, promised: Vec<Option<u16>>, /** a question said that this version is not here any more */ gone: Vec<Option<u16>>, /** while there is no file: every deletion this laptop knows of. None of them may be undone without a question. */ pub deleted: Vec<Vec<u16>> }
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)] pub struct Side { pub now: Vec<u16>, promised: Vec<Option<u16>>, /** a question said that this version is not here any more */ gone: Vec<Option<u16>>, /** while there is no file: every deletion this laptop knows of, with the text that it lost. None of them may be undone without a question. */ pub deleted: Vec<Vec<(u16, u8)>> }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Oracle { all: Vec<Version>, pub side: [Side; 2], excused: Vec<bool>, both: Vec<bool>, /** Each deletion is asked about. */ pub spare: bool, open_edit: [Vec<bool>; 2], third: bool }
 /// Contents from here on are what a power cut left of an unfinished save; one number per laptop, never equal.
@@ -58,7 +58,7 @@ impl Oracle {
         let now = self.side[l].now[p]; let undoes = (0..=now).rev().find(|&z| self.content(z) == content && self.all[z as usize].seen == [true; 2] && self.from(now, z));
         let v = self.add(vec![now], content, false, l, p); self.all[v as usize].undoes = undoes;
         let was = &self.all[now as usize]; if let (true, Some(&q)) = (was.joined, was.parents.iter().find(|&&q| self.content(q) == content)) { let x = &mut self.all[v as usize]; x.undoes = Some(q); x.loose = true }      // taking a decision back
-        self.side[l].now[p] = v; self.open_edit[l][p] = true; if content == 0 { self.side[l].deleted[p].push(v) } else { self.side[l].deleted[p].clear() } if down { self.excused[p] = true } Tag(v)
+        self.side[l].now[p] = v; self.open_edit[l][p] = true; if content == 0 { let had = self.content(now); self.side[l].deleted[p].push((v, had)) } else { self.side[l].deleted[p].clear() } if down { self.excused[p] = true } Tag(v)
     }
     /// A save into a file that is no longer at its path. It becomes the file only if Syncia puts it there.
     pub fn astray(&mut self, l: usize, p: usize, old: Tag, content: u8) -> Tag { self.excused[p] = true; Tag(self.add(vec![old.0], content, false, l, p)) }
@@ -97,7 +97,7 @@ impl Oracle {
     /// The power went right after a person had answered, and took the answer: the version of w counts as it did before.
     pub fn unanswered(&mut self, w: usize, p: usize) { let v = &self.all[self.side[w].now[p] as usize]; if v.joined && v.parents.len() == 2 && self.content(v.parents[0]) != self.content(v.parents[1]) { self.side[w].now[p] = v.parents[0]; self.excused[p] = true } }
     /// Syncia's own records and packs on l are gone: it can keep no promise made there.
-    pub fn no_promise(&mut self, l: usize) { self.side[l].promised.iter_mut().for_each(|x| *x = None) }
+    pub fn no_promise(&mut self, l: usize) { let s = &mut self.side[l]; s.promised.iter_mut().for_each(|x| *x = None); s.deleted.iter_mut().for_each(|x| x.clear()) }
     /// The disk lost the file itself. That is damage, never a deletion that the other laptop may follow.
     pub fn vanished(&mut self, l: usize, p: usize, c: u8) { let t = self.garbage(l, p, c); self.side[l].now[p] = t.0; self.side[l].promised[p] = None; self.excused[p] = true }
     /// Both have met, and neither has the file: what the disk of l had lost was deleted on the other.
@@ -135,7 +135,7 @@ impl Oracle {
         let v = self.lift(t.0, 1 - l); let (a, b) = (self.content(now), self.content(v));
         if b >= GARBAGE && self.all[v as usize].by == Some(l) { self.side[l].now[p] = v; return Ok(()) }
         if b >= GARBAGE && !self.all.iter().any(|x| x.path == p && x.joined && x.content == b) { return Err(format!("damaged content spread to laptop {l}, path {p}")) }
-        if b != 0 { if let Some(&d) = self.side[l].deleted[p].iter().find(|&&d| self.from(d, v) && !self.from(v, d)) { return Err(format!("deleted file came back on laptop {l}, path {p}, though it knew of the deletion: content {b}, deletion v{d}")) } self.side[l].deleted[p].clear() }
+        if b != 0 { if let Some(&(d, _)) = self.side[l].deleted[p].iter().find(|&&(d, _)| self.from(d, v) && !self.from(v, d)) { return Err(format!("deleted file came back on laptop {l}, path {p}, though it knew of the deletion: content {b}, deletion v{d}")) } self.side[l].deleted[p].clear() }
         let damaged = a == 0 && self.all[now as usize].parents.first().is_some_and(|&q| self.content(q) >= GARBAGE);      // deleted a file that a power cut had damaged: the good version may come back
         let again = (0..now).any(|z| { let x = &self.all[z as usize]; x.path == p && (a != 0 || x.by.is_some()) && x.content == a && self.from(v, z) }) || b != 0 && (now + 1..self.all.len() as u16).any(|z| { let x = &self.all[z as usize]; x.path == p && x.content == b && x.seen[1 - l] && self.from(z, now) });      // what is replaced is the very text that the new one was made from, though perhaps saved a second time; or the new one was made again after this one
         let again = again || a == 0 && self.excused[p] && (self.third || !self.from(now, v));      // after a power cut or restore, a deletion may lose against a newer version from the other laptop: nothing is lost
@@ -153,10 +153,12 @@ impl Oracle {
         if self.side[l].gone[p].is_some_and(|g| g == now || self.third && self.all[now as usize].by == Some(l) && self.from(now, g)) && a < GARBAGE && kept(a) { let e = self.add(vec![now], 0, false, l, p); self.side[l].now[p] = e; self.side[l].promised[p] = None; return Ok(()) }
         let Some(v) = (0..self.all.len() as u16).rev().find(|&v| self.content(v) == 0 && (a < GARBAGE || v == self.side[1 - l].now[p]) && (self.all[v as usize].seen[1 - l] || self.all[v as usize].by == Some(l) && self.from(v, now)) && (self.follows(v, now, l) || (0..now).any(|z| { let x = &self.all[z as usize]; x.path == p && x.content == a && self.from(v, z) }) || a >= GARBAGE && self.follows(v, self.all[now as usize].parents[0], l))) else { return if a >= GARBAGE { Ok(()) } else { Err(format!("laptop {l}, path {p}: {a} deleted, nobody deleted that version")) } };
         if a < GARBAGE && !kept(a) { return Err(format!("laptop {l}, path {p}: deleted version {a} was not kept")) }
-        self.carry(l, p, now, v); self.side[l].now[p] = v; self.all[v as usize].seen[l] = true; let first = (0..=v).find(|&d| self.content(d) == 0 && self.from(d, now) && self.from(v, d)).unwrap_or(v); if self.all[first as usize].by.is_some() { self.side[l].deleted[p].push(first) } Ok(())      // of several deletions nobody can tell which one arrived: the first
+        self.carry(l, p, now, v); self.side[l].now[p] = v; self.all[v as usize].seen[l] = true; let first = (0..=v).find(|&d| self.content(d) == 0 && self.from(d, now) && self.from(v, d)).unwrap_or(v); if self.all[first as usize].by == Some(1 - l) { self.side[l].deleted[p].push((first, a)) } Ok(())      // of several deletions nobody can tell which one arrived: the first
     }
+    /// The deletions that l knows of, with what they deleted.
+    pub fn deletions(&self, l: usize, p: usize) -> impl Iterator<Item = (u16, u8)> + '_ { self.side[l].deleted[p].iter().copied().filter(|&(_, c)| c != 0 && c < GARBAGE) }
     /// After a power cut on l only what the disk shows counts, if Syncia's records still speak of the file.
-    pub fn after_cut(&mut self, l: usize, known: &[bool]) { for p in 0..self.excused.len() { let now = self.side[l].now[p]; let x = &self.all[now as usize]; let sure = x.content == 0 && x.by == Some(l) && !x.joined && !x.loose && known[p]; self.side[l].deleted[p].retain(|&d| sure && d == now) } }
+    pub fn after_cut(&mut self, l: usize, known: impl Fn(usize, u8) -> bool) { for p in 0..self.excused.len() { let now = self.side[l].now[p]; let x = &self.all[now as usize]; let sure = x.content == 0 && x.by == Some(l) && !x.joined && !x.loose; self.side[l].deleted[p].retain(|&(d, c)| sure && d == now && known(p, c)) } }
     /// The sender was told "the other laptop has it".
     pub fn promise(&mut self, l: usize, p: usize, t: Tag) { let (v, now) = (self.lift(t.0, 1 - l), self.side[l].now[p]); self.side[l].promised[p] = Some(if self.content(v) == self.content(now) { now } else { v }) }
     /// Remembers that both sides once had changes of their own: then a card is right until it is settled.
@@ -183,9 +185,9 @@ impl Oracle {
     pub fn count(&self) -> usize { self.all.len() }
     /// Both show a question, and it says that l has no such file.
     pub fn says_gone(&mut self, l: usize, p: usize) { self.side[l].gone[p] = Some(self.side[l].now[p]) }
-    /// Both are connected, idle, and nothing was interrupted. `told`: this time there was something to tell each other.
-    pub fn met(&mut self, p: usize, card: bool, doubt: bool, told: bool) -> Result<(), String> {
-        self.same(p); if told && !card && !doubt && (0..2).all(|l| self.content(self.side[l].now[p]) == 0) { let [x, y] = &mut self.side; for s in [&*x, &*y].map(|s| s.now[p]) { if self.all[s as usize].joined && !y.deleted[p].contains(&s) { y.deleted[p].push(s) } } for d in &y.deleted[p] { if !x.deleted[p].contains(d) { x.deleted[p].push(*d) } } y.deleted[p] = x.deleted[p].clone() }
+    /// Both are connected, idle, and nothing was interrupted. `told`: this time there was something to tell each other. `noted`: Syncia on this laptop still has it in its list.
+    pub fn met(&mut self, p: usize, card: bool, doubt: bool, told: bool, noted: impl Fn(usize, u8) -> bool) -> Result<(), String> {
+        self.same(p); if told && !card && !doubt && (0..2).all(|l| self.content(self.side[l].now[p]) == 0) { let [x, y] = &mut self.side; for s in [&*x, &*y].map(|s| s.now[p]) { if self.all[s as usize].joined && !y.deleted[p].iter().any(|d| d.0 == s) { y.deleted[p].push((s, 0)) } } let (a, b) = (x.deleted[p].clone(), y.deleted[p].clone()); for (l, to, from) in [(1, x, b), (0, y, a)] { for d in from { if noted(l, d.1) && !to.deleted[p].contains(&d) { to.deleted[p].push(d) } } } }
         let (a, b) = (self.side[0].now[p], self.side[1].now[p]); let same = a == b;
         for l in 0..2 { if let Some(v) = self.side[l].promised[p] { let now = self.side[l].now[p]; let deleted = (v + 1..self.all.len() as u16).any(|x| { let y = &self.all[x as usize]; !y.joined && y.by.is_some() && (y.content == 0 && (y.seen == [true; 2] || y.by == Some(l)) && self.from(x, v) || (self.from(now, x) || y.content == 0 && y.by == Some(l)) && y.parents.iter().any(|&q| self.content(q) == self.content(v))) }); if !card && !deleted && self.content(self.side[l].now[p]) != self.content(v) && !self.covers(self.side[l].now[p], v) { return Err(format!("laptop {l}, path {p}: confirmed version {} is gone without a word", self.content(v))) } } }
         if !card { self.both[p] = false }

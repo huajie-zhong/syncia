@@ -25,9 +25,11 @@ fn play(f: &mut Files, op: &Op) { match op { Op::Write(n, b) => { f.insert(n.clo
 /// A file that a program has open, wherever it was moved. `sly`: opened in the very moment of a swap, so the first look does not notice it.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)] struct Held { p: usize, at: At, sly: bool }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct Disk { files: Files, safe: Files, log: Vec<Op>, mark: usize, db: Vec<Arc<MemDb>>, db_before: Arc<MemDb>, busy: Option<usize>, held: Option<Held>, packs: Vec<(Arc<Pack<Blob>>, bool)>, slots: Vec<(u64, u32, usize)>, aside: u64, flushes: u32, writes: u32, pub events: Vec<usize>, pub all: bool }     // safe: durable whatever happens; log up to mark: flushed once, which NTFS can still lose; db: the first is durable, the last is current; slots: which path each slot of a batch belongs to, for the judge
+pub struct Disk { files: Files, safe: Files, log: Vec<Op>, mark: usize, db: Vec<Arc<MemDb>>, db_before: Arc<MemDb>, busy: Option<usize>, held: Option<Held>, packs: Vec<(Arc<Pack<Blob>>, bool)>, slots: Vec<(u64, u32, usize)>, aside: u64, flushes: u32, writes: u32, pub events: Vec<usize>, pub all: bool, /** for the judge: each deletion this laptop knows of, what was deleted, and the checkpoints it had passed before it knew */ pub learned: Vec<(usize, u16, u8, Vec<Id>)> }     // safe: durable whatever happens; log up to mark: flushed once, which NTFS can still lose; db: the first is durable, the last is current; slots: which path each slot of a batch belongs to, for the judge
 impl Disk {
     pub fn get(&self, n: &At) -> Option<Blob> { self.files.get(n).copied() }
+    /// The records speak of this version.
+    pub fn notes(&self, p: usize, c: u8) -> bool { let r = self.row(p); r.seen.is_some_and(|s| text(Some(s.hash)) == c) || r.agreed.is_some_and(|a| text(a) == c) || self.db().past().any(|x| number(&x.path) == p && text(Some(x.hash)) == c) }
     pub fn live(&self, p: usize) -> u8 { self.get(&live(p)).map_or(0, |b| b.c) }
     pub fn seen(&self, n: &At) -> Option<Seen> { self.get(n).map(|b| Seen { sig: Some(sig(b)), hash: hash(b.c) }) }
     pub fn remove(&mut self, n: &At) { self.log(Op::Remove(n.clone())) }
@@ -87,18 +89,20 @@ fn sig(b: Blob) -> Sig { Sig { size: 0, modified: b.n as i64, changed: b.n as i6
 #[derive(Clone, Debug)]
 pub struct World {
     pub d: [Disk; 2], pub oracle: Oracle, pub engine: [Option<Engine>; 2], pub up: [bool; 2], pub crashed: [bool; 2], pub next: u32, pub wrong: Option<String>, pub bug: &'static str,
-    torn: bool, fresh: u8, past: [Vec<Arc<(Disk, crate::oracle::Side, bool)>>; 2], pub ops: u32, plan: Vec<(u32, Fault)>, cut: bool, pub interrupted: bool, pub pruned: bool, dead: [bool; 2], viewed: [Vec<(u16, usize)>; 2], compared: [Vec<(u16, usize)>; 2], untold: Vec<(u32, usize, u16, u16)>, joins: Vec<(u32, u16, usize)>, cuts: u8, flaws: u8, emptied: Option<usize>, stray: Vec<(usize, usize, u8)>, over: Vec<u8>, wire: [Option<Box<(usize, u64, Msg<Blob>)>>; 2], late: Option<Box<(usize, u64, Msg<Blob>)>>, session: u64, sent: Option<Box<(usize, Id, Vec<usize>, Vec<(usize, Option<Tag>)>)>>, pub running: bool, at_flush: [(u32, Vec<u16>); 2], before_flush: [Vec<u16>; 2],
+    torn: bool, fresh: u8, past: [Vec<Arc<(Disk, crate::oracle::Side, bool)>>; 2], pub ops: u32, plan: Vec<(u32, Fault)>, cut: bool, pub interrupted: bool, /** one of them may have forgotten what the other counts as told */ pub pruned: bool, dead: [bool; 2], viewed: [Vec<(u16, usize)>; 2], compared: [Vec<(u16, usize)>; 2], untold: Vec<(u32, usize, u16, u16)>, joins: Vec<(u32, u16, usize)>, cuts: u8, flaws: u8, emptied: Option<usize>, stray: Vec<(usize, usize, u8)>, over: Vec<u8>, wire: [Option<Box<(usize, u64, Msg<Blob>)>>; 2], late: Option<Box<(usize, u64, Msg<Blob>)>>, session: u64, sent: Option<Box<(usize, Id, Vec<usize>, Vec<(usize, Option<Tag>)>)>>, pub running: bool, at_flush: [(u32, Vec<u16>); 2], before_flush: [Vec<u16>; 2],
     /// Only for the guided searches: which places were passed, and which faults hit. Never part of the state.
     pub steps: u32, pub trace: bool, pub watch: bool, pub passed: Vec<u32>, at: u32, pub hit: [u32; 2],
+    /// Writes every commit down for the proof.
+    pub follow: Option<Box<crate::follow::Follow>>,
 }
 impl World {
     pub fn new(bug: &'static str) -> Self {
         let (mut oracle, tags) = Oracle::new(&START); oracle.spare = bug.split('+').any(|b| b == "spare"); let files: Files = tags.iter().enumerate().filter(|x| START[x.0] != 0).map(|(p, &tag)| (live(p), Blob { c: 1, tag, n: 0 })).collect();
         let mut db = MemDb::default(); for p in 0..PATHS { if START[p] != 0 { let seen = files.get(&live(p)).map(|b| Seen { sig: Some(sig(*b)), hash: hash(b.c) }); let mut c = syncia_core::Change::default(); c.rows.insert(path(p), Row { seen, agreed: Some(Some(hash(START[p]))), ..Row::default() }); db.apply(c) } }
         db.apply(syncia_core::Change { log: vec![syncia_core::LogOp::Pass(Id(0))], head: syncia_core::Head { point: Some(Id(0)), ..Default::default() }, ..Default::default() });
-        let first = oracle.side[0].now.clone(); let d = Disk { safe: files.clone(), files, log: vec![], mark: 0, db: vec![Arc::new(db.clone())], db_before: Arc::new(db), busy: None, held: None, packs: vec![], slots: vec![], aside: 0, flushes: 0, writes: 0, events: vec![], all: false };
+        let first = oracle.side[0].now.clone(); let d = Disk { safe: files.clone(), files, log: vec![], mark: 0, db: vec![Arc::new(db.clone())], db_before: Arc::new(db), busy: None, held: None, packs: vec![], slots: vec![], aside: 0, flushes: 0, writes: 0, events: vec![], all: false, learned: vec![] };
         let viewed: Vec<(u16, usize)> = first.iter().map(|&v| (v, PATHS)).collect();
-        World { d: [d.clone(), d], oracle, engine: SIDES.map(|s| Some(Engine::new(s))), up: [true; 2], crashed: [false; 2], next: 1, wrong: None, bug, torn: false, fresh: 2, past: [vec![], vec![]], ops: 0, plan: vec![], cut: false, interrupted: false, pruned: false, dead: [false; 2], viewed: [viewed.clone(), viewed.clone()], compared: [viewed.clone(), viewed], untold: vec![], joins: vec![], cuts: 0, flaws: 0, emptied: None, stray: vec![], over: vec![], wire: [None, None], late: None, session: 0, sent: None, running: false, before_flush: [first.clone(), first.clone()], at_flush: [(0, first.clone()), (0, first)], steps: 0, trace: false, watch: false, passed: vec![], at: 0, hit: [0; 2] }
+        World { d: [d.clone(), d], oracle, engine: SIDES.map(|s| Some(Engine::new(s))), up: [true; 2], crashed: [false; 2], next: 1, wrong: None, bug, torn: false, fresh: 2, past: [vec![], vec![]], ops: 0, plan: vec![], cut: false, interrupted: false, pruned: false, dead: [false; 2], viewed: [viewed.clone(), viewed.clone()], compared: [viewed.clone(), viewed], untold: vec![], joins: vec![], cuts: 0, flaws: 0, emptied: None, stray: vec![], over: vec![], wire: [None, None], late: None, session: 0, sent: None, running: false, before_flush: [first.clone(), first.clone()], at_flush: [(0, first.clone()), (0, first)], steps: 0, trace: false, watch: false, passed: vec![], at: 0, hit: [0; 2], follow: None }
     }
     pub fn has(&self, bug: &str) -> bool { !self.bug.is_empty() && self.bug.split('+').any(|b| b == bug) }
     pub fn id(&mut self) -> Id { self.next += 1; Id(self.next as u128 - 1) }
@@ -152,7 +156,7 @@ impl World {
         if again { for (at, p) in self.d[l].outs() { let d = &self.d[l]; let c = d.get(&at).unwrap().c; let At::Old(no, _) = at else { continue }; let base = |k: &Pack<Blob>| k.items.iter().find(|i| number(&i.path) == p).map(|i| text(i.base)); if d.live(p) == 0 && d.packs.iter().any(|k| k.0.no == no && base(&k.0) != Some(c)) && d.packs.iter().any(|k| k.0.no < no && base(&k.0) == Some(c)) { self.oracle.excuse_path(p) } } }
         for p in 0..PATHS { let d = &self.d[l]; if let Some(new) = d.item(p).filter(|i| !i.2.refused && text(i.2.version()) == d.live(p)).map(|i| i.2.new) { match new { None => self.oracle.landed_gone(l, p), Some(b) => if let Some(t) = self.oracle.landed(l, p, b.tag) { self.retag(l, p, t) } } } }
         if empty { for p in 0..PATHS { if before[p].is_some() { self.flaws = (self.flaws + 1) % 50; self.oracle.vanished(l, p, GARBAGE + self.flaws) } } }
-        let d = &self.d; self.stray.retain(|x| x.0 != l || d[l].files.values().any(|b| b.c == x.2)); self.at_flush[l] = (self.d[l].flushes, self.oracle.side[l].now.clone()); self.before_flush[l] = self.at_flush[l].1.clone(); let known: Vec<bool> = (0..PATHS).map(|p| { let r = self.d[l].row(p); r.seen.is_some() || matches!(r.agreed, Some(Some(_))) || self.d[l].db().past().any(|x| number(&x.path) == p) }).collect(); self.oracle.after_cut(l, &known);
+        let d = &self.d; self.stray.retain(|x| x.0 != l || d[l].files.values().any(|b| b.c == x.2)); self.at_flush[l] = (self.d[l].flushes, self.oracle.side[l].now.clone()); self.before_flush[l] = self.at_flush[l].1.clone(); let d = &self.d[l]; self.oracle.after_cut(l, |p, c| d.notes(p, c));
     }
     fn note_flushes(&mut self) { for l in 0..2 { if self.d[l].flushes != self.at_flush[l].0 { let d = &self.d; let torn = self.torn; let over = &self.over; for p in 0..PATHS { if d[l].live(p) == 0 { let _ = self.oracle.missing(l, p, |c| d[0].has(c) || d[1].has(c) || torn || over.contains(&c)); } } self.before_flush[l] = std::mem::take(&mut self.at_flush[l].1); self.at_flush[l] = (self.d[l].flushes, self.oracle.side[l].now.clone()) } } }
     fn look(&mut self) {
@@ -205,7 +209,7 @@ impl World {
             self.wire[0] = Some(Box::new((to, session, m.clone()))); self.send(1 - to).ok()?; self.wire[0] = None;
             if let Some(m) = self.late.take() { let (to, old, m) = *m; self.with(to, |e, lap| e.receive_msg(lap, old, m))?; }
             match &m {
-                Msg::Status(_) => self.compared[1] = self.viewed[1].clone(),
+                Msg::Status(_) => { self.compared[1] = self.viewed[1].clone(); if let Some(f) = &mut self.follow { f.status(1, self.d[1].db()) } }
                 Msg::Offer(b) => { let s = 1 - to; self.compared[s] = self.viewed[s].clone(); self.sent = Some(Box::new((s, b.offer.id, b.offer.notes.iter().filter_map(|n| if let Note::Same { path, .. } = n { Some(number(path)) } else { None }).collect(), b.items.iter().map(|i| (number(&i.path), i.new.map(|b| b.tag))).collect()))) }
                 _ => {}
             }

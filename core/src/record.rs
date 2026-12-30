@@ -139,8 +139,8 @@ pub enum LogOp {
     KeepPoints(Vec<Id>),
     /// Forget what was before this checkpoint, if it is known here. `None`: all.
     From(Option<Id>),
-    /// Drop the oldest checkpoint, and every version that was replaced before it.
-    DropOldest,
+    /// Every past version and every checkpoint in the list.
+    Forget,
 }
 
 /// One commit.

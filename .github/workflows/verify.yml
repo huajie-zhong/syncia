@@ -18,7 +18,7 @@ jobs:
       - run: gunzip -c same/windows.txt.gz > small.txt && cargo run --release -p same -- check small.txt
       - run: cargo run --release -p whole -- cases && cargo run --release -p whole -- random 120 $GITHUB_RUN_NUMBER
       - run: sh tla/check.sh
-      - run: pip install -q z3-solver==5.5.0.0 && sh proofs/check.sh
+      - run: pip install -q z3-solver==5.5.0.0 && sh proof/check.sh $GITHUB_RUN_NUMBER
       - uses: actions/upload-artifact@v4
         if: failure()
         with: { name: counterexamples, path: "verify/cases\n/tmp/whole-*.ron" }

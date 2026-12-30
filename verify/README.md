@@ -23,7 +23,7 @@ The whole program, with its files, watcher and records, is checked in [`whole/`]
 | `sh tla/check.sh` | 40 s | the TLA+ specification with 2 saves and 2 faults, and five rules switched off that must be missed |
 | `sh tla/check.sh large` | 15 min | 3 saves and 3 faults |
 | `cargo run --release -- pairs correct 60` | as given | every earlier state of one laptop synchronizes with every earlier state of the other, 70,000 pairs a second |
-| `sh proofs/check.sh` | 1 min | two proofs for any number of events, and the rules that each of them needs, switched off one at a time. Needs `pip install z3-solver` |
+| `sh proof/check.sh` | 2 min | two proofs for any number of events, five rules switched off that they need, and every step of the core in 60,000 runs compared with the rules. Needs `pip install z3-solver` |
 | `cargo run --release -- deep 28800` | overnight | every order in six themes, then the old random search. A baseline, not a milestone |
 | `cargo run --release --example second -- correct 20000000 <seed>` | 10–15 min | the same protocol, searched by Proptest |
 
@@ -40,7 +40,7 @@ A finding on the correct protocol is made small, without turning into a differen
 - **`guide.rs`**: the guided searches, see below. **`hunt.rs`**: the old random search, unchanged as a baseline, and shrinking. **`explore.rs`**: every order of events, breadth first.
 - **`tla/Syncia.tla`**: agreement, checkpoints, lost answers, decisions, restores and shortened lists for one file. Safety: nothing is replaced by something that was not made from it, unless a person chose so. Liveness: once saves and faults stop, both are equal or a question is open.
 - **`pairs.rs`**: old disk images are the cheapest way to put two states together that nobody thought of.
-- **`proofs/`**: the same rules as in Syncia.tla for one file, written for Z3. `replaced.py`: no text is replaced or removed silently. `deleted.py`: a deleted file stays deleted. The rules were translated by hand, so a change in Syncia.tla must be made there too.
+- **`proof/`** and `follow.rs`: the steps of the core for one file as rules (`rules.py`), proved with Z3 for any number of steps: no text is replaced or removed silently, and a deleted file stays deleted. `compare.py` checks that every step the core takes in the simulator is one of these rules. Not covered: damaged contents, a folder that comes back empty.
 - **`mutations.rs`**: mistakes that can be switched on by name.
 
 ## Tools compared
