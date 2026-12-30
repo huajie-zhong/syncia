@@ -20,14 +20,16 @@ fn main() {
     std::panic::set_hook(Box::new(|p| if std::env::var("CALLS").is_ok() || p.location().is_none_or(|l| !l.file().contains("local/src")) { println!("{p}") }));
     search::watch();
     let bad = match args.iter().map(|s| s.as_str()).collect::<Vec<_>>()[..] {
-        ["find", seconds] => { let s = seconds.parse().unwrap(); if random(s, 7, 1) == 1 { 1 } else { every(false, 4 * s, 1, (0, 1)) | every(true, 4 * s, 1, (0, 1)) } }
+        ["find", seconds] => { let s = seconds.parse().unwrap(); if random(s, 7, 1) == 1 { 1 } else { every(false, 4 * s, 1, (0, 1), 0) | every(true, 4 * s, 1, (0, 1), 1) } }
         ["near"] => near(u32::MAX),
         ["near", most] => near(most.parse().unwrap()),
-        ["every"] => every(false, u64::MAX, u32::MAX, (0, 1)),
-        ["others"] => every(true, u64::MAX, u32::MAX, (0, 1)),
+        ["every"] => every(false, u64::MAX, u32::MAX, (0, 1), 0),
+        ["others"] => every(true, u64::MAX, u32::MAX, (0, 1), 0),
         // `2/8`: the third of eight parts, for several machines.
-        [what, part] if matches!(what, "every" | "others") && part.contains('/') => { let (i, of) = part.split_once('/').unwrap(); every(what == "others", u64::MAX, u32::MAX, (i.parse().unwrap(), of.parse().unwrap())) }
-        ["others", seconds] => every(true, seconds.parse().unwrap(), u32::MAX, (0, 1)),
+        [what, part] if matches!(what, "every" | "others") && part.contains('/') => { let (i, of) = part.split_once('/').unwrap(); every(what == "others", u64::MAX, u32::MAX, (i.parse().unwrap(), of.parse().unwrap()), 0) }
+        // With another number the ticks of the clock fall elsewhere.
+        ["others", part, tick] => { let (i, of) = part.split_once('/').unwrap(); every(true, u64::MAX, u32::MAX, (i.parse().unwrap(), of.parse().unwrap()), tick.parse().unwrap()) }
+        ["others", seconds] => every(true, seconds.parse().unwrap(), u32::MAX, (0, 1), 0),
         ["alike", seconds, seed] => alike(seconds.parse().unwrap(), seed.parse().unwrap()),
         ["twice", seconds, seed] => twice(seconds.parse().unwrap(), seed.parse().unwrap()),
         ["random", seconds] => random(seconds.parse().unwrap(), 0, u32::MAX),
@@ -49,13 +51,13 @@ fn random(seconds: u64, first: u64, most: u32) -> i32 {
     let start = Instant::now();
     all(&format!("{first}"), most, |n| (start.elapsed() < Duration::from_secs(seconds)).then(|| search::random((first << 32) + n)))
 }
-fn every(others: bool, seconds: u64, most: u32, (part, of): (u64, u64)) -> i32 {
+fn every(others: bool, seconds: u64, most: u32, (part, of): (u64, u64), tick: u64) -> i32 {
     let start = Instant::now();
     let cases = search::every(others, 0).0;
     println!("{} cases", cases.len());
     let len = cases.len() as u64;
     // Not one story after the other: 7919 is prime, so each comes once.
-    all(if others { "others" } else { "every" }, most, |n| { let n = part + n * of; (n < len && start.elapsed().as_secs() < seconds).then(|| cases[(n * 7919 % len) as usize].clone()) })
+    all(if others { "others" } else { "every" }, most, |n| { let n = part + n * of; (n < len && start.elapsed().as_secs() < seconds).then(|| { let mut case = cases[(n * 7919 % len) as usize].clone(); if tick > 0 { case.seed += 2 * ((n + tick) * 131 % 400) } case }) })
 }
 /// The kept cases, with each step a few calls earlier or later: the calls change with the code, and the case with them.
 fn near(most: u32) -> i32 {

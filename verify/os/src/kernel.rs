@@ -605,7 +605,7 @@ pub fn world<T>(f: impl FnOnce(&mut World) -> T) -> T { WORLD.with_borrow_mut(f)
 pub fn start(windows: &[bool], seed: u64) {
     let tasks = world(|w| std::mem::take(&mut w.tasks));
     drop(tasks);
-    world(|w| *w = World { all: windows.iter().map(|&x| Computer::new(x)).collect(), now: 1_800_000_000_000_000_000, next: 0, hook: None, tasks: vec![], random: seed, woken: None })
+    world(|w| *w = World { all: windows.iter().map(|&x| Computer::new(x)).collect(), now: 1_800_000_000_000_000_000 + (seed as i64 / 2) % 400 * 10_000, next: 0, hook: None, tasks: vec![], random: seed, woken: None })
 }
 /// Nothing runs any more. Files that are still open are closed later without effect.
 pub fn stop() { let tasks = world(|w| std::mem::take(&mut w.tasks)); drop(tasks) }

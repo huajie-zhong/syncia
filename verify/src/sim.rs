@@ -127,7 +127,7 @@ impl World {
         if gap && self.crashed[l] && !self.up[l] && self.unmoved(l, p) { self.oracle.never_there(l, p) }
         // The damaged new file is still aside: the power went once more while it was being replaced. The disk looks the same if the good one was not in place yet.
         if gap && self.crashed[l] && !self.up[l] { let d = &self.d[l]; let base = d.item(p).filter(|(no, i, _)| d.get(&At::Old(*no, i + d.packs.last().unwrap().0.items.len() as u32)).is_some()).map(|(no, i, _)| d.get(&At::Old(no, i)));
-            if let Some(b) = base { self.oracle.side[l].deleted[p].pop(); if let Some(b) = b { self.oracle.never_was(l, p, b.tag) } else { self.oracle.never_there(l, p) } } }
+            if let Some(b) = base { if let Some(b) = b { self.oracle.never_was(l, p, b.tag) } else { self.oracle.never_there(l, p) } } }
         if gap && !self.up[l] && !self.d[l].packs.iter().any(|k| k.0.items.iter().any(|i| number(&i.path) == p && text(i.version()) == was)) && { let r = self.d[l].row(p); r.agreed == Some(None) && r.seen.is_none() } { self.oracle.never_there(l, p) }      // came with a restored disk and was deleted before Syncia first looked
         if c == 0 { self.d[l].remove(&live(p)) } else { self.d[l].write(&live(p), Blob { c, tag, n: 0 }) }
         if self.up[l] && !self.running { self.with(l, |e, lap| e.notice(lap)); }
@@ -239,7 +239,7 @@ impl World {
     pub fn restore(&mut self, l: usize, n: usize) { if let Some(s) = self.past[l].get(n).cloned() { self.stray.retain(|x| x.0 != l); let answers: Vec<_> = (0..PATHS).map(|p| self.d[l].row(p).choice).collect(); self.d[l] = s.0.clone(); self.d[l].settle(); for p in 0..PATHS { if let (Some(k), None) = (answers[p], self.d[l].row(p).choice) { self.oracle.unanswered(if k == syncia_core::Keep::Mine { l } else { 1 - l }, p) } } self.oracle.side[l] = s.1.clone(); if l == 1 { let chain: Vec<Id> = self.d[1].db().points().collect(); self.untold.retain(|x| chain.contains(&Id(x.0 as u128))) } for (id, v, since) in std::mem::take(&mut self.joins) { if self.d.iter().all(|d| d.db().head.point.is_some_and(|x| x.0 < id as u128)) { self.oracle.unjoin(v, since) } else { self.joins.push((id, v, since)) } } self.up[l] = false; self.engine[l] = None; self.crashed[l] = s.2; self.at_flush[l] = (self.d[l].flushes, s.1.now.clone()); self.before_flush[l] = s.1.now.clone();
         // In this state a file was made and deleted again before Syncia ever looked, and meanwhile the other laptop got it from another state.
         // A version that had not come to the other laptop again since that one was restored too: this one had the only copy, and the person took it back.
-        for p in 0..PATHS { if self.oracle.only_there(1 - l, p) { self.oracle.no_promise_for(1 - l, p) } }
+        for p in 0..PATHS { for x in 0..2 { if self.oracle.only_there(x, p) { self.oracle.no_promise_for(x, p) } } }
         for p in 0..PATHS { let (r, name) = (self.d[l].row(p), path(p)); let known = self.d[l].db().past().any(|x| x.path == name) || !self.d[l].packs.is_empty(); if self.d[l].live(p) == 0 && r.agreed == Some(None) && r.seen.is_none() && !known { self.oracle.never_there(l, p) } }
         // Nothing was agreed since this state was made: the other laptop's records are as they were then, and cannot tell of a deletion on this one.
         if self.d[l].db().head.point == self.d[1 - l].db().head.point { for p in 0..PATHS { self.oracle.not_told(1 - l, p) } }

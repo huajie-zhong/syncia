@@ -82,7 +82,7 @@ def main():
     build = ["cargo", "build", "--release", "-q", "-p", "whole"]
     subprocess.run(build, cwd=copy / "verify", check=True)
     correct = shutil.copy2(copy / "target/release/whole", copy / "correct")
-    left = []
+    left, only_kept = [], []
     for name, _, changes in chosen:
         before = {}
         for file, old, new in changes:
@@ -111,19 +111,22 @@ def main():
                 run = subprocess.run([copy / "target/release/whole", *how], cwd=copy, capture_output=True, text=True)
                 if run.returncode:
                     break
-            for new in pathlib.Path(tempfile.gettempdir()).glob("whole-*-1.ron"):
+            here = False
+            for new in pathlib.Path(tempfile.gettempdir()).glob("whole-*-*.ron"):
                 if run.returncode and re.match(r"whole-(near|7|every|others)-", new.name):
                     shutil.copy2(new, copy / f"{name}.ron")
                     if subprocess.run([correct, "case", new], capture_output=True).returncode:
                         print(f"NOT THIS MISTAKE: {new.name} goes wrong without it too", flush=True)
+                    else:
+                        here = True
             lines = run.stdout.strip().splitlines()
             shown = ', '.join(kept) or 'none'
-            found = ' | '.join(l.strip() for l in lines)[:330] if run.returncode else f'NOT FOUND: {lines[-1]}'
+            found = ' | '.join(l.strip() for l in lines)[:330] if here else f'NOT FOUND: {lines[-1]}'
             print(f"{name:26} {time.time() - start:5.1f} s  {found}; kept cases that show it: {shown}", flush=True)
-            if not run.returncode:
-                left.append(name)
+            if not here:
+                (only_kept if kept else left).append(name)
         for at, text in before.items():
             at.write_text(text)
-    print(f"{len(chosen) - len(left)} of {len(chosen)} mistakes found. Not found: {left}")
+    print(f"{len(chosen) - len(left)} of {len(chosen)} mistakes found. Only by a kept case, too rare for this search: {only_kept}. Not found: {left}")
     sys.exit(bool(left))
 main()
