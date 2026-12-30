@@ -107,24 +107,118 @@ pub fn choose(_window: &crate::ui::MainWindow) -> Option<std::path::PathBuf> {
     #[cfg(not(windows))]
     None
 }
-/// If this program has a window already, that one comes to the front.
+/// How large the window is.
+#[cfg(windows)]
+const SIZE: (i32, i32) = (396, 616);
+#[cfg(windows)]
+mod place {
+    use super::SIZE;
+    use slint::winit_030::winit::{self, dpi::PhysicalPosition, platform::windows::{CornerPreference, WindowAttributesExtWindows}};
+    use std::mem;
+    use windows_sys::{core::w, Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, PtInRect, MONITORINFO, MONITOR_DEFAULTTOPRIMARY},
+        UI::{
+            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER},
+            WindowsAndMessaging::{FindWindowW, GetCursorPos},
+        },
+    }};
+    /// Where the icon beside the clock is, or the arrow that it is behind.
+    fn icon() -> Option<RECT> {
+        // SAFETY: plain calls with structures that live long enough.
+        unsafe {
+            let window = FindWindowW(w!("Syncia tray"), std::ptr::null());
+            let id = NOTIFYICONIDENTIFIER { cbSize: mem::size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: window, uID: 1, ..mem::zeroed() };
+            let mut at = mem::zeroed();
+            (!window.is_null() && Shell_NotifyIconGetRect(&id, &mut at) == 0 && at.right > at.left).then_some(at)
+        }
+    }
+    pub fn over_icon() -> bool {
+        // SAFETY: as above.
+        unsafe {
+            let mut p: POINT = mem::zeroed();
+            GetCursorPos(&mut p) != 0 && icon().is_some_and(|at| PtInRect(&at, p) != 0)
+        }
+    }
+    /// Above the icon, and never over the edge of what is free on that screen. The bar may be on any side.
+    fn corner() -> PhysicalPosition<i32> {
+        // SAFETY: as above.
+        unsafe {
+            let at = icon();
+            let p = at.map_or(POINT { x: 0, y: 0 }, |r| POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 });
+            let screen = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY);
+            let mut info: MONITORINFO = mem::zeroed();
+            info.cbSize = mem::size_of::<MONITORINFO>() as u32;
+            GetMonitorInfoW(screen, &mut info);
+            let (mut dpi, mut same) = (96, 96);
+            GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
+            let scale = |n: i32| n * dpi as i32 / 96;
+            let (free, w, h, gap) = (info.rcWork, scale(SIZE.0), scale(SIZE.1), scale(12));
+            let put = |middle: Option<i32>, size: i32, low: i32, high: i32| middle.map_or(high, |m| m - size / 2).min(high - size - gap).max(low + gap);
+            PhysicalPosition::new(put(at.map(|_| p.x), w, free.left, free.right), put(at.map(|_| p.y), h, free.top, free.bottom))
+        }
+    }
+    pub fn attributes(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+        a.with_position(corner()).with_skip_taskbar(true).with_undecorated_shadow(true).with_corner_preference(CornerPreference::Round)
+    }
+}
+#[cfg(windows)]
+pub use place::over_icon;
+#[cfg(not(windows))]
+pub fn over_icon() -> bool {
+    false
+}
+/// Before there is a window.
+pub fn prepare() -> Result<(), slint::PlatformError> {
+    // It draws rarely and little, and the graphics card's driver would take more memory than all the rest.
+    let backend = slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into());
+    #[cfg(windows)]
+    let backend = backend.with_winit_window_attributes_hook(place::attributes);
+    backend.select()
+}
+/// Calls `left` when a person goes on with another window.
+pub fn when_left(ui: &crate::ui::MainWindow, left: impl Fn() + 'static) {
+    use slint::{winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor}, ComponentHandle};
+    ui.window().on_winit_window_event(move |_, event| {
+        if let WindowEvent::Focused(false) = event {
+            left()
+        }
+        EventResult::Propagate
+    });
+    #[cfg(windows)]
+    {
+        let ui = ui.as_weak();
+        // The window can only be asked to come to the front when it is there.
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            if let Some(ui) = ui.upgrade() {
+                ui.window().with_winit_window(|w| w.focus_window());
+            }
+        });
+    }
+}
+/// If this program has a window already, that one closes: a click on the icon opens it, and the next one closes it.
+/// But where a person has begun to do something, it comes to the front.
 #[cfg(windows)]
 pub fn open_already(title: &str) -> bool {
-    use windows_sys::Win32::{
+    use windows_sys::{core::w, Win32::{
         Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
         System::Threading::CreateMutexW,
-        UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE},
-    };
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        UI::WindowsAndMessaging::{FindWindowW, GetPropW, PostMessageW, SetForegroundWindow, WM_CLOSE},
+    }};
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
     // SAFETY: the texts live until the calls are over. The mutex is there until this process ends.
     unsafe {
-        CreateMutexW(std::ptr::null(), 0, wide("Local\\Syncia window").as_ptr());
+        CreateMutexW(std::ptr::null(), 0, w!("Local\\Syncia window"));
         if GetLastError() != ERROR_ALREADY_EXISTS {
             return false;
         }
-        let window = FindWindowW(wide("Window Class").as_ptr(), wide(title).as_ptr()); // the class that winit gives
-        if !window.is_null() {
-            ShowWindow(window, SW_RESTORE);
+        let window = FindWindowW(w!("Window Class"), title.as_ptr()); // the class that winit gives
+        if window.is_null() {
+            // It is just opening or closing.
+        } else if GetPropW(window, w!("Syncia stays")).is_null() {
+            PostMessageW(window, WM_CLOSE, 0, 0);
+        } else {
             SetForegroundWindow(window);
         }
         true
@@ -134,6 +228,26 @@ pub fn open_already(title: &str) -> bool {
 pub fn open_already(_title: &str) -> bool {
     false
 }
+/// Whether the icon beside the clock closes the window.
+pub fn stays(_ui: &crate::ui::MainWindow, _stays: bool) {
+    #[cfg(windows)]
+    {
+        use slint::{winit_030::{winit::raw_window_handle::{HasWindowHandle, RawWindowHandle}, WinitWindowAccessor}, ComponentHandle};
+        use windows_sys::{core::w, Win32::UI::WindowsAndMessaging::{RemovePropW, SetPropW}};
+        _ui.window().with_winit_window(|w| {
+            let Ok(RawWindowHandle::Win32(h)) = w.window_handle().map(|h| h.as_raw()) else { return };
+            let h = h.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+            // SAFETY: the window is there as long as it is borrowed.
+            unsafe {
+                if _stays {
+                    SetPropW(h, w!("Syncia stays"), h);
+                } else {
+                    RemovePropW(h, w!("Syncia stays"));
+                }
+            }
+        });
+    }
+}
 /// The icon beside the clock. If there is one already, the new one ends by itself.
 pub fn icon() {
     #[cfg(windows)]
@@ -141,5 +255,10 @@ pub fn icon() {
 }
 /// The window, or if it is open, it comes to the front.
 pub fn window() {
+    #[cfg(windows)]
+    // SAFETY: a plain call. Windows let this program come to the front because of a click, and so it may pass that on.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY);
+    }
     let _ = setup::program("syncia-window").and_then(|at| Command::new(at).spawn());
 }

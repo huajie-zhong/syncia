@@ -63,7 +63,7 @@ fn follow() {
     let recent = |only: Option<&str>| daemon::ask::<Vec<daemon::File>>(&home, &Ask::Recent("F".into(), 5, only.map(Into::into))).unwrap().unwrap();
     let files = recent(None);
     assert!(recent(Some("a")) == files && recent(Some("b")).is_empty());
-    assert_eq!(files.iter().map(|f| (&*f.folder, &*f.path, f.size)).collect::<Vec<_>>(), [("a", "f", 1)]);
+    assert_eq!(files.iter().map(|f| (&*f.folder, &*f.path, f.size, f.same)).collect::<Vec<_>>(), [("a", "f", 1, true)]);
     drop(two);
     let s = until("away", &|s| !s.connected);
     assert!(s.same.is_some());
@@ -71,6 +71,8 @@ fn follow() {
     for i in 0..2 {
         fs::write(dir.path().join(format!("laptop{i}/a/f")), format!("same\nfrom {i}\n")).unwrap()
     }
+    until("it is seen", &|s| s.folders[0].here.open == 1);
+    assert!(!recent(None)[0].same);
     let two = start(1);
     let s = until("a question", &|s| s.connected && !s.folders[0].questions.is_empty() && !s.folders[0].here.busy);
     let ask = || daemon::ask::<Compared>(&home, &Ask::Compare("a".into(), s.folders[0].questions[0].clone())).unwrap().unwrap();

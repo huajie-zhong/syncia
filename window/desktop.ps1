@@ -15,6 +15,16 @@ public static class Tray {
     var id = new Id(); id.size = (uint)Marshal.SizeOf(id); id.window = FindWindowW("Syncia tray", null); id.id = 1; Rect r;
     return id.window != IntPtr.Zero && Shell_NotifyIconGetRect(ref id, out r) == 0;
   }
+  public static Rect Where() {
+    var id = new Id(); id.size = (uint)Marshal.SizeOf(id); id.window = FindWindowW("Syncia tray", null); id.id = 1; Rect r;
+    Shell_NotifyIconGetRect(ref id, out r); return r;
+  }
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr w, uint m, IntPtr a, string b, uint f, uint t, out IntPtr r);
+  // Windows says so when a person chooses dark or light.
+  public static void Colours() { IntPtr r; SendMessageTimeoutW((IntPtr)0xffff, 0x1a, IntPtr.Zero, "ImmersiveColorSet", 2, 1000, out r); }
+  // What Windows sends when a person clicks on the icon.
+  public static void Click() { PostMessageW(FindWindowW("Syncia tray", null), 0x8001, IntPtr.Zero, (IntPtr)0x400); }
   // What the menu of the icon sends.
   public static void Choose(int what) { PostMessageW(FindWindowW("Syncia tray", null), 0x111, (IntPtr)what, IntPtr.Zero); }
 }
@@ -47,15 +57,17 @@ $element = [Windows.Automation.AutomationElement]
 function Is($property, $value) { New-Object Windows.Automation.PropertyCondition $property, $value }
 function Window { $element::RootElement.FindFirst('Children', (New-Object Windows.Automation.AndCondition (Is $element::NameProperty 'Syncia'), (Is $element::ClassNameProperty 'Window Class'))) }
 function Find($name) { $w = Window; if ($w) { $w.FindFirst($tree, (Is $element::NameProperty $name)) } }
+function Like($start) { $w = Window; if ($w) { $w.FindAll($tree, (Is $element::ControlTypeProperty ([Windows.Automation.ControlType]::Button))) | Where-Object { $_.Current.Name -like "$start*" } | Select-Object -First 1 } }
 function Press($name) {
   Until "the button '$name'" { $b = Find $name; $b -and $b.Current.IsEnabled }
   (Find $name).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
+$name = [Net.Dns]::GetHostName()
 $text = "$($roots[0])\a.txt", "$($roots[1])\a.txt"
 try {
   # The first laptop, as a person opens it for the first time.
   "setup: $(Syncia 0 setup)"
-  $window = Start-Process "$Bin\syncia-window.exe" -PassThru
+  $window = Start-Process "$Bin\syncia-window.exe" -ArgumentList '--stay' -PassThru
   Press 'Show a code here'
   Until 'a code' { Find 'Cancel' }
   Picture 'code'
@@ -65,7 +77,7 @@ try {
   Picture 'add'
   "add: $(Syncia 0 add notes $roots[0]) $(Syncia 1 add notes $roots[1])"
   $two = Two
-  Press 'Back'
+  Press 'Close'
   Until 'the window has started the icon' { [Tray]::There() }
   Press 'Start'
   Until 'safe to switch' { Find 'Safe to switch' }
@@ -73,6 +85,7 @@ try {
   Until 'a file arrives' { Test-Path $text[1] }
   Press 'Sync now'
   Until 'safe again' { Find 'Safe to switch' }
+  Until 'the file is listed' { Find 'a.txt, notes' }
   Picture 'safe'
 
   # Killed, it comes back.
@@ -83,26 +96,29 @@ try {
 
   # Changed on both while they are apart.
   Stop-Process -Id $two.Id -Force; $two.WaitForExit()
-  Until 'not connected' { Find 'Not connected' } 60
-  Picture 'away'
+  Until 'not connected' { Find "$name is away" } 60
   Set-Content $text[0] 'mine'
   Set-Content $text[1] 'the other one'
+  Until 'one file waits' { Find '1 file goes over when it is back.' }
+  Start-Sleep 2
+  Picture 'away'
   $two = Two
-  Until 'the question' { Find "Keep the other laptop's" } 90
+  Until 'the question' { Find 'Which a.txt?' } 90
   Start-Sleep 2
   Picture 'asks'
-  Press "Keep the other laptop's"
+  Press "Keep this one, $name"
   Until 'the answer counts' { (Get-Content $text[0]) -eq 'the other one' }
   Until 'safe after the answer' { Find 'Safe to switch' }
 
   # The version that lost comes back.
   Until 'it is in the old versions' { Get-ChildItem -Recurse -File "$top\one\.syncia\notes\history" -ErrorAction SilentlyContinue | Where-Object { (Get-Content $_.FullName) -eq 'mine' } } 90
-  Press 'Old versions'
-  Until 'the list' { Find 'Restore' }
+  Press 'a.txt, notes'
+  Until 'its old versions' { Like 'Bring this one back' }
   Picture 'old'
-  Press 'Restore'
+  Press (Like 'Bring this one back').Current.Name
   Until 'it is restored on both' { (Get-Content $text[1]) -and (Get-Content $text[1]) -ne 'the other one' }
-  Press 'Back'
+  Press 'Undo'
+  Until 'and undone on both' { (Get-Content $text[1]) -eq 'the other one' }
   Until 'safe after that' { Find 'Safe to switch' }
 
   # What it costs while nothing happens.
@@ -112,9 +128,32 @@ try {
   $a = & $cpu; Start-Sleep 20; $b = & $cpu
   0..2 | ForEach-Object { '{0}: {1:n0} ms of CPU in 20 s, {2:n1} MB of its own memory' -f $names[$_], ($b[$_] - $a[$_]), ((Get-Process $names[$_]).PrivateMemorySize64 / 1MB) }
 
-  # A second start ends, and the bar at the bottom starts again as after a crash.
-  $second = Start-Process "$Bin\syncia-window.exe" -PassThru
-  Until 'only one window' { $second.HasExited }
+  # A click on the icon closes the window, and the next one opens it: dark now, above the icon, and in front.
+  [Tray]::Click()
+  Until 'a click closes the window' { $window.HasExited }
+  $colours = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+  'AppsUseLightTheme', 'SystemUsesLightTheme' | ForEach-Object { New-ItemProperty $colours $_ -Value 0 -PropertyType DWord -Force | Out-Null }
+  [Tray]::Colours()
+  Start-Sleep 3
+  $clicked = Get-Date
+  [Tray]::Click()
+  while (-not (Window)) { if ((Get-Date) -gt $clicked.AddSeconds(20)) { Picture 'failed'; throw 'a click opens no window' }; Start-Sleep -Milliseconds 10 }
+  '{0:n0} ms from the click to the window' -f ((Get-Date) - $clicked).TotalMilliseconds
+  Until 'it knows how things are' { Find 'Safe to switch' }
+  Start-Sleep 2
+  Picture 'dark'
+  $r = (Window).Current.BoundingRectangle; $i = [Tray]::Where(); $free = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  "the window: $r, the icon: $($i.l) $($i.t) $($i.r) $($i.b), free: $free"
+  if ($r.Left -lt $free.Left -or $r.Top -lt $free.Top -or $r.Right -gt $free.Right -or $r.Bottom -gt $free.Bottom) { throw 'the window is not where there is room' }
+  # Who goes on with another program does not want it any more.
+  $other = Start-Process notepad -PassThru
+  Until 'another window is there' { $other.Refresh(); $other.MainWindowHandle -ne 0 }
+  [Tray]::SetForegroundWindow($other.MainWindowHandle) | Out-Null
+  Until 'it closes by itself' { -not (Get-Process syncia-window -ErrorAction SilentlyContinue) }
+  Stop-Process -Id $other.Id
+  $window = Start-Process "$Bin\syncia-window.exe" -ArgumentList '--stay' -PassThru
+  Until 'open again' { Find 'Safe to switch' }
+  # The bar at the bottom starts again as after a crash.
   Stop-Process -Name explorer -Force
   Until 'the icon is back' { [Tray]::There() } 60
   # Stop, start and quit in the menu of the icon.
@@ -127,7 +166,7 @@ try {
   Until 'started' { Find 'Safe to switch' } 60
   [Tray]::Choose(5)
   Until 'all is gone' { -not (Get-Process synciad, syncia-tray -ErrorAction SilentlyContinue) }
-  $window.CloseMainWindow() | Out-Null
+  Start-Process "$Bin\syncia-window.exe"
   Until 'the window is closed' { $window.HasExited }
   'all passed'
 } finally {

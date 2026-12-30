@@ -111,6 +111,8 @@ pub struct File {
     /// Seconds since 1970.
     pub time: i64,
     pub size: u64,
+    /// The other laptop has it like this, as far as anybody knows.
+    pub same: bool,
 }
 /// A question, for people. The versions are the first digits of their hash; no file is `None`.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
@@ -361,7 +363,7 @@ fn control(known: &Arc<Known>) -> io::Result<()> {
                     let mut files: Vec<File> = rooms.iter().filter(|r| only.as_ref().is_none_or(|o| *o == r.config.name)).flat_map(|room| {
                         let (folder, find) = (room.config.name.clone(), find.clone());
                         let files = ask_room(room, move |f| f.recent(&find, most)).unwrap_or_default();
-                        files.into_iter().map(move |r| File { folder: folder.clone(), path: String::from_utf8_lossy(r.path.bytes()).into(), time: r.time, size: r.size })
+                        files.into_iter().map(move |(r, same)| File { folder: folder.clone(), path: String::from_utf8_lossy(r.path.bytes()).into(), time: r.time, size: r.size, same })
                     }).collect();
                     files.sort_by(|a, b| (b.time, &a.path).cmp(&(a.time, &b.path)));
                     files.truncate(most);

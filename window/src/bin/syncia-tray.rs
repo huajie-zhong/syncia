@@ -37,7 +37,7 @@ mod icon {
         core::w,
         Win32::{
             Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM},
-            System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+            System::{LibraryLoader::GetModuleHandleW, Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD}, Threading::CreateMutexW},
             UI::{
                 HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE},
                 Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4},
@@ -63,7 +63,7 @@ mod icon {
         view: View,
         /// The icon that is shown, for Windows and for people.
         icon: HICON,
-        look: Option<Look>,
+        look: Option<(Look, bool)>,
     }
     // SAFETY: a handle is only a number, and any thread of the process may use an icon.
     unsafe impl Send for State {}
@@ -175,23 +175,30 @@ mod icon {
     unsafe fn data(window: HWND) -> NOTIFYICONDATAW {
         NOTIFYICONDATAW { cbSize: mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: window, uID: 1, ..mem::zeroed() }
     }
-    unsafe fn make(look: Look) -> HICON {
+    /// Whether the bar at the bottom is light.
+    unsafe fn light() -> bool {
+        let (mut on, mut size) = (0u32, 4);
+        let at = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        RegGetValueW(HKEY_CURRENT_USER, at, w!("SystemUsesLightTheme"), RRF_RT_REG_DWORD, ptr::null_mut(), (&raw mut on).cast(), &mut size) == 0 && on == 1
+    }
+    unsafe fn make(look: Look, light: bool) -> HICON {
         let n = GetSystemMetrics(SM_CXSMICON).max(16);
-        let mut points = icon::draw(look, n as u32);
+        let mut points = icon::draw(look, n as u32, light);
         points.chunks_mut(4).for_each(|p| p.swap(0, 2)); // Windows wants blue first
         let mask = vec![0u8; ((n + 15) / 16 * 2 * n) as usize];
         CreateIcon(ptr::null_mut(), n, n, 1, 32, mask.as_ptr(), points.as_ptr())
     }
     /// Shows what the state says now.
     unsafe fn refresh(window: HWND) {
+        let light = light();
         let (shown, tip, icon, old, next) = {
             let mut guard = state();
             let s = &mut *guard;
             let shown = s.tray.show(s.start.elapsed(), &s.view);
             let old = s.icon;
-            if s.look != Some(shown.look) {
-                s.icon = make(shown.look);
-                s.look = Some(shown.look)
+            if s.look != Some((shown.look, light)) {
+                s.icon = make(shown.look, light);
+                s.look = Some((shown.look, light))
             }
             let next = shown.next.map(|at| at.saturating_sub(s.start.elapsed()));
             (shown, wide(&format!("Syncia: {}\n{}", s.view.headline, s.view.detail)), s.icon, old, next)
@@ -268,7 +275,7 @@ mod icon {
                 }
                 _ => {}
             },
-            NEWS | WM_TIMER => refresh(window),
+            NEWS | WM_TIMER | WM_SETTINGCHANGE => refresh(window), // the last: maybe the bar is dark now
             WM_COMMAND => match w & 0xffff {
                 OPEN => run::window(),
                 NOW => ask(Ask::Now, None),

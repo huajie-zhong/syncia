@@ -521,9 +521,11 @@ impl Folder {
             _ => Some(None), // the connection was lost, or a person looks at something else
         }
     }
-    /// The files that were saved last, the newest first.
-    pub fn recent(&self, find: &str, most: usize) -> Vec<Recent> {
-        self.on.as_ref().and_then(|(place, _)| place.recent(find, most).ok()).unwrap_or_default()
+    /// The files that were saved last, the newest first, and whether the other laptop has them like this.
+    pub fn recent(&self, find: &str, most: usize) -> Vec<(Recent, bool)> {
+        let Some((place, _)) = &self.on else { return vec![] };
+        let open: BTreeSet<Path> = place.open_rows().into_iter().map(|r| r.0).collect();
+        place.recent(find, most).unwrap_or_default().into_iter().map(|r| { let same = !open.contains(&r.path); (r, same) }).collect()
     }
     pub fn denied(&self) -> Vec<Path> {
         self.on.iter().flat_map(|(place, _)| place.denied()).collect()

@@ -109,8 +109,8 @@ mod tests {
     use super::*;
     use crate::view::Card;
     fn view(look: Look, cards: &[(&str, bool)]) -> View {
-        let card = |&(title, both): &(&str, bool)| Card { folder: "a".into(), title: title.into(), text: String::new(), here: "", there: "", files: vec![], shown: vec![], both };
-        View { look, headline: "h".into(), detail: String::new(), cards: cards.iter().map(card).collect(), folders: vec![] }
+        let card = |&(title, both): &(&str, bool)| Card { folder: "a".into(), title: title.into(), ask: String::new(), text: String::new(), sides: [("", ""); 2], after: String::new(), files: vec![], shown: vec![], both };
+        View { look, headline: "h".into(), detail: String::new(), other: None, moving: [0; 2], cards: cards.iter().map(card).collect(), folders: vec![] }
     }
     const S: fn(u64) -> Time = Duration::from_secs;
     #[test]
