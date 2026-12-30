@@ -1,0 +1,1 @@
+(windows:(false,false),steps:[(4294967295,Save(l:1,p:"d/c",how:Over)),(4294967295,Move(l:1,p:"d/c",to:"d/b")),(0,Power(l:1,names:8,blocks:4)),(4294967295,Wipe(l:1)),(4294967295,Save(l:0,p:"a",how:Large)),(4294967295,Shut(l:1,p:"d/b"))],seed:0)

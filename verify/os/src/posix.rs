@@ -122,7 +122,7 @@ pub mod inotify {
                 let r = c.reports.get_mut(&self.whose).ok_or(Errno::IO)?;
                 if !r.queue.is_empty() {
                     let r = r.queue.remove(0);
-                    let mut flags = match r.how { How::Created => ReadFlags::CREATE, How::Deleted => ReadFlags::DELETE, How::Left => ReadFlags::MOVED_FROM, How::Came => ReadFlags::MOVED_TO, How::Written => ReadFlags::MODIFY, How::Closed => ReadFlags::CLOSE_WRITE, How::Rights => ReadFlags::ATTRIB };
+                    let mut flags = match r.how { How::Created => ReadFlags::CREATE, How::Deleted => ReadFlags::DELETE, How::Left => ReadFlags::MOVED_FROM, How::Came => ReadFlags::MOVED_TO, How::Written => ReadFlags::MODIFY, How::Closed => ReadFlags::CLOSE_WRITE, How::Rights => ReadFlags::ATTRIB, How::Itself => ReadFlags::MOVE_SELF };
                     if r.folder { flags |= ReadFlags::ISDIR }
                     return Ok(Event { id: r.dir, name: Some(CString::new(r.name).unwrap()), flags });
                 }

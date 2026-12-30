@@ -106,6 +106,8 @@ impl Oracle {
     fn undone_choice(&mut self, l: usize, p: usize, v: u16) -> Option<Tag> { let now = self.side[l].now[p]; if !self.all[now as usize].joined || !self.from(now, v) || self.content(now) == self.content(v) { return None }
         let e = self.add(vec![now], self.content(v), false, l, p); self.all[e as usize].undoes = Some(v); self.all[e as usize].loose = true; self.excused[p] = true; self.side[l].now[p] = e; Some(Tag(e)) }
     /// The power went right after a person had answered, and took the answer: the version of w counts as it did before.
+    /// The other laptop still knows the answer that keeps the version of w.
+    pub fn still_answered(&mut self, w: usize, p: usize) { let (now, other) = (self.side[w].now[p], self.side[1 - w].now[p]); if let Some(v) = (0..self.all.len() as u16).rev().find(|&v| { let x = &self.all[v as usize]; x.path == p && x.joined && x.parents.contains(&now) && self.content(v) == self.content(now) && self.from(v, other) }) { self.side[w].now[p] = v; self.all[v as usize].seen[w] = true } }
     pub fn unanswered(&mut self, w: usize, p: usize) { let v = &self.all[self.side[w].now[p] as usize]; if v.joined && v.parents.len() == 2 && self.content(v.parents[0]) != self.content(v.parents[1]) { self.side[w].now[p] = v.parents[0]; self.excused[p] = true } }
     /// Syncia's own records and packs on l are gone: it can keep no promise made there.
     /// `l` was told of a version that is on neither laptop, and it was not `l` that lost it: the disk of `l` was set back too, and what is there now is from before, or was made since without it.
@@ -205,9 +207,11 @@ impl Oracle {
     /// Both show a question, and it says that l has no such file.
     pub fn says_gone(&mut self, l: usize, p: usize) { self.side[l].gone[p] = Some(self.side[l].now[p]) }
     /// Both are connected, idle, and nothing was interrupted. `told`: this time there was something to tell each other. `noted`: Syncia on this laptop still has it in its list.
-    pub fn met(&mut self, p: usize, card: bool, doubt: bool, told: bool, noted: impl Fn(usize, u8) -> bool) -> Result<(), String> {
+    pub fn met(&mut self, p: usize, card: bool, doubt: bool, told: bool, noted: impl Fn(usize, u8) -> bool, kept: impl Fn(usize, u8) -> bool) -> Result<(), String> {
         self.same(p); if told && !card && !doubt && (0..2).all(|l| self.content(self.side[l].now[p]) == 0) { let [x, y] = &mut self.side; for s in [&*x, &*y].map(|s| s.now[p]) { if self.all[s as usize].joined && !y.deleted[p].iter().any(|d| d.0 == s) { y.deleted[p].push((s, 0)) } } let (a, b) = (x.deleted[p].clone(), y.deleted[p].clone()); for (l, to, from) in [(1, x, b), (0, y, a)] { for d in from { if noted(l, d.1) && !to.deleted[p].contains(&d) { to.deleted[p].push(d) } } } }
         let (a, b) = (self.side[0].now[p], self.side[1].now[p]); let same = a == b;
+        // Its sender's disk was set back since, and this laptop could not put it in place: it is in the history.
+        for l in 0..2 { if self.excused[p] && !card && self.side[l].promised[p].is_some_and(|v| kept(l, self.content(v))) { self.side[l].promised[p] = None } }
         for l in 0..2 { if let Some(v) = self.side[l].promised[p] { let now = self.side[l].now[p]; let deleted = (v + 1..self.all.len() as u16).any(|x| { let y = &self.all[x as usize]; !y.joined && y.by.is_some() && (y.content == 0 && (y.seen == [true; 2] || y.by == Some(l)) && self.from(x, v) || (self.from(now, x) || y.content == 0 && y.by == Some(l)) && y.parents.iter().any(|&q| self.content(q) == self.content(v))) }); if !card && !deleted && self.content(self.side[l].now[p]) != self.content(v) && !self.covers(self.side[l].now[p], v) && !self.all[v as usize].undoes.is_some_and(|z| self.covers(now, z)) /* only the return to that older version was undone by a power cut */ { return Err(format!("laptop {l}, path {p}: confirmed version {} is gone without a word", self.content(v))) } } }
         if !card { self.both[p] = false }
         if same { for l in 0..2 { self.open_edit[l][p] = false } if !card && !doubt { self.excused[p] = false } }

@@ -137,7 +137,7 @@ impl Reports {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Report { pub dir: i32, pub name: Vec<u8>, pub how: How, pub folder: bool }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum How { Created, Deleted, Left, Came, Written, Closed, Rights }
+pub enum How { Created, Deleted, Left, Came, Written, Closed, Rights, Itself }
 impl How { pub fn moved(self) -> bool { matches!(self, How::Created | How::Deleted | How::Left | How::Came) } }
 
 #[derive(Clone, Debug)]
@@ -444,6 +444,7 @@ impl Computer {
         if self.windows { self.may_move(id)? }
         self.take(a, &from);
         self.report(a, &from, How::Left, folder);
+        if !self.windows { self.report(id, b"", How::Itself, folder) }
         self.put(b, to, id);
         let t = self.time(now);
         self.edit(id).changed = t;

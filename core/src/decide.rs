@@ -54,7 +54,7 @@ pub(crate) fn missing<'a>(lines: impl Iterator<Item = (&'a Path, &'a Line, Optio
     let new: HashSet<Hash> = lines.clone().flat_map(|(_, l, f)| [Some(l), f]).flatten().filter(|x| x.changed()).filter_map(|x| x.here).collect();
     let question = |(path, l, f): (&'a Path, &'a Line, Option<&'a Line>)| {
         let was = l.agreed??; // without a note both agree on this
-        let there = Line { here: Some(was), loses: false, ..l.clone() };
+        let there = Line { here: Some(was), ..l.clone() };
         let f = f.unwrap_or(&there);
         let gone = l.here.is_none() && !f.loses || f.here.is_none() && !l.loses;
         if !gone || new.contains(&was) || noted.contains(path) {

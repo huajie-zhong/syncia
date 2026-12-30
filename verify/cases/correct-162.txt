@@ -1,0 +1,12 @@
+# mistake: correct
+# deleted file came back on laptop 1, path 1: content 2
+restore 1 0
+sync @0 power 0 1 1 false
+sync @3 save 0 1 New
+restore 1 1
+sync @17 power 1 1 1 false
+sync @24 power 0 4 1 false
+save 0 1 Delete
+sync
+restore 0 4
+restore 1 7
