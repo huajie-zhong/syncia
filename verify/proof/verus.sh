@@ -16,5 +16,5 @@ if [ ! -x "$VERUS/bin/cargo-verus" ]; then
   cd - > /dev/null && rm -rf "$VERUS/source" "$VERUS/z3"
 fi
 export VERUS_Z3_PATH="$VERUS/bin/z3" PATH="$VERUS/bin:$PATH"
-(cd local && CARGO_TARGET_DIR="$VERUS/target" cargo-verus verus verify)
+for part in local windows app; do (cd $part && CARGO_TARGET_DIR="$VERUS/target" cargo-verus verus verify); done
 [ "$1" != broken ] || TMPDIR="$VERUS" python3 broken.py cargo-verus verus verify

@@ -1,5 +1,6 @@
 //! The connection to the other laptop: one encrypted TCP connection, found by a small broadcast or by its last address.
 //! Threads and sockets; what to do is decided in `hub`.
+use crate::frames::{self, Sending, FRAME, HEAD};
 use crate::hub::{self, Hub, In, Net};
 pub use crate::hub::{Class, LinkEvent};
 use lz4_flex::block::{compress_into, decompress_into, get_maximum_output_size};
@@ -22,17 +23,11 @@ pub const PORT: u16 = 47653;
 /// Both laptops must speak the same version. Only these bytes and their place never change.
 const MAGIC: [u8; 6] = *b"synci\x01";
 const NOISE: &str = "Noise_NNpsk0_25519_AESGCM_BLAKE2b";
-/// The largest message of Noise, and what fits in it.
-const SEALED: usize = 65_535;
-const FRAME: usize = SEALED - 16;
-/// Before the bytes of a frame: class, flags, folder.
-const HEAD: usize = 4;
-const LAST: u8 = 1;
-const PACKED: u8 = 2;
+/// The largest message of Noise.
+const SEALED: usize = FRAME + 16;
 /// Strangers get this long, and at most so many at a time.
 const PROOF: Duration = Duration::from_secs(10);
 const STRANGERS: usize = 4;
-const LONGEST: usize = 1 << 30;
 pub type Key = [u8; 32];
 
 #[derive(Clone)]
@@ -59,12 +54,12 @@ struct Queue {
 }
 #[derive(Default)]
 struct Waiting {
-    messages: [VecDeque<(u16, Arc<[u8]>, usize)>; 3],
+    messages: [VecDeque<Sending>; 3],
     closed: bool,
 }
 impl Queue {
     fn push(&self, class: Class, folder: u16, bytes: Vec<u8>) {
-        lock(&self.waiting).messages[class as usize].push_back((folder, bytes.into(), 0));
+        lock(&self.waiting).messages[class as usize].push_back(Sending { folder, bytes, at: 0 });
         self.more.notify_one()
     }
     fn close(&self) {
@@ -81,18 +76,7 @@ impl Queue {
             if waiting.closed {
                 return None;
             }
-            if let Some(class) = waiting.messages.iter().position(|m| !m.is_empty()) {
-                let (folder, bytes, at) = waiting.messages[class].front_mut().unwrap();
-                let end = bytes.len().min(*at + FRAME - HEAD);
-                let last = end == bytes.len();
-                let mut frame = Vec::with_capacity(HEAD + end - *at);
-                frame.extend([class as u8, if last { LAST } else { 0 }]);
-                frame.extend(folder.to_le_bytes());
-                frame.extend(&bytes[*at..end]);
-                *at = end;
-                if last {
-                    waiting.messages[class].pop_front();
-                }
+            if let Some(frame) = (0..).zip(&mut waiting.messages).find_map(|(class, messages)| frames::cut(class, messages)) {
                 return Some(frame);
             }
             waiting = self.more.wait(waiting).unwrap_or_else(|e| e.into_inner())
@@ -265,9 +249,7 @@ fn write_all(mut stream: TcpStream, noise: &StatelessTransportState, queue: &Que
         // Source code becomes less than half; what does not become smaller stays as it is.
         if let (true, Ok(n)) = (frame.len() > 200, compress_into(&frame[HEAD..], &mut small)) {
             if n < frame.len() / 10 * 9 {
-                frame[1] |= PACKED;
-                frame.truncate(HEAD);
-                frame.extend(&small[..n])
+                frames::pack(&mut frame, &small[..n])
             }
         }
         let n = noise.write_message(nonce, &frame, &mut sealed[2..]).map_err(|e| bad(&e.to_string()))?;
@@ -290,26 +272,18 @@ fn read_all(stream: TcpStream, noise: &StatelessTransportState, id: u64, to: &Se
         stream.read_exact(&mut sealed[..n])?;
         let n = noise.read_message(nonce, &sealed[..n], &mut frame).map_err(|e| bad(&e.to_string()))?;
         nonce += 1;
-        let [class, flags, a, b, ref bytes @ ..] = frame[..n] else { return Err(bad("frame")) };
-        let class = match class {
-            0 => Class::Control,
-            1 => Class::Ordered,
-            2 => Class::Bulk,
-            _ => return Err(bad("frame")),
-        };
-        let bytes = if flags & PACKED != 0 {
+        let head = frames::open(&frame[..n]).ok_or_else(|| bad("frame"))?;
+        let class = [Class::Control, Class::Ordered, Class::Bulk][head.class as usize];
+        let bytes = &frame[HEAD..n];
+        let bytes = if head.packed {
             let n = decompress_into(bytes, &mut plain).map_err(|e| bad(&e.to_string()))?;
             &plain[..n]
         } else {
             bytes
         };
-        let part = &mut parts[class as usize];
-        if part.len() + bytes.len() > LONGEST {
-            return Err(bad("message too long"));
-        }
-        part.extend(bytes);
-        let event = if flags & LAST != 0 {
-            In::Message { conn: id, class, folder: u16::from_le_bytes([a, b]), bytes: std::mem::take(part) }
+        let whole = frames::join(&mut parts[class as usize], bytes, head.last).map_err(|_| bad("message too long"))?;
+        let event = if let Some(bytes) = whole {
+            In::Message { conn: id, class, folder: head.folder, bytes }
         } else if told.elapsed() > Duration::from_millis(500) {
             In::Heard(id)
         } else {

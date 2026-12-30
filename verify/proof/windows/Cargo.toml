@@ -1,0 +1,28 @@
+[package]
+name = "syncia-local-windows"
+version = "0.1.0"
+edition = "2021"
+description = "The same for Windows, on the simulated system that `verify/` has."
+[lib]
+path = "../../../local/src/lib.rs"
+test = false
+doctest = false
+[features]
+default = ["sim", "ntfs"]
+sim = []
+ntfs = []
+[dependencies]
+syncia-core = { path = "../../../core", features = ["serde"] }
+blake3 = "1"
+sim-os = { path = "../../os" }
+libc = "0.2"
+postcard = { version = "1", features = ["use-std"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+rustix = { version = "1", features = ["event", "fs"] }
+serde = { version = "1", features = ["derive", "rc"] }
+vstd = "=0.0.0-2026-12-27-0304"
+[package.metadata.verus]
+verify = true
+[workspace]
+[lints.rust]
+unexpected_cfgs = { level = "allow" }

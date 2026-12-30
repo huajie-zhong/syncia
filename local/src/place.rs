@@ -1,7 +1,7 @@
 //! One laptop: the synced folder and what Syncia keeps beside it.
 use crate::{
     ignore::{Rules, LIST},
-    files::{absolute, boot, flush_dir, prepare_program, Body, Clock, Kind, Lease, Renamed, Tree},
+    files::{self, absolute, boot, flush_dir, prepare_program, Body, Clock, Kind, Lease, Renamed, Tree},
     os::{self, fs, thread, time::{Instant, SystemTime, UNIX_EPOCH}},
     packs::{self, Packs},
     records::Records,
@@ -323,9 +323,7 @@ impl Place {
         self.side.harden(pads)
     }
     fn flush_files(&mut self) -> Result<()> {
-        self.root.flush()?;
-        self.side.flush()?;
-        self.side.flush_disk()
+        files::flush(&mut self.root, &mut self.side)
     }
     /// The signature, if any later write would give another one.
     fn settled(&self, sig: Sig) -> Result<Option<Sig>> {
@@ -913,7 +911,7 @@ impl Disk for Place {
     }
     fn flush_packs(&mut self) -> Res<()> {
         // The content of a large file is on disk before anything counts on it, and stays there.
-        let large = if std::mem::take(&mut self.placed) { self.side.flush().and_then(|_| self.side.harden(self.options.pads)) } else { Ok(()) };
+        let large = if std::mem::take(&mut self.placed) { files::flush_hard(&mut self.side, self.options.pads) } else { Ok(()) };
         self.keep_error(large.and_then(|_| self.packs.flush()))
     }
     fn drop_packs(&mut self, no: u64) -> Res<()> {
