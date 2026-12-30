@@ -86,11 +86,11 @@ impl Judge {
         }
     }
     /// After a power cut on `l`: its files before and after, every version that it has now, and what is left on both.
-    pub fn power(&mut self, l: usize, before: &Files, after: &Files, own: &BTreeSet<String>, left: &BTreeSet<String>) {
-        self.cut = true;
+    pub fn power(&mut self, l: usize, before: &Files, after: &Files, own: &BTreeSet<String>, left: &BTreeSet<String>, calm: bool) {
+        self.cut |= !calm; // otherwise only what the person's own programs saved here was not flushed
         self.down[l] = true;
         let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
-        for p in paths { if before.get(p) != after.get(p) { self.vague.insert(p.clone()); } }
+        for p in paths { if before.get(p) != after.get(p) && (!calm || self.all.iter().any(|v| v.by == l && v.path == *p)) { self.vague.insert(p.clone()); } }
         for &i in &self.shown[l] { let v = &self.all[i]; if !own.contains(v.text.as_ref().unwrap()) || after.get(&v.path) != v.text.as_ref() { self.replaced[l].insert(i); } }
         for (i, v) in self.all.iter_mut().enumerate() {
             match &v.text {
@@ -105,12 +105,12 @@ impl Judge {
         }
     }
     /// Everything that Syncia knew on `l` is gone, and its history: it can only compare both laptops then.
-    pub fn wipe(&mut self, l: usize, before: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
+    pub fn wipe(&mut self, l: usize, here: &Files, before: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
         (self.cut, self.wiped) = (true, true);
         for (i, v) in self.all.iter_mut().enumerate() {
             self.vague.insert(v.path.clone()); // a file that was deleted may come back
             let Some(t) = &v.text else { continue };
-            if !own.contains(t) { self.replaced[l].insert(i); }
+            if !own.contains(t) || here.get(&v.path) != Some(t) { self.replaced[l].insert(i); }
             if before.contains(t) && !left.contains(t) { v.gone = true }
         }
     }
