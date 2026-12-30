@@ -275,6 +275,7 @@ impl Now {
                 let here = computer(l, |c, _| files(c, ROOT));
                 self.judge.stuck(l, p, &here, false);
                 // Not started since a power cut: it cannot see what that did to them.
+                if self.judge.unsure[l] { self.judge.excuse_all(p) }
                 if self.judge.down[l] { self.judge.new.extend(here.into_keys().filter(|x| x.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/')))) }
                 self.judge.shut = true
             }
@@ -317,10 +318,11 @@ impl Now {
                 self.aside[l] = p;
                 here.retain(|p, _| !self.judge.racing(l, p));
                 self.judge.stuck(l, p, &here, true);
+                if self.judge.unsure[l] { self.judge.excuse_all(p) }
                 self.judge.shut = true
             }
             // After a power cut the link may be missing.
-            Front { l } => { let aside = self.aside[l]; computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; if aside.is_empty() { c.child(home, b"aside")?; } let link = linked(c); let (d, name) = match link { Some(n) => { let (d, name) = c.parent(n).unwrap(); c.remove(d, &name, false, now)?; (d, name) } None => { let (d, name) = split(aside); (dir(c, &full(d), now)?, name.into()) } }; c.child(home, b"aside")?; c.rename((home, b"aside"), (d, &name), false, now) })? }
+            Front { l } => { let aside = self.aside[l]; computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; if aside.is_empty() { c.child(home, b"aside")?; } let link = c.find(TOP, full(aside).as_bytes(), false).ok().filter(|&n| !aside.is_empty() && matches!(&c.node(n).what, kernel::What::Link(to) if to == ASIDE)).or_else(|| linked(c)); let (d, name) = match link { Some(n) => { let (d, name) = c.parent(n).unwrap(); c.remove(d, &name, false, now)?; (d, name) } None => { let (d, name) = split(aside); (dir(c, &full(d), now)?, name.into()) } }; c.child(home, b"aside")?; c.rename((home, b"aside"), (d, &name), false, now) })? }
             Back { l } => computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; c.child(home, b"away")?; if c.child(home, b"files").is_ok() { if c.remove(home, b"files", true, now).is_err() { c.rename((home, b"files"), (home, b"other"), false, now)? } } c.rename((home, b"away"), (home, b"files"), false, now) })?,
         }
         Ok(())
@@ -345,7 +347,7 @@ pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> { play(case, tra
 pub fn play(case: &Case, trace: bool, marks: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
     for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| { c.settle(); if marks { c.counted = c.find(TOP, ROOT.as_bytes(), true).ok() } }) }
-    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::default(), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], aside: [""; 2], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false }));
+    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, n: 0, held: vec![], aside: [""; 2], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false }));
     let hooked = shared.clone();
     kernel::hook(Some(Rc::new(move |m, name| {
         let mut n = hooked.borrow_mut();
@@ -421,21 +423,21 @@ impl Laptops {
                 let mut n = now.borrow_mut();
                 n.held.retain(|h| h.0 != l);
                 // Syncia cannot see what the cut did to a file that is shut to it.
-                let shut: Vec<String> = computer(l, |c, _| own(c).into_keys().filter(|p| p.match_indices('/').map(|m| m.0).chain([p.len()]).any(|end| c.find(TOP, full(&p[..end]).as_bytes(), true).is_ok_and(|x| c.node(x).mode == 0))).collect());
-                n.judge.new.extend(shut);
+                let shut: Vec<String> = computer(l, |c, _| own(c).into_keys().filter(|p| p.match_indices('/').map(|m| m.0).chain([p.len()]).any(|end| c.find(TOP, format!("{}/{}", if c.find(TOP, AWAY.as_bytes(), true).is_ok() { AWAY } else { ROOT }, &p[..end]).as_bytes(), true).is_ok_and(|x| c.node(x).mode == 0))).collect());
+                n.judge.unseen(l, shut);
                 // Nor to one that the list hides.
                 let listed: Vec<String> = computer(l, |c, _| own(c)).into_keys().filter(|p| n.judge.lists.iter().any(|line| crate::judge::hides(line, p))).collect();
-                n.judge.new.extend(listed);
+                n.judge.unseen(l, listed);
                 let aside = n.aside[l];
                 let behind = || -> Vec<String> { if aside.is_empty() { return vec![] } computer(l, |c, _| files(c, "home/aside")).into_keys().map(|p| if p.is_empty() { aside.into() } else { format!("{aside}/{p}") }).collect() };
-                n.judge.new.extend(behind());
+                n.judge.unseen(l, behind());
                 let (was, before, after) = computer(l, |c, _| {
                     let (was, before) = (everywhere(c), own(c));
                     cut(c, names, blocks);
                     c.off = false;
                     (was, before, own(c))
                 });
-                n.judge.new.extend(behind());
+                n.judge.unseen(l, behind());
                 let (own, left) = left_on(l);
                 if trace { computer(l, |c, _| println!("    after the cut: {:?} {:?}", files(c, ROOT), files(c, BESIDE))) }
                 let calm = std::mem::take(&mut n.calm);

@@ -32,6 +32,7 @@ pub struct Judge {
     pub down: [bool; 2],
     /// Saved by a person just before Syncia ended there, so nobody flushed it. If it is damaged by a power cut, what came later may not find its place.
     unflushed: [BTreeSet<String>; 2],
+    windows: bool,
     /// Its disk is full.
     pub full: [bool; 2],
     /// Syncia is open on this laptop, or ended without a word, so its records tell of a power cut. It cannot know of one while
@@ -61,6 +62,7 @@ pub struct Judge {
     pub wiped: bool,
 }
 impl Judge {
+    pub fn new(windows: bool) -> Self { Judge { windows, ..Default::default() } }
     fn find(&self, path: &str, text: &str) -> Option<usize> { self.all.iter().rposition(|v| v.path == path && v.text.as_deref() == Some(text)) }
     /// A person on laptop `l` saves, or deletes, where they see `saw`.
     pub fn act(&mut self, l: usize, path: &str, saw: Option<&str>, text: Option<&str>) {
@@ -155,6 +157,13 @@ impl Judge {
         all
     }
     pub fn arriving(&mut self, l: usize) { for v in &self.all[self.old..] { if v.by != l { self.vague.insert(v.path.clone()); } } }
+    /// Syncia was just stopped, and cannot look at this folder or file when it starts: it may ask once too often.
+    pub fn excuse_all(&mut self, dir: &str) { for v in &self.all { if v.path.get(..dir.len()).is_some_and(|d| d.eq_ignore_ascii_case(dir)) { self.vague.insert(v.path.clone()); } } }
+    /// The power goes on `l`, and Syncia could neither flush these files nor see afterwards what happened to them.
+    pub fn unseen(&mut self, l: usize, paths: Vec<String>) {
+        self.safe[l].retain(|&i| !paths.contains(&self.all[i].path));
+        self.new.extend(paths)
+    }
     pub fn excuse(&mut self, path: &str) { self.vague.insert(path.into()); }
 
     /// The list says that it is not synced. While there is a question about the list, all lines count that were in it.
@@ -174,7 +183,9 @@ impl Judge {
         for p in paths {
             let now = files.map(|f| f.get(p));
             if self.hidden(files, p, asked.contains(LIST)) || odd.contains(p) { continue }
-            let vague = self.vague.contains(p) || self.lists.iter().any(|line| hides(line, p));
+            // Both used the name, each with other capitals. For Windows that is one file, and which name stays is open.
+            let recased = self.windows && (0..2).all(|l| self.all.iter().any(|v| v.by == l && v.path.eq_ignore_ascii_case(p))) && self.all.iter().any(|v| v.path != *p && v.path.eq_ignore_ascii_case(p));
+            let vague = recased || self.vague.contains(p) || self.lists.iter().any(|line| hides(line, p));
             if asked.contains(p) {
                 let heads: BTreeSet<&Option<String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| &v.text).collect();
                 if heads.len() < 2 && !self.cut && self.lists.len() < 2 && !vague { return Err(format!("ASKED without a reason: {p}: {:?} and {:?}", now[0], now[1])) }
@@ -182,7 +193,7 @@ impl Judge {
             }
             if now[0] != now[1] { return Err(format!("DIFFERENT: {p}: {:?} and {:?}", now[0], now[1])) }
             // What a power cut left of a file may stay on one laptop with a question, but never goes to the other one as if a person had saved it.
-            if now[0].is_some_and(|t| !self.new.contains(p) && !self.ruins.iter().all(|r| r.contains(&(p.clone(), t.clone()))) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
+            if now[0].is_some_and(|t| !self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) && !self.ruins.iter().all(|r| r.contains(&(p.clone(), t.clone()))) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
             if vague { continue }
             let heads: BTreeSet<Option<&String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| v.text.as_ref()).collect();
             if self.wiped && heads.iter().all(Option::is_none) { continue } // Syncia started anew, perhaps while the file could not be read: a deleted one may come back
