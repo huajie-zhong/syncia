@@ -152,7 +152,8 @@ impl Judge {
     pub fn stops(&mut self, l: usize) { self.unsure[l] = true; self.cut |= self.shut; for v in &self.all[self.old..] { if v.by == l { self.vague.insert(v.path.clone()); self.unflushed[l].insert(v.path.clone()); } } }
     /// These are not there just now, because Syncia replaces them. `arriving`: also those that never were there.
     pub fn stuck(&mut self, l: usize, dir: &str, here: &Files, arriving: bool) -> Vec<String> {
-        let all: Vec<String> = self.all.iter().enumerate().filter(|(i, v)| (arriving || v.by == l || self.shown[l].contains(i)) && v.path.strip_prefix(dir).is_some_and(|r| r.is_empty() || r.starts_with('/')) && v.text.is_some() && (!v.over || if self.shown[l].contains(i) { !self.replaced[l].contains(i) } else { arriving && v.by != l }) && !here.contains_key(&v.path)).map(|(_, v)| v.path.clone()).collect();
+        let below = |p: &str| p.get(..dir.len()).is_some_and(|d| d == dir || self.windows && d.eq_ignore_ascii_case(dir)) && matches!(p.as_bytes().get(dir.len()), None | Some(b'/'));
+        let all: Vec<String> = self.all.iter().enumerate().filter(|(i, v)| (arriving || v.over || v.by == l || self.shown[l].contains(i)) && below(&v.path) && v.text.is_some() && (!v.over || if self.shown[l].contains(i) { !self.replaced[l].contains(i) } else { v.by != l }) && !here.contains_key(&v.path)).map(|(_, v)| v.path.clone()).collect();
         self.vague.extend(all.iter().cloned());
         all
     }
@@ -177,7 +178,7 @@ impl Judge {
     pub fn check(&self, files: [&Files; 2], left: [&BTreeSet<String>; 2], asked: &BTreeSet<String>, odd: &BTreeSet<String>) -> Result<(), String> {
         if let Some(e) = &self.broken { return Err(e.clone()) }
         let all = |t: &String| left.iter().any(|l| l.contains(t));
-        for v in self.all.iter().filter(|v| !v.over && !v.gone) { if let Some(t) = &v.text { if !all(t) { return Err(format!("LOST: {t:?}, saved as {} on laptop {}", v.path, v.by)) } } }
+        for v in self.all.iter().filter(|v| !v.over && !v.gone) { if let Some(t) = &v.text { let own_over = self.windows && self.all.iter().rev().take_while(|x| x.text != v.text).any(|x| x.by == v.by && x.path != v.path && x.path.eq_ignore_ascii_case(&v.path) || x.by == v.by && x.path == v.path); if !all(t) && !own_over { return Err(format!("LOST: {t:?}, saved as {} on laptop {}", v.path, v.by)) } } }
         for l in 0..2 { for &i in &self.shown[l] { let v = &self.all[i]; let t = v.text.as_ref().unwrap(); if !self.replaced[l].contains(&i) && !v.gone && !left[l].contains(t) { return Err(format!("LOST: {t:?} was {} on laptop {l}, and is not in its history", v.path)) } } }
         let paths: BTreeSet<&String> = files[0].keys().chain(files[1].keys()).chain(self.all.iter().map(|v| &v.path)).collect();
         for p in paths {
@@ -192,10 +193,13 @@ impl Judge {
                 if heads.len() < 2 && !self.cut && self.lists.len() < 2 && !vague { return Err(format!("ASKED without a reason: {p}: {:?} and {:?}", now[0], now[1])) }
                 continue
             }
+            // It cannot come before somebody says what becomes of the file with the name of its folder.
+            if asked.iter().any(|q| p.strip_prefix(q.as_str()).or(q.strip_prefix(p.as_str())).is_some_and(|r| r.starts_with('/'))) { continue }
             if now[0] != now[1] { return Err(format!("DIFFERENT: {p}: {:?} and {:?}", now[0], now[1])) }
             // What a power cut left of a file may stay on one laptop with a question, but never goes to the other one as if a person had saved it.
-            if now[0].is_some_and(|t| !self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) && !self.ruins.iter().all(|r| r.contains(&(p.clone(), t.clone()))) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
-            if vague { continue }
+            // Unless the list hid it at any time: then nothing is known of what it was.
+            if now[0].is_some_and(|t| !self.lists.iter().any(|line| hides(line, p)) && !self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) && !self.ruins.iter().all(|r| r.contains(&(p.clone(), t.clone()))) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
+            if vague || self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) { continue }
             let heads: BTreeSet<Option<&String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| v.text.as_ref()).collect();
             if self.wiped && heads.iter().all(Option::is_none) { continue } // Syncia started anew, perhaps while the file could not be read: a deleted one may come back
             if !heads.contains(&now[0]) && !(heads.is_empty() && now[0].is_none()) { return Err(format!("WRONG: {p} is {:?}, the person's last versions are {heads:?}", now[0])) }

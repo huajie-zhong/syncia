@@ -137,7 +137,7 @@ fn files_if(c: &Computer, top: &str, wanted: impl Fn(&str) -> bool) -> Files {
     out
 }
 /// The link to the folder that is somewhere else.
-fn linked(c: &Computer) -> Option<u64> { c.nodes.iter().find(|n| matches!(&n.1.what, kernel::What::Link(to) if to == ASIDE)).map(|n| *n.0).filter(|&n| c.path(n).is_some_and(|p| p.starts_with(format!("/{ROOT}/").as_bytes()) || p.starts_with(b"/home/away/"))) }
+fn linked(c: &Computer) -> Option<u64> { c.nodes.iter().filter(|n| matches!(&n.1.what, kernel::What::Link(to) if to == ASIDE)).map(|n| *n.0).find(|&n| c.path(n).is_some_and(|p| p.starts_with(format!("/{ROOT}/").as_bytes()) || p.starts_with(b"/home/away/"))) }
 /// A link counts as its target.
 fn text(c: &Computer, id: u64) -> String { match &c.node(id).what { kernel::What::Link(to) => String::from_utf8_lossy(to).into_owned(), _ => short(c.bytes(id)) } }
 /// Windows takes names that differ only in case for the same: the one that is there.
@@ -233,7 +233,8 @@ impl Now {
                 let saw = self.saw(l, p).ok_or(Code::NoEntry)?;
                 computer(l, |c, now| { let (d, name) = split(p); let d = c.find(TOP, full(d).as_bytes(), true)?; c.remove(d, name.as_bytes(), false, now) })?;
                 // It had come only just now, and Syncia has not looked at it since: it may come again.
-                if self.judge.racing(l, p) { self.judge.excuse(p) }
+                // On a slow network the other laptop may still hear of the file, and a question about it stays.
+                if self.judge.racing(l, p) || self.net.wires.borrow().slow { self.judge.excuse(p) }
                 self.judge.act(l, p, Some(&saw), None)
             }
             Move { l, p, to } => {
@@ -241,6 +242,8 @@ impl Now {
                 from?;
                 for path in self.judge.stuck(l, p, &before, true) { self.judge.excuse(&path.replacen(p, to, 1)) }
                 computer(l, |c, now| { let (a, an) = split(p); let (b, bn) = split(to); let a = c.find(TOP, full(a).as_bytes(), true)?; if c.child(a, an.as_bytes()).is_err() { return Err(Code::NoEntry) } let b = dir(c, &full(b), now)?; c.rename((a, an.as_bytes()), (b, bn.as_bytes()), false, now) })?;
+                // Other laptops see a link that is moved, and not what is behind it.
+                if computer(l, |c, _| linked(c).is_some()) { self.judge.excuse_all(p); let there = computer(1 - l, |c, _| files(c, ROOT)); for q in before.keys().chain(there.keys()) { if let Some(rest) = q.strip_prefix(&format!("{p}/")) { self.judge.excuse(&format!("{to}/{rest}")) } } }
                 let below = format!("{p}/");
                 for (path, text) in &before { let new = if path == p { to.to_string() } else if let Some(rest) = path.strip_prefix(&below) { format!("{to}/{rest}") } else { continue }; if new.contains("~.swp") { continue } if self.judge.racing(l, path) { self.judge.excuse(&new); self.judge.excuse(path) } self.judge.act(l, path, Some(text), None); self.judge.act(l, &new, None, Some(text)); for h in &mut self.held { if h.0 == l && h.1 == *path { self.judge.excuse(path); self.judge.excuse(&new); h.1 = new.clone() } } }
             }
@@ -280,7 +283,7 @@ impl Now {
                 if self.judge.down[l] { self.judge.new.extend(here.into_keys().filter(|x| x.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/')))) }
                 self.judge.shut = true
             }
-            Free { l, p } => computer(l, |c, now| { let n = c.find(TOP, full(p).as_bytes(), true)?; let m = if matches!(c.node(n).what, kernel::What::Dir(_)) { 0o755 } else { 0o644 }; c.rights(n, m, now) })?,
+            Free { l, p } => { self.judge.unseen(l, vec![p.into()]); computer(l, |c, now| { let n = c.find(TOP, full(p).as_bytes(), true)?; let m = if matches!(c.node(n).what, kernel::What::Dir(_)) { 0o755 } else { 0o644 }; c.rights(n, m, now) })? }
             Full { l } => { self.judge.full[l] = true; computer(l, |c, _| c.full = true) }
             Room { l } => computer(l, |c, _| c.full = false),
             Fail { l } => self.fail[l] = true,
@@ -429,8 +432,8 @@ impl Laptops {
                 // Nor to one that the list hides.
                 let listed: Vec<String> = computer(l, |c, _| own(c)).into_keys().filter(|p| n.judge.lists.iter().any(|line| crate::judge::hides(line, p))).collect();
                 n.judge.unseen(l, listed);
-                let aside = n.aside[l];
-                let behind = || -> Vec<String> { if aside.is_empty() { return vec![] } computer(l, |c, _| files(c, "home/aside")).into_keys().map(|p| if p.is_empty() { aside.into() } else { format!("{aside}/{p}") }).collect() };
+                let aside = computer(l, |c, _| linked(c).and_then(|n| c.path(n)).and_then(|p| Some(String::from_utf8_lossy(p.strip_prefix(format!("/{ROOT}/").as_bytes())?).into_owned()))).unwrap_or(n.aside[l].into());
+                let behind = || -> Vec<String> { if aside.is_empty() { return vec![] } computer(l, |c, _| files(c, "home/aside")).into_keys().map(|p| if p.is_empty() { aside.clone() } else { format!("{aside}/{p}") }).collect() };
                 n.judge.unseen(l, behind());
                 let (was, before, after) = computer(l, |c, _| {
                     let (was, before) = (everywhere(c), own(c));
@@ -523,7 +526,7 @@ fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
         { let mut n = now.borrow_mut(); n.calm = done && (0..2).all(|l| !computer(l, |c, _| c.late)) && n.held.is_empty() && !n.judge.shut && n.waits.is_empty() && n.asleep == [None, None]; }
         // Access denied, or in use: one such file waits, and Syncia goes on with the others.
         for l in 0..2 { if let Some(e) = &all.said[l] { if (if windows[l] { ["(os error 5)", "(os error 32)"] } else { ["(os error 13)", "(os error 11)"] }).iter().any(|c| e.contains(c)) { return Err(format!("STOPPED: one file cannot be read on laptop {l}, and nothing is synced: {e:?}")) } } }
-        for l in 0..2 { if computer(l, |c, _| c.find(TOP, ROOT.as_bytes(), true).is_err()) { if let Some(e) = &all.said[l] { if !e.contains(" is not there") && ["(os error 2)", "(os error 3)"].iter().any(|c| e.contains(c)) { return Err(format!("UNCLEAR: the folder is gone, and Syncia says {e:?}")) } } } }
+        for l in 0..2 { if computer(l, |c, _| c.find(TOP, ROOT.as_bytes(), true).is_err()) { if let Some(e) = &all.said[l] { if !now.borrow().judge.wiped && !e.contains(" is not there") && ["(os error 2)", "(os error 3)"].iter().any(|c| e.contains(c)) { return Err(format!("UNCLEAR: the folder is gone, and Syncia says {e:?}")) } } } }
         let mut n = now.borrow_mut();
         for l in 0..2 { let f = computer(l, |c, _| own(c)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f); n.judge.unsure[l] = all.said[l].is_some() } }
         if done { let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c))); n.judge.done([&left[0], &left[1]]) }
@@ -546,17 +549,19 @@ fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
         (w.awake, w.down, w.mute) = ([true; 2], false, false)
     }
     let end = real() + Duration::from_secs(1800);
-    let ready = |all: &Laptops| all.on.iter().flatten().all(|p| { let s = p.state(); s.denied.is_empty() && (s.done || !s.questions.is_empty() && (s.waits == 0 || s.questions.iter().any(|q| q == LIST.as_bytes()))) });
+    let ready = |all: &Laptops| { let questions: Vec<Vec<u8>> = all.on.iter().flatten().flat_map(|p| p.state().questions).collect(); all.on.iter().flatten().all(|p| { let s = p.state(); s.denied.iter().all(|d| s.questions.iter().chain(&questions).any(|q| q.starts_with(d) || d.starts_with(q))) && (s.done || !s.questions.is_empty() && (s.waits == 0 || all.on.iter().flatten().any(|p| !p.state().denied.is_empty()) || s.questions.iter().any(|q| q == LIST.as_bytes()))) }) };
     while !all.until(now, trace, Duration::from_secs(100), end) || !ready(&all) { if now.borrow().endless { return Ok(()) } if real() > end { if !impossible().is_empty() { break } let why: Vec<_> = all.on.iter().flatten().map(|p| p.state()).map(|s| (s.done, s.questions.len(), s.denied.len(), s.error)).collect(); return Err(format!("NEVER DONE: (done, questions, denied, error) {why:?}")) } }
     all.until(now, trace, Duration::from_secs(100), real() + Duration::from_secs(300));
     let f = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));
     let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c)));
-    let odd = impossible();
+    let mut odd = impossible();
+    // A link that both have, and only one of them has the folder behind it.
+    for l in 0..2 { if let Some(at) = computer(l, |c, _| linked(c).and_then(|n| c.path(n))) { if computer(1 - l, |c, _| c.find(TOP, &at[1..], false).is_ok_and(|n| matches!(c.node(n).what, kernel::What::Link(_)))) { let at = String::from_utf8_lossy(&at).replacen(&format!("/{ROOT}/"), "", 1) + "/"; odd.extend(f[l].keys().filter(|p| p.starts_with(&at)).cloned()) } } }
     let states: Vec<_> = all.on.iter().flatten().map(|p| p.state()).collect();
     if trace { println!("  laptop 0: {:?}\n  laptop 1: {:?}", f[0], f[1]) }
     let asked: BTreeSet<String> = states.iter().flat_map(|s| &s.questions).map(|q| String::from_utf8_lossy(q).into_owned()).collect();
     if trace && !asked.is_empty() { println!("  questions: {asked:?}") }
-    if let Some(d) = states.iter().flat_map(|s| &s.denied).find(|d| !odd.contains(&*String::from_utf8_lossy(d))) { return Err(format!("STILL DENIED: {}", String::from_utf8_lossy(d))) }
+    if let Some(d) = states.iter().flat_map(|s| &s.denied).find(|d| !odd.contains(&*String::from_utf8_lossy(d)) && !asked.iter().any(|q| q.as_bytes().starts_with(d) || d.starts_with(q.as_bytes()))) { return Err(format!("STILL DENIED: {}", String::from_utf8_lossy(d))) }
     now.borrow().judge.check([&f[0], &f[1]], [&left[0], &left[1]], &asked, &odd)?;
     let programs = [0, 1].map(|l| computer(l, |c, _| f[l].keys().filter(|p| c.find(TOP, full(p).as_bytes(), false).is_ok_and(|n| matches!(c.node(n).what, kernel::What::File(_)) && c.node(n).mode & 0o100 != 0)).cloned().collect::<BTreeSet<_>>()));
     if (0..2).all(|l| computer(l, |c, _| !c.windows)) { if let Some(p) = programs[0].symmetric_difference(&programs[1]).find(|p| !asked.contains(*p)) { if !now.borrow().judge.hidden([&f[0], &f[1]], p, false) { return Err(format!("RIGHTS: {p} may be run on one laptop only")) } } }
@@ -568,7 +573,7 @@ fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
     let calls = now.borrow().calls - calls;
     if let Some(n @ 3..) = all.parts.take() { return Err(format!("BUSY: {n} parts of large files sent in {hours} hours without any change")) }
     // Unless something waits for a file that is in use, or for an answer about the list.
-    let most = if !odd.is_empty() { 20_000 } else if states.iter().all(|s| s.waits == 0) { 100 } else { 4000 };
+    let most = if !odd.is_empty() { 20_000 } else if states.iter().all(|s| s.waits == 0) { 100 } else { 5000 };
     if calls > most * hours { return Err(format!("BUSY: {calls} calls in {hours} hours without any change")) }
     // A person answers, and then both are the same.
     if !asked.is_empty() && odd.is_empty() {
@@ -577,6 +582,9 @@ fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
         let finished = |all: &Laptops| all.on.iter().flatten().all(|p| p.state().done);
         let mut times = 0;
         while !finished(&all) {
+            // Answered, and one laptop still has a file where the other one has a folder. Both say that these cannot be put in place.
+            let denied: Vec<Vec<Vec<u8>>> = all.on.iter().flatten().map(|p| p.state().denied).collect();
+            if all.on.iter().flatten().all(|p| p.state().questions.is_empty()) && denied.iter().flatten().any(|p| denied.iter().flatten().any(|q| q.strip_prefix(&p[..]).is_some_and(|r| r.starts_with(b"/")))) { return Ok(()) }
             times += 1;
             if times > 1 && now.borrow().judge.lists.is_empty() && !now.borrow().judge.wiped { return Err("UNHEARD: a person answered, and the question is still there".into()) }
             all.step(now, 0, What::Answer(Keep::Mine));

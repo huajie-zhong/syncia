@@ -248,9 +248,9 @@ impl Tree {
         }
         let ((from_dir, from_name), (to_dir, to_name)) = (split(from), split(to));
         let Some(a) = self.dir(from_dir, false)? else { return Ok(Renamed::No) };
-        let stat = |dir: &OwnedFd, name: &[u8]| -> Result<Option<Sig>> { Ok(found(statat(dir, name, AtFlags::SYMLINK_NOFOLLOW))?.filter(regular).map(|s| sig(&s))) };
+        let stat = |dir: &OwnedFd, name: &[u8]| -> Result<Option<(Sig, u32)>> { Ok(found(statat(dir, name, AtFlags::SYMLINK_NOFOLLOW))?.filter(regular).map(|s| (sig(&s), s.st_mode))) };
         // Before any folder is made for it.
-        let Some(before) = stat(&a, from_name)? else { return Ok(Renamed::No) };
+        let Some((before, mode)) = stat(&a, from_name)? else { return Ok(Renamed::No) };
         let into = |tree: &mut Tree| -> Result<Renamed> {
             let Some(b) = tree.dir(to_dir, true)? else { return Ok(Renamed::No) };
             match renameat_with(&a, from_name, &b, to_name, RenameFlags::NOREPLACE) {
@@ -258,7 +258,8 @@ impl Tree {
                 Err(Errno::EXIST | Errno::NOENT) => return Ok(Renamed::No),
                 Err(e) => return Err(e.into()),
             };
-            Ok(Renamed::Yes(before, stat(&b, to_name).unwrap_or(None))) // it has moved, whatever became of it since
+            // It has moved, whatever became of it since. If somebody just made it a program, or no program, only that shows it.
+            Ok(Renamed::Yes(before, stat(&b, to_name).unwrap_or(None).filter(|s| s.1 == mode).map(|s| s.0)))
         };
         let within = other.is_none();
         let mut other = other;
@@ -268,10 +269,10 @@ impl Tree {
         };
         if matches!(moved, Renamed::Yes(..)) {
             self.dirs.insert(from_dir.to_vec());
-            if self.files.remove(from) {
-                let tree = if within { self } else { other.unwrap() };
-                tree.files.insert(to.to_vec());
-            }
+            // Also one that an earlier run wrote and nobody flushed: that is not known here.
+            self.files.remove(from);
+            let tree = if within { self } else { other.unwrap() };
+            tree.files.insert(to.to_vec());
         }
         Ok(moved)
     }

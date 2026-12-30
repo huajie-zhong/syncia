@@ -351,12 +351,19 @@ impl Engine {
             || env.had(path, &hash)
             || draft.is_some_and(|d| d.had(env, path, &hash))
             || env.look(&At::Live(path.clone()))?.map(|s| s.hash) == Some(hash);
-        // After a power cut, one whose content was not on the disk yet is there, but empty. No version is lost with that.
-        if !known && env.crashed() && env.stat(old)?.is_some_and(|s| s.size == 0) {
-            env.keep(old, Some(path))?;
-            return Ok(None);
+        Ok((!known && !self.torn(env, old, path)?).then_some(hash))
+    }
+    /// After a power cut, a file that a person had just saved can be there without its content: empty, or as large and as old
+    /// as Syncia had seen it, but with something else in it. No version is lost with that.
+    pub(crate) fn torn<E: Env>(&self, env: &mut E, old: &At, path: &Path) -> Res<bool> {
+        if !env.crashed() || planted("torn") {
+            return Ok(false);
         }
-        Ok((!known).then_some(hash))
+        let seen = env.row(path).seen;
+        let Some(now) = env.look(old)? else { return Ok(false) };
+        let (Some(sig), other) = (env.stat(old)?, seen.map(|s| s.hash) != Some(now.hash)) else { return Ok(false) };
+        let same = |was: Sig| (was.size, was.modified, was.file) == (sig.size, sig.modified, sig.file);
+        Ok(other && (sig.size == 0 || seen.and_then(|s| s.sig).is_some_and(same)))
     }
     /// Such a save is named in a question.
     pub(crate) fn late_saves<E: Env>(&mut self, env: &mut E, draft: &mut Draft) -> Res<bool> {
@@ -372,6 +379,8 @@ impl Engine {
                 draft.put(&path, row);
                 draft.lost_version(env, &path, hash, None);
                 any = true
+            } else if Some(number(&at)) != self.unfinished(env) && self.torn(env, &at, &path)? {
+                env.keep(&at, Some(&path))?; // the next start could not tell any more
             }
         }
         Ok(any)

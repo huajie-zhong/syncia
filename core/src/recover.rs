@@ -53,6 +53,13 @@ impl Engine {
             env.flush_records()?
         }
         self.flush_all(env, Some(draft))?;
+        // Later nobody can tell any more that the power cut damaged these.
+        for (i, item) in pack.iter().flat_map(|p| p.items.iter().enumerate()) {
+            let old = At::Old(pack.as_ref().unwrap().no, i as u32);
+            if self.torn(env, &old, &item.path)? {
+                env.keep(&old, Some(&item.path))?;
+            }
+        }
         match pack {
             Some(pack) => self.give_up(env, pack.no),
             None => Ok(()),
@@ -123,7 +130,7 @@ impl Engine {
         let mut here = hash(env.look(&slot.live)?);
         let old = hash(env.look(&slot.old)?);
         let half = here.is_none() && env.stat(aside)?.is_some() && !planted("half");
-        if here.is_none() && old.is_some() && old != slot.base && !half && !planted("out") {
+        if here.is_none() && old.is_some() && old != slot.base && !half && !self.torn(env, &slot.old, slot.path)? && !planted("out") {
             if came {
                 env.rename(&slot.old, &slot.live)?; // somebody's save came out, and the power went before it was put back
             }

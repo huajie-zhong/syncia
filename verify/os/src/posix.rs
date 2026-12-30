@@ -34,7 +34,7 @@ pub fn mkdirat(at: impl AsFd, name: impl Name, mode: Mode) -> Result<()> { errno
 pub fn symlinkat(to: impl Name, at: impl AsFd, name: impl Name) -> Result<()> { errno(call("symlink", |c, now| { let d = dir(c, at.number())?; c.add(d, name.bytes(), What::Link(to.bytes().to_vec()), 0o777, now).map(drop) })) }
 pub fn unlinkat(at: impl AsFd, name: impl Name, flags: AtFlags) -> Result<()> { errno(call("unlink", |c, now| { let d = dir(c, at.number())?; c.remove(d, name.bytes(), flags.contains(AtFlags::REMOVEDIR), now) })) }
 pub fn renameat(a: impl AsFd, from: impl Name, b: impl AsFd, to: impl Name) -> Result<()> { errno(call("rename", |c, now| { let (a, b) = (dir(c, a.number())?, dir(c, b.number())?); c.rename((a, from.bytes()), (b, to.bytes()), true, now) })) }
-pub fn renameat_with(a: impl AsFd, from: impl Name, b: impl AsFd, to: impl Name, flags: RenameFlags) -> Result<()> { errno(call("rename", |c, now| { let (a, b) = (dir(c, a.number())?, dir(c, b.number())?); c.rename((a, from.bytes()), (b, to.bytes()), !flags.contains(RenameFlags::NOREPLACE), now) })) }
+pub fn renameat_with(a: impl AsFd, from: impl Name, b: impl AsFd, to: impl Name, flags: RenameFlags) -> Result<()> { errno(call("rename", |c, now| { let (a, b) = (dir(c, a.number())?, dir(c, b.number())?); if *crate::SYNCS { println!("        rename {:?}/{} to {:?}/{}", c.path(a).map(|p| String::from_utf8_lossy(&p).into_owned()), String::from_utf8_lossy(from.bytes()), c.path(b).map(|p| String::from_utf8_lossy(&p).into_owned()), String::from_utf8_lossy(to.bytes())) } c.rename((a, from.bytes()), (b, to.bytes()), !flags.contains(RenameFlags::NOREPLACE), now) })) }
 pub fn readlinkat(at: impl AsFd, _: &str, _: Vec<u8>) -> Result<CString> { errno(call("readlink", |c, _| match &c.node(c.open.get(&at.number()).ok_or(Code::Broken)?.node).what { What::Link(to) => Ok(CString::new(to.clone()).unwrap()), _ => Err(Code::NoEntry) })) }
 
 #[derive(Clone, Copy, Debug)]
@@ -51,7 +51,7 @@ pub fn fstat(at: impl AsFd) -> Result<Stat> { errno(call("stat", |c, _| Ok(stat(
 pub fn statat(at: impl AsFd, name: impl Name, _: AtFlags) -> Result<Stat> { errno(call("stat", |c, _| { let d = dir(c, at.number())?; Ok(stat(c, c.find(d, name.bytes(), false)?)) })) }
 pub fn statx(at: impl AsFd, _: &str, _: AtFlags, _: StatxFlags) -> Result<Statx> { errno(call("stat", |c, _| { let id = c.open.get(&at.number()).ok_or(Code::Broken)?.node; let b = c.node(id).born; Ok(Statx { stx_ino: id, stx_btime: Btime { tv_sec: b / S, tv_nsec: (b % S) as u32 } }) })) }
 pub fn fchmod(at: impl AsFd, mode: Mode) -> Result<()> { errno(call("chmod", |c, now| { let n = c.open.get(&at.number()).ok_or(Code::Broken)?.node; c.rights(n, mode.as_raw_mode(), now) })) }
-pub fn fsync(at: impl AsFd) -> Result<()> { errno(call("sync", |c, _| { let n = c.open.get(&at.number()).ok_or(Code::Broken)?.node; c.flush(n, true); Ok(()) })) }
+pub fn fsync(at: impl AsFd) -> Result<()> { errno(call("sync", |c, _| { let n = c.open.get(&at.number()).ok_or(Code::Broken)?.node; if *crate::SYNCS { println!("        sync {:?}", c.path(n).map(|p| String::from_utf8_lossy(&p).into_owned())) } c.flush(n, true); Ok(()) })) }
 pub fn syncfs(_: impl AsFd) -> Result<()> { errno(call("sync", |c, _| { c.flush_all(); Ok(()) })) }
 pub fn futimens(at: impl AsFd, _: &Timestamps) -> Result<()> { errno(call("touch", |c, now| { let n = c.open.get(&at.number()).ok_or(Code::Broken)?.node; c.touch(n, now); Ok(()) })) }
 
