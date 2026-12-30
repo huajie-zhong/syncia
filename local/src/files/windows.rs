@@ -188,8 +188,8 @@ impl Tree {
             Err(e) => return Err(e.into()),
         };
         let small = |name: &[u16]| String::from_utf16_lossy(name).to_lowercase();
+        let folder = folder(&file)?;
         if name == wide(&at) {
-            let folder = folder(&file)?;
             Ok(Some((file, folder)))
         } else if path.contains(&b'~') || small(&name) == small(&wide(&at)) {
             Ok(None) // a short name, or another case
