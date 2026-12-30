@@ -95,6 +95,9 @@ impl Judge {
     /// After a power cut on `l`: its files before and after, every version that it has now, and what is left on both.
     pub fn power(&mut self, l: usize, before: &Files, after: &Files, own: &BTreeSet<String>, left: &BTreeSet<String>, calm: bool) {
         self.cut |= !calm; // otherwise only what the person's own programs saved here was not flushed
+        // The power went on both in the same moment: nobody promised that together they still have the newest save.
+        // Each one alone still keeps what it had received before (`safe[l]`).
+        if self.down[1 - l] { for i in std::mem::take(&mut self.safe[2]) { let v = &mut self.all[i]; if !v.over { v.gone = true; self.vague.insert(v.path.clone()); } } }
         self.down[l] = true;
         self.ruins[l].extend(after.iter().filter(|(p, t)| before.get(*p) != Some(t)).map(|(p, t)| (p.clone(), t.clone())));
         if !self.opened[l] { self.new.extend(before.keys().chain(after.keys()).filter(|p| before.get(*p) != after.get(*p)).cloned()) }
