@@ -38,6 +38,7 @@ pub fn edit(d: &mut Dice, last: Option<(usize, Name)>) -> Op {
 pub fn trouble(d: &mut Dice) -> Op {
     let l = d.roll(2) as usize;
     match d.roll(20) {
+        18 if d.roll(5) == 0 => Wipe { l },
         18 => if d.roll(3) == 0 { Front { l } } else { Aside { l, p: d.one(DIRS) } },
         0 => Shut { l, p: d.one(FILES) },
         1 => Shut { l, p: d.one(DIRS) },
@@ -111,6 +112,7 @@ pub fn every(others: bool) -> Vec<Case> {
                 // Before calls that only read, the same as before the next one that changes something, but for the reader itself.
                 for l in 0..2 { for op in [Save { l, p, how: How::Over }, Save { l, p, how: How::New }, Delete { l, p }, Move { l, p, to: "c" }, Open { l, p, kind: false }, Shut { l, p: dir }] { add(op) } }
                 if p.contains('/') { for l in 0..2 { add(Aside { l, p: dir }) } }
+                add(Wipe { l });
                 for op in [Cut, Hush, Sleep { l, seconds: 100 }, Clock { l, seconds: -28_800 }, Clock { l, seconds: 28_800 }] { add(op) }
                 continue
             }

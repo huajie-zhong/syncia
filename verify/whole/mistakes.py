@@ -11,6 +11,7 @@ PLACE, FOLDER, LARGE = "local/src/place.rs", "app/src/folder.rs", "local/src/lar
 ALL = [
     ("folder-gone", "by accident: the deletion of the whole folder was sent", [(PLACE, "            Ok(id) if id == self.id => Ok(()),", "            _ => Ok(()),")]),
     ("one-shut-folder", "by accident: a file that cannot be read stops the whole folder", [(PLACE, "            (Err(e), At::Live(path)) if e.one_file => self", "            (Err(e), At::Live(path)) if false && e.one_file => self")]),
+    ("packs-gone", "two real Windows machines: Syncia's own folder was deleted while it ran, and Windows let go of all but the records", [(PLACE, "|_| whole && !another", "|_| !another")]),
     ("elsewhere-is-gone", "by reading: a folder that is a link now, or on another disk", [("local/src/files/linux.rs", "None if found(statat(", "None if false && found(statat("), ("local/src/files/windows.rs", "            Err(Error::elsewhere())\n        }", "            Ok(None)\n        }")]),
     # Not here: a report of Windows that comes late (`drain` for `drain_all`). It is only acted on later, and all ends well.
     ("same-time", "by accident: two saves within one tick of the clock", [(PLACE, "(self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig)", "Some(sig)")]),

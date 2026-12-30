@@ -117,7 +117,9 @@ impl Place {
         if another && !adopt {
             return Err(Error::new(format!("{} is not the folder that was synced before, so nothing in it is synced or deleted. If it is the right one: `syncia remove` and `syncia add`", root.display())));
         }
-        let records = match known.filter(|_| !another) {
+        // Somebody may have deleted what Windows let go while Syncia ran. Records alone do not say what was unfinished.
+        let whole = fs::exists(&file)?;
+        let records = match known.filter(|_| whole && !another) {
             Some(records) => records,
             None => {
                 for name in ["records.db", "records.db-wal", "records.db-shm"] {

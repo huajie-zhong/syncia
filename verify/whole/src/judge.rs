@@ -101,6 +101,16 @@ impl Judge {
             }
         }
     }
+    /// Everything that Syncia knew on `l` is gone, and its history: it can only compare both laptops then.
+    pub fn wiped(&mut self, l: usize, before: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
+        self.cut = true;
+        for (i, v) in self.all.iter_mut().enumerate() {
+            self.vague.insert(v.path.clone()); // a file that was deleted may come back
+            let Some(t) = &v.text else { continue };
+            if !own.contains(t) { self.replaced[l].insert(i); }
+            if before.contains(t) && !left.contains(t) { v.gone = true }
+        }
+    }
     /// Syncia is open again on `l`, but had nothing from the other laptop yet. What a cut had left only in its own records is back now.
     /// `was`: every version that was there before the cut.
     pub fn repaired(&mut self, l: usize, was: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {
