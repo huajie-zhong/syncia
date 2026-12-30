@@ -273,7 +273,8 @@ impl Now {
                 computer(l, |c, now| { let n = c.find(TOP, full(p).as_bytes(), true)?; c.rights(n, 0, now) })?;
                 // Syncia is just replacing one of its files, and can neither go on nor back.
                 let here = computer(l, |c, _| files(c, ROOT));
-                self.judge.stuck(l, p, &here, false);
+                let seen = self.held.is_empty(); // what is shown is noted only while no program holds a file
+                self.judge.stuck(l, p, &here, !seen);
                 // Not started since a power cut: it cannot see what that did to them.
                 if self.judge.unsure[l] { self.judge.excuse_all(p) }
                 if self.judge.down[l] { self.judge.new.extend(here.into_keys().filter(|x| x.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/')))) }

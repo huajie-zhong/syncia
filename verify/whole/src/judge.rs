@@ -183,8 +183,9 @@ impl Judge {
         for p in paths {
             let now = files.map(|f| f.get(p));
             if self.hidden(files, p, asked.contains(LIST)) || odd.contains(p) { continue }
-            // Both used the name, each with other capitals. For Windows that is one file, and which name stays is open.
-            let recased = self.windows && (0..2).all(|l| self.all.iter().any(|v| v.by == l && v.path.eq_ignore_ascii_case(p))) && self.all.iter().any(|v| v.path != *p && v.path.eq_ignore_ascii_case(p));
+            // Both used the name of the file or of its folder, each with other capitals. For Windows that is one, and which name stays is open.
+            let spelt = |l: usize, n: usize| self.all.iter().filter(|v| v.by == l && v.path.get(..n).is_some_and(|d| d.eq_ignore_ascii_case(&p[..n])) && matches!(v.path.as_bytes().get(n), None | Some(b'/'))).map(|v| &v.path[..n]).collect::<BTreeSet<_>>();
+            let recased = self.windows && p.match_indices('/').map(|m| m.0).chain([p.len()]).any(|n| { let (a, b) = (spelt(0, n), spelt(1, n)); !a.is_empty() && !b.is_empty() && a.union(&b).count() > 1 });
             let vague = recased || self.vague.contains(p) || self.lists.iter().any(|line| hides(line, p));
             if asked.contains(p) {
                 let heads: BTreeSet<&Option<String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| &v.text).collect();
