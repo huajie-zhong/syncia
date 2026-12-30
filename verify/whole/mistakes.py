@@ -28,6 +28,9 @@ ALL = [
     ("old-version-shown", "simulator, twice", [(FOLDER, "left != self.left && (news || left.iter().any(|r| r.1.card.is_some()))", "left != self.left && news")]),
     ("old-file-is-empty", "simulator, once it knew that ext4 leaves new files empty", [("core/src/land.rs", "env.stat(old)?.is_some_and(|s| s.size == 0)", "false")]),
     ("only-copy-removed", "simulator: a power cut on both laptops, one some seconds after the other", [("core/src/land.rs", "row(path).lost.contains(&hash)", "row(path).lost.contains(&hash) && false")]),
+    ("new-file-removed-first", "simulator: a power cut, and the repair ends between two calls", [("local/src/files/windows.rs", "        // Not removed first:", "        self.remove(path)?;\n        // Not removed first:")]),
+    ("repair-only-once", "simulator: a second power cut during the repair", [("core/src/recover.rs", "                if env.stat(aside)?.is_some() {", "                if false {")]),
+    ("silence-looks-dead", "simulator: it connects again and again", [("app/src/hub.rs", "                    None => return old.ping(now),", "                    None if old.heard + SILENT_BUSY <= now => {}\n                    None => return,")]),
     ("question-for-shut-folder", "simulator", [("core/src/land.rs", "return Ok(if here == slot.base { Swap::Busy } else { Swap::Edited });", "let _ = here;\n                    return Ok(Swap::Edited);")]),
     # Not here: a large file that was received wrong is asked for again at once and not after 30 s. That ends by itself, because
     # the sender hears of every change of its file, so the second try is right.

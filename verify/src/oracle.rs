@@ -73,6 +73,12 @@ impl Oracle {
     pub fn never_was(&mut self, l: usize, p: usize, aside: Tag) { let v = self.lift(aside.0, l); let e = self.add(vec![self.side[l].now[p]], 0, false, l, p); let x = &mut self.all[e as usize]; x.undoes = Some(v); x.loose = true; self.side[l].now[p] = e; self.side[l].promised[p] = None }
     /// A power cut undid the deletion that a batch had started from, and the person deleted the file again before Syncia ran: the disk looks as if the batch had never begun.
     pub fn never_there(&mut self, l: usize, p: usize) { let now = self.side[l].now[p]; if self.content(now) == 0 && self.all[now as usize].seen == [true; 2] { return } if let Some(v) = (0..now).rev().find(|&v| { let x = &self.all[v as usize]; x.path == p && x.content == 0 && x.seen == [true; 2] && self.from(now, v) }) { let e = self.add(vec![now], 0, false, l, p); let x = &mut self.all[e as usize]; x.undoes = Some(v); x.loose = true; self.side[l].now[p] = e; self.side[l].promised[p] = None } }
+    /// Both had made the same text, and `l` lost the record that they agree on it: it only knows of its own file again.
+    pub fn not_agreed(&mut self, l: usize, p: usize) {
+        let now = self.side[l].now[p]; let x = &self.all[now as usize]; if x.content == 0 || x.by == Some(l) && !x.joined { return }
+        let own = (0..self.all.len() as u16).rev().find(|&v| { let y = &self.all[v as usize]; y.path == p && y.content == x.content && y.by == Some(l) && !y.joined && (x.joined && x.parents.contains(&v) || !self.from(v, now) && !self.from(now, v)) });
+        if let Some(v) = own { self.side[l].now[p] = v; self.all[now as usize].seen[l] = false }
+    }
     /// The other laptop deleted it, and is back in a state from before that. `l` never had the file, and nothing was agreed since.
     pub fn not_told(&mut self, l: usize, p: usize) {
         let now = self.side[l].now[p]; if self.content(now) != 0 || self.all[now as usize].by != Some(1 - l) || self.from(self.side[1 - l].now[p], now) { return }

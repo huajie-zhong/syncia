@@ -264,9 +264,9 @@ impl Tree {
         if !self.make(split(path).0)? {
             return Err(Error::new("a file has the name of a folder"));
         }
-        self.remove(path)?;
         let at = self.full(path);
-        let mut file = patiently(PATIENCE, || File::create_new(&at))?;
+        // Not removed first: if it ends in between, a damaged new file would look like one that has left its slot.
+        let mut file = patiently(PATIENCE, || File::create(&at))?;
         file.write_all(bytes)?;
         self.files.insert(path.to_vec());
         Ok(())

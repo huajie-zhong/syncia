@@ -1,0 +1,1 @@
+(windows:(true,true),steps:[(4294967295,Save(l:1,p:"b",how:Dated)),(4294967295,Sleep(l:1,seconds:20)),(4294967295,Delete(l:0,p:"b")),(4294967295,Shut(l:1,p:"b"))],seed:0)

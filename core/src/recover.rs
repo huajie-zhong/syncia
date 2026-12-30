@@ -143,6 +143,9 @@ impl Engine {
                 return Ok(Swap::Edited);
             }
             if damaged {
+                if env.stat(aside)?.is_some() {
+                    env.keep(aside, Some(slot.path))?; // from the same repair, before the power went once more
+                }
                 match env.rename(&slot.live, aside)? {
                     Moved::Done(_) => {}
                     Moved::Busy => return Ok(Swap::Busy),

@@ -15,7 +15,7 @@ pub struct Version {
 }
 /// The person's list of what is not synced: a comment, and one line.
 pub const LIST: &str = ".synciaignore";
-fn hides(line: &str, path: &str) -> bool { match line.strip_prefix('/') { Some(dir) => path.strip_prefix(dir).is_some_and(|r| r.starts_with('/')), None => !line.is_empty() && path.split('/').any(|n| n == line) } }
+pub fn hides(line: &str, path: &str) -> bool { match line.strip_prefix('/') { Some(dir) => path.strip_prefix(dir).is_some_and(|r| r.starts_with('/')), None => !line.is_empty() && path.split('/').any(|n| n == line) } }
 #[derive(Default)]
 pub struct Judge {
     /// Every line that was in the list once. What it hid counts as new on both laptops afterwards.
@@ -29,7 +29,11 @@ pub struct Judge {
     /// What people replaced on this laptop itself: nobody promised to keep that.
     own_over: [BTreeSet<usize>; 2],
     /// The power went, and Syncia has not repaired it yet: a person who saves now may do that on top of damage.
-    down: [bool; 2],
+    pub down: [bool; 2],
+    /// Saved by a person just before Syncia ended there, so nobody flushed it. If it is damaged by a power cut, what came later may not find its place.
+    unflushed: [BTreeSet<String>; 2],
+    /// Its disk is full.
+    pub full: [bool; 2],
     /// Syncia is open on this laptop, or ended without a word, so its records tell of a power cut. It cannot know of one while
     /// it does not run. `new`: what one damaged before that, or while Syncia could not read it.
     pub opened: [bool; 2],
@@ -61,6 +65,7 @@ impl Judge {
     /// A person on laptop `l` saves, or deletes, where they see `saw`.
     pub fn act(&mut self, l: usize, path: &str, saw: Option<&str>, text: Option<&str>) {
         if self.unsure[l] { self.vague.insert(path.into()); }
+        if self.full[1 - l] { self.vague.insert(path.into()); } // half of a batch may be in place there, not noted, and this comes on top
         for (i, v) in self.all.iter().enumerate() { if v.path == path && v.text.is_some() && (self.down[l] || v.text.as_deref() == saw) { self.own_over[l].insert(i); } }
         match saw {
             Some(old) => match self.find(path, old) { Some(v) => { for i in 0..self.all.len() { if self.all[i].path == path && self.all[i].text == self.all[v].text { self.all[i].over = true; self.replaced[l].insert(i); } } } None => { self.vague.insert(path.into()); } },
@@ -91,7 +96,7 @@ impl Judge {
             let Some(t) = &v.text else { continue };
             if self.shown.iter().all(|s| s.contains(&i)) && left.iter().any(|l| l.contains(t)) { self.safe[2].insert(i); }
             // Windows cannot flush a file that Syncia may not open, and writes it some seconds later by itself. The other laptop has it.
-            for l in 0..2 { if !self.shut && !self.all.iter().any(|x| x.by == l && x.text == v.text) && self.shown[l].contains(&i) && left[l].contains(t) { self.safe[l].insert(i); } }
+            for l in 0..2 { if !self.shut && !self.unflushed[l].contains(&v.path) && !self.all.iter().any(|x| x.by == l && x.text == v.text) && self.shown[l].contains(&i) && left[l].contains(t) { self.safe[l].insert(i); } }
         }
     }
     /// After a power cut on `l`: its files before and after, every version that it has now, and what is left on both.
@@ -142,13 +147,14 @@ impl Judge {
     /// The other laptop changed it at the same time. If a person moves it in the moment when that arrives, it may count as before or after.
     pub fn racing(&self, l: usize, path: &str) -> bool { self.all.iter().enumerate().any(|(i, v)| v.path == path && v.by != l && !self.shown[l].contains(&i) && (i >= self.old || !v.over)) || self.kinds[1 - l].contains(path) }
     /// Syncia fails or ends on `l`, before it knows what a person did just now.
-    pub fn stops(&mut self, l: usize) { self.unsure[l] = true; self.cut |= self.shut; for v in &self.all[self.old..] { if v.by == l { self.vague.insert(v.path.clone()); } } }
+    pub fn stops(&mut self, l: usize) { self.unsure[l] = true; self.cut |= self.shut; for v in &self.all[self.old..] { if v.by == l { self.vague.insert(v.path.clone()); self.unflushed[l].insert(v.path.clone()); } } }
     /// These are not there just now, because Syncia replaces them. `arriving`: also those that never were there.
     pub fn stuck(&mut self, l: usize, dir: &str, here: &Files, arriving: bool) -> Vec<String> {
         let all: Vec<String> = self.all.iter().enumerate().filter(|(i, v)| (arriving || v.by == l || self.shown[l].contains(i)) && v.path.strip_prefix(dir).is_some_and(|r| r.is_empty() || r.starts_with('/')) && v.text.is_some() && (!v.over || if self.shown[l].contains(i) { !self.replaced[l].contains(i) } else { arriving && v.by != l }) && !here.contains_key(&v.path)).map(|(_, v)| v.path.clone()).collect();
         self.vague.extend(all.iter().cloned());
         all
     }
+    pub fn arriving(&mut self, l: usize) { for v in &self.all[self.old..] { if v.by != l { self.vague.insert(v.path.clone()); } } }
     pub fn excuse(&mut self, path: &str) { self.vague.insert(path.into()); }
 
     /// The list says that it is not synced. While there is a question about the list, all lines count that were in it.

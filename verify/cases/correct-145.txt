@@ -1,0 +1,5 @@
+# mistake: correct
+# deleted file came back (the checker was too strict)
+save 1 1 First
+sync @20 power 0 1 1 false @1 save 0 1 First
+save 0 1 Delete

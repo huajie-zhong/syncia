@@ -1,0 +1,1 @@
+(windows:(true,true),steps:[(4294967295,List(l:1,what:"b")),(4294967295,Save(l:1,p:"d/b",how:Dated)),(4294967295,Restart(l:1)),(4294967295,List(l:0,what:"/e/f")),(0,Power(l:1,names:0,blocks:7))],seed:0)

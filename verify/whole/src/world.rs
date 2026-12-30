@@ -212,6 +212,10 @@ impl Now {
                     Ok(())
                 })?;
                 if p != old && saw.is_some() { self.judge.act(l, old, saw.as_deref(), None); self.judge.act(l, p, None, Some(&text)) } else { self.judge.act(l, p, saw.as_deref(), Some(&text)) }
+                // Through a link that came from the other laptop, it is saved in another folder of this one.
+                let aside = self.aside[l];
+                let at = computer(l, |c, _| c.find(TOP, full(p).as_bytes(), true).ok().and_then(|n| c.path(n))).map(|at| String::from_utf8_lossy(&at).into_owned());
+                if let Some(rest) = at.as_deref().and_then(|at| at.strip_prefix("/home/aside")) { if aside.is_empty() || !p.starts_with(aside) { self.judge.excuse(p); self.judge.excuse(&format!("{aside}{rest}")) } }
             }
             Point { l, p } => {
                 let saw = self.saw(l, p);
@@ -270,10 +274,12 @@ impl Now {
                 // Syncia is just replacing one of its files, and can neither go on nor back.
                 let here = computer(l, |c, _| files(c, ROOT));
                 self.judge.stuck(l, p, &here, false);
+                // Not started since a power cut: it cannot see what that did to them.
+                if self.judge.down[l] { self.judge.new.extend(here.into_keys().filter(|x| x.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/')))) }
                 self.judge.shut = true
             }
             Free { l, p } => computer(l, |c, now| { let n = c.find(TOP, full(p).as_bytes(), true)?; let m = if matches!(c.node(n).what, kernel::What::Dir(_)) { 0o755 } else { 0o644 }; c.rights(n, m, now) })?,
-            Full { l } => computer(l, |c, _| c.full = true),
+            Full { l } => { self.judge.full[l] = true; computer(l, |c, _| c.full = true) }
             Room { l } => computer(l, |c, _| c.full = false),
             Fail { l } => self.fail[l] = true,
             Kill { l } | Restart { l } | Power { l, .. } if self.kill[l].is_some() => return Err(Code::Exists),
@@ -293,7 +299,11 @@ impl Now {
             Late { l } => computer(l, |c, _| c.late = true),
             Tell { l } => computer(l, |c, _| { c.late = false; c.answer(); c.catch_up() }),
             Empty { .. } if self.judge.wiped => return Err(Code::NoEntry),
-            Gone { l } | Empty { l } => computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; if c.child(home, b"away").is_ok() { return Err(Code::Exists) } c.rename((home, b"files"), (home, b"away"), false, now)?; if matches!(op, Empty { .. }) { self.judge.cut = true; c.add(home, b"files", kernel::What::Dir(Default::default()), 0o755, now)?; } Ok(()) })?,
+            Gone { l } | Empty { l } => {
+                computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; if c.child(home, b"away").is_ok() { return Err(Code::Exists) } c.rename((home, b"files"), (home, b"away"), false, now)?; if matches!(op, Empty { .. }) { self.judge.cut = true; c.add(home, b"files", kernel::What::Dir(Default::default()), 0o755, now)?; } Ok(()) })?;
+                // What arrives just then may be in place and not noted yet. If it changes there meanwhile, Syncia asks once too often.
+                self.judge.arriving(l)
+            }
             Wipe { l } => {
                 if computer(l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { return Err(Code::NoEntry) } // it would take the other folder for the right one, and copy everything into it
                 let (_, before) = left_on(l);
@@ -310,7 +320,7 @@ impl Now {
                 self.judge.shut = true
             }
             // After a power cut the link may be missing.
-            Front { l } => { let aside = self.aside[l]; computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; let link = linked(c); let (d, name) = match link { Some(n) => { let (d, name) = c.parent(n).unwrap(); c.remove(d, &name, false, now)?; (d, name) } None => { let (d, name) = split(aside); (dir(c, &full(d), now)?, name.into()) } }; c.child(home, b"aside")?; c.rename((home, b"aside"), (d, &name), false, now) })? }
+            Front { l } => { let aside = self.aside[l]; computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; if aside.is_empty() { c.child(home, b"aside")?; } let link = linked(c); let (d, name) = match link { Some(n) => { let (d, name) = c.parent(n).unwrap(); c.remove(d, &name, false, now)?; (d, name) } None => { let (d, name) = split(aside); (dir(c, &full(d), now)?, name.into()) } }; c.child(home, b"aside")?; c.rename((home, b"aside"), (d, &name), false, now) })? }
             Back { l } => computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; c.child(home, b"away")?; if c.child(home, b"files").is_ok() { if c.remove(home, b"files", true, now).is_err() { c.rename((home, b"files"), (home, b"other"), false, now)? } } c.rename((home, b"away"), (home, b"files"), false, now) })?,
         }
         Ok(())
@@ -413,12 +423,19 @@ impl Laptops {
                 // Syncia cannot see what the cut did to a file that is shut to it.
                 let shut: Vec<String> = computer(l, |c, _| own(c).into_keys().filter(|p| p.match_indices('/').map(|m| m.0).chain([p.len()]).any(|end| c.find(TOP, full(&p[..end]).as_bytes(), true).is_ok_and(|x| c.node(x).mode == 0))).collect());
                 n.judge.new.extend(shut);
+                // Nor to one that the list hides.
+                let listed: Vec<String> = computer(l, |c, _| own(c)).into_keys().filter(|p| n.judge.lists.iter().any(|line| crate::judge::hides(line, p))).collect();
+                n.judge.new.extend(listed);
+                let aside = n.aside[l];
+                let behind = || -> Vec<String> { if aside.is_empty() { return vec![] } computer(l, |c, _| files(c, "home/aside")).into_keys().map(|p| if p.is_empty() { aside.into() } else { format!("{aside}/{p}") }).collect() };
+                n.judge.new.extend(behind());
                 let (was, before, after) = computer(l, |c, _| {
                     let (was, before) = (everywhere(c), own(c));
                     cut(c, names, blocks);
                     c.off = false;
                     (was, before, own(c))
                 });
+                n.judge.new.extend(behind());
                 let (own, left) = left_on(l);
                 if trace { computer(l, |c, _| println!("    after the cut: {:?} {:?}", files(c, ROOT), files(c, BESIDE))) }
                 let calm = std::mem::take(&mut n.calm);

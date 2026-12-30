@@ -188,14 +188,15 @@ impl Tree {
         use std::io::Write;
         let (folder, name) = split(path);
         let Some(dir) = self.dir(folder, true)? else { return Err(Errno::NOTDIR.into()) };
-        found(unlinkat(&dir, name, AtFlags::empty()))?;
         if kind == Kind::Link {
+            found(unlinkat(&dir, name, AtFlags::empty()))?;
             symlinkat(bytes, &dir, name)?;
             self.dirs.insert(folder.to_vec());
             return Ok(());
         }
         let mode = if kind == Kind::Program { 0o777 } else { 0o666 };
-        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+        // Not removed first: if it ends in between, a damaged new file would look like one that has left its slot.
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let mut file: File = openat(&dir, name, flags, Mode::from_raw_mode(mode))?.into();
         file.write_all(bytes)?;
         self.files.insert(path.to_vec());

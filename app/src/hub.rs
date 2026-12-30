@@ -229,10 +229,13 @@ impl<N: Net> Hub<N> {
         let id = self.next_id;
         self.next_id += 1;
         if self.me == Side::Leader {
-            // A newcomer wins only if the old connection has been silent, which a working one never is for long.
-            if let Some(old) = self.current.and_then(|c| self.conns.get(&c.0)) {
-                if now < old.heard + SILENT_BUSY || !old.conn.empty() && now < old.heard + ANSWER {
-                    return;
+            // A newcomer wins only if the old connection does not answer. Silence alone says nothing: often there is nothing to say.
+            // If it is dead, it is closed soon, and both dial again.
+            if let Some(old) = self.current.and_then(|c| self.conns.get_mut(&c.0)) {
+                match old.ping {
+                    Some(at) if at + SILENT_BUSY <= now && (old.conn.empty() || old.heard + ANSWER <= now) => {}
+                    Some(_) => return,
+                    None => return old.ping(now),
                 }
             }
         }
