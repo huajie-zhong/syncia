@@ -134,8 +134,11 @@ fn pair(dir: &Path) -> ([Laptop; 2], Relay) {
     }
     ([v, a], relay)
 }
-/// `now` until it is safe to switch, answering every question.
 fn settle(laptops: &mut [Laptop; 2]) {
+    settle_with(laptops, "here")
+}
+/// `now` until it is safe to switch, answering every question.
+fn settle_with(laptops: &mut [Laptop; 2], answer: &str) {
     let start = Instant::now();
     loop {
         for l in laptops.iter_mut() {
@@ -146,7 +149,7 @@ fn settle(laptops: &mut [Laptop; 2]) {
         let (code, text) = laptops[0].say(&["now"]);
         match code {
             0 => return,
-            13 => drop(laptops[0].say(&["answer", "1", "here"])),
+            13 => drop(laptops[0].say(&["answer", "1", answer])),
             _ => {}
         }
         assert!(start.elapsed() < Duration::from_secs(60), "{text}\n{:?}", laptops[1].say(&["status"]));
@@ -160,6 +163,45 @@ impl Dice {
         self.0 = self.0.wrapping_mul(0x5851F42D4C957F2D).wrapping_add(0x14057B7EF767814F);
         (self.0 >> 33) % n
     }
+}
+
+/// The folder is removed, Syncia dies, and a person connects a new folder with the same name, again and again.
+#[test]
+fn added_again() {
+    let number = |name: &str, usual| std::env::var(name).map_or(usual, |s| s.parse().unwrap());
+    let (rounds, files) = (number("AGAIN", 4), number("FILES", 300));
+    std::thread::scope(|s| {
+        for seed in 1..=2 {
+            s.spawn(move || {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut laptops, _relay) = pair(dir.path());
+                let mut dice = Dice(seed);
+                for i in 0..files {
+                    let at = laptops[1].root.join(format!("{}/{i}", i % 50));
+                    fs::create_dir_all(at.parent().unwrap()).unwrap();
+                    fs::write(at, format!("{i}")).unwrap()
+                }
+                for round in 0..rounds {
+                    settle_with(&mut laptops, "there");
+                    assert_eq!(laptops[0].files().len() as u64, files, "seed {seed}, round {round}");
+                    for i in 0..dice.roll(200) {
+                        let _ = fs::write(laptops[0].root.join(format!("{}/{i}", i % 50)), format!("{round}.{i}"));
+                    }
+                    std::thread::sleep(Duration::from_millis(dice.roll(1500)));
+                    if dice.roll(3) > 0 {
+                        while fs::remove_dir_all(&laptops[0].root).is_err() {
+                            std::thread::sleep(Duration::from_millis(20))
+                        }
+                        std::thread::sleep(Duration::from_millis(dice.roll(1500)))
+                    }
+                    laptops[0].kill();
+                    assert_eq!(laptops[0].say(&["remove", "Coding"]).0, 0);
+                    let said = laptops[0].say(&["add", "Coding", laptops[0].root.to_str().unwrap()]);
+                    assert_eq!(said.0, 0, "seed {seed}, round {round}: {}", said.1)
+                }
+            });
+        }
+    })
 }
 
 #[test]

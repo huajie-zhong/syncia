@@ -1,0 +1,15 @@
+# For one question only, then it goes: can a folder that is removed and added again leave a broken database on Windows?
+name: again
+on: { push: { paths: [".github/workflows/again.yml"] } }
+permissions: { contents: read }
+jobs:
+  again:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { files: [300, 1000, 3000], n: [1, 2] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: "~/.cargo/registry\ntarget", key: "windows-${{ hashFiles('Cargo.lock') }}" }
+      - run: cargo test --release -p syncia --test program -- --nocapture added_again
+        env: { FILES: "${{ matrix.files }}", AGAIN: "${{ matrix.files == 3000 && 25 || 80 }}" }
