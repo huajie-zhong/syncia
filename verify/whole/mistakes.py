@@ -81,7 +81,16 @@ def main():
                     at.write_text(text)
                 continue
             start = time.time()
-            run = subprocess.run([copy / "target/release/whole", "find", seconds], cwd=copy, capture_output=True, text=True)
+            for old in pathlib.Path(tempfile.gettempdir()).glob("whole-*.ron"):
+                if re.match(r"whole-(near|7|every|others)-", old.name):
+                    old.unlink()
+            for how in [["near", "1"], ["find", seconds]]:
+                run = subprocess.run([copy / "target/release/whole", *how], cwd=copy, capture_output=True, text=True)
+                if run.returncode:
+                    break
+            for new in pathlib.Path(tempfile.gettempdir()).glob("whole-*-1.ron"):
+                if run.returncode and re.match(r"whole-(near|7|every|others)-", new.name):
+                    shutil.copy2(new, copy / f"{name}.ron")
             lines = run.stdout.strip().splitlines()
             shown = ', '.join(kept) or 'none'
             found = ' | '.join(l.strip() for l in lines)[:330] if run.returncode else f'NOT FOUND: {lines[-1]}'

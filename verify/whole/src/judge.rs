@@ -81,7 +81,8 @@ impl Judge {
         for (i, v) in self.all.iter().enumerate() {
             let Some(t) = &v.text else { continue };
             if self.shown.iter().all(|s| s.contains(&i)) && left.iter().any(|l| l.contains(t)) { self.safe[2].insert(i); }
-            for l in 0..2 { if !self.all.iter().any(|x| x.by == l && x.text == v.text) && self.shown[l].contains(&i) && left[l].contains(t) { self.safe[l].insert(i); } }
+            // Windows cannot flush a file that Syncia may not open, and writes it some seconds later by itself. The other laptop has it.
+            for l in 0..2 { if !self.shut && !self.all.iter().any(|x| x.by == l && x.text == v.text) && self.shown[l].contains(&i) && left[l].contains(t) { self.safe[l].insert(i); } }
         }
     }
     /// After a power cut on `l`: its files before and after, every version that it has now, and what is left on both.
