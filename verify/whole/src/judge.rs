@@ -160,6 +160,7 @@ impl Judge {
             if now[0] != now[1] { return Err(format!("DIFFERENT: {p}: {:?} and {:?}", now[0], now[1])) }
             if vague { continue }
             let heads: BTreeSet<Option<&String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| v.text.as_ref()).collect();
+            if self.wiped && heads.iter().all(Option::is_none) { continue } // Syncia started anew, perhaps while the file could not be read: a deleted one may come back
             if !heads.contains(&now[0]) && !(heads.is_empty() && now[0].is_none()) { return Err(format!("WRONG: {p} is {:?}, the person's last versions are {heads:?}", now[0])) }
             if heads.len() > 1 && heads.iter().filter(|h| h.is_some()).count() > 1 { return Err(format!("NOT TOLD: {p}: {heads:?}")) }
         }

@@ -56,9 +56,9 @@ def main():
         src, dst = TOP / name, copy / name
         if src.is_dir():
             shutil.rmtree(dst, ignore_errors=True)
-            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("target", "bad"))
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("target", "bad"), copy_function=shutil.copy)      # new times, or cargo takes what an earlier run left
         else:
-            shutil.copy2(src, dst)
+            shutil.copy(src, dst)
     build = ["cargo", "build", "--release", "-q", "-p", "whole"]
     subprocess.run(build, cwd=copy, check=True)
     correct = shutil.copy2(copy / "target/release/whole", copy / "correct")
