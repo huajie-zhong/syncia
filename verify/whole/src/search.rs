@@ -125,7 +125,7 @@ pub fn every(others: bool, seed: u64) -> (Vec<Case>, Vec<(usize, Case)>) {
                 }
                 add([at64, 0, 0, 0], Wipe { l }, None);
                 for op in [Cut, Hush, Sleep { l, seconds: 100 }] { add([0; 4], op, None) }
-                for seconds in [-28_800, 28_800] { add([mark.folder[l].0, mark.disk, 0, 0], Clock { l, seconds }, None) }
+                for seconds in [-28_800, 28_800] { add([mark.folder[l].0, mark.disk, mark.asked[l], 0], Clock { l, seconds }, None) }
                 continue
             }
             add([at64, 0, 0, 0], Fail { l }, None);

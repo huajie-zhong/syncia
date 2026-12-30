@@ -54,6 +54,7 @@ ALL = [
     ("log-not-safe", "simulator: SQLite moves its log into the database after a single flush", [("local/src/records.rs", 'db.pragma_update(None, "wal_autocheckpoint", 0)?;', 'db.pragma_update(None, "wal_autocheckpoint", 8)?;')]),
     ("slow-looks-dead", "simulator", [("app/src/hub.rs", "            open.conn.push(Class::Control, 0, vec![PONG])\n        }\n    }\n    fn proved", "        }\n    }\n    fn proved")]),
     ("looks-once", "simulator: a file that cannot be read stays in the list although it is free again", [(FOLDER, "        self.look_later(now);\n", "")]),
+    ("other-folder-for-a-moment", "simulator", [("local/src/watch/linux.rs", "marks.over |= self.names.get(&event.wd())", "marks.over |= false && self.names.get(&event.wd())")]),
     ("clock-back-in-same-tick", "simulator", [(PLACE, "if !self.fine && wall < self.wall.replace(wall) {", "if false {")]),
     ("link-with-files-behind-it", "simulator", [(PLACE, "(true, false) if matches!(to, At::Old(..)) && self.behind(a)? =>", "(true, false) if false =>")]),
     ("deletion-behind-a-link", "simulator", [(PLACE, "(false, true) if matches!(from, At::New(..)) && self.behind(b)? =>", "(false, true) if false =>")]),

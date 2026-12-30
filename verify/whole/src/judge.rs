@@ -45,6 +45,8 @@ pub struct Judge {
     pub new: BTreeSet<String>,
     /// What cuts left of files on each laptop. If that is the same on both, there is nothing to choose from.
     ruins: [BTreeSet<(String, String)>; 2],
+    /// The same, where the records of that were deleted since.
+    forgotten: BTreeSet<(String, String)>,
     /// Paths where it is not clear what the person saw, for example in the moment when Syncia replaced the file. Nothing
     /// may be lost there, but Syncia may ask.
     pub vague: BTreeSet<String>,
@@ -141,8 +143,11 @@ impl Judge {
         // What arrived may not be flushed yet, and what would repair it is gone. The other laptop has it.
         let new = self.all.iter().filter(|v| v.by != l && v.text.is_some() && here.get(&v.path) == v.text.as_ref()).map(|v| v.path.clone());
         self.unflushed[l].extend(new);
+        // Nor does it know any more which files the last cut damaged.
+        for r in std::mem::take(&mut self.ruins[l]) { self.forgotten.insert(r); }
         self.safe[l].clear();
-        self.safe[2].retain(|&i| self.all[i].text.as_ref().is_some_and(|t| left.contains(t)));
+        // If it had the only copy that was flushed, the other laptop's own save is still as the program left it.
+        let there = self.safe[1 - l].clone(); self.safe[2].retain(|&i| self.all[i].text.as_ref().is_some_and(|t| left.contains(t) && (own.contains(t) || there.contains(&i))));
         for (i, v) in self.all.iter_mut().enumerate() {
             self.vague.insert(v.path.clone()); // a file that was deleted may come back
             let Some(t) = &v.text else { continue };
@@ -165,6 +170,9 @@ impl Judge {
     pub fn stops(&mut self, l: usize) {
         // Nobody flushes what came after its own folder was gone.
         if std::mem::take(&mut self.bare[l]) { let here = self.all.iter().filter(|v| v.by != l).map(|v| v.path.clone()); self.unflushed[l].extend(here) }
+        // A new name that differs only in case waits for the old one to go. A batch that ended so is compared, not finished: a file of it that
+        // the person saved again meanwhile is asked about.
+        let new = &self.all[self.old..]; if self.windows && new.iter().any(|a| new.iter().any(|b| a.path != b.path && a.path.eq_ignore_ascii_case(&b.path))) { for v in new { self.vague.insert(v.path.clone()); } }
         self.unsure[l] = true; self.cut |= self.shut; for v in &self.all[self.old..] { if v.by == l { self.vague.insert(v.path.clone()); self.unflushed[l].insert(v.path.clone()); } } }
     /// These are not there just now, because Syncia replaces them. `arriving`: also those that never were there.
     pub fn stuck(&mut self, l: usize, dir: &str, here: &Files, arriving: bool) -> Vec<String> {
@@ -215,7 +223,7 @@ impl Judge {
             if now[0] != now[1] { return Err(format!("DIFFERENT: {p}: {:?} and {:?}", now[0], now[1])) }
             // What a power cut left of a file may stay on one laptop with a question, but never goes to the other one as if a person had saved it.
             // Unless the list hid it at any time: then nothing is known of what it was.
-            if now[0].is_some_and(|t| !self.lists.iter().any(|line| hides(line, p)) && !self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) && !self.ruins.iter().all(|r| r.contains(&(p.clone(), t.clone()))) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
+            if now[0].is_some_and(|t| !self.lists.iter().any(|line| hides(line, p)) && !self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) && !self.forgotten.contains(&(p.clone(), t.clone())) && !self.ruins.iter().all(|r| r.contains(&(p.clone(), t.clone()))) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
             if vague || self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) { continue }
             let heads: BTreeSet<Option<&String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| v.text.as_ref()).collect();
             if self.wiped && heads.iter().all(Option::is_none) { continue } // Syncia started anew, perhaps while the file could not be read: a deleted one may come back

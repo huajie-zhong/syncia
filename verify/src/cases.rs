@@ -3,7 +3,10 @@ use crate::{events::{self, Event}, mutations};
 use std::fs;
 pub fn known(name: &str) -> &'static str { if name == "correct" { "" } else { mutations::ALL.iter().map(|m| m.0).find(|m| *m == name).unwrap_or_else(|| Box::leak(name.to_string().into_boxed_str())) } }
 /// The events of every case.
-pub fn all(dir: &str) -> Vec<Vec<Event>> { let mut f: Vec<_> = fs::read_dir(dir).map(|d| d.map(|f| f.unwrap().path()).collect()).unwrap_or_default(); f.sort(); f.iter().map(|f| fs::read_to_string(f).unwrap().lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| l.parse().unwrap()).collect()).collect() }
+pub fn all(dir: &str) -> Vec<Vec<Event>> { named(dir, |_| true) }
+/// Without those that were kept later than the first hundred: a search that starts from these stays the same when a case is added.
+pub fn first(dir: &str) -> Vec<Vec<Event>> { named(dir, |n| n.strip_prefix("correct-").is_none_or(|n| n.len() < 7)) }
+fn named(dir: &str, which: impl Fn(&str) -> bool) -> Vec<Vec<Event>> { let mut f: Vec<_> = fs::read_dir(dir).map(|d| d.map(|f| f.unwrap().path()).filter(|f| which(f.file_name().unwrap().to_str().unwrap())).collect()).unwrap_or_default(); f.sort(); f.iter().map(|f| fs::read_to_string(f).unwrap().lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| l.parse().unwrap()).collect()).collect() }
 pub fn replay(dir: &str) -> bool {
     let mut ok = true; let mut n = 0; for f in fs::read_dir(dir).unwrap() { let f = f.unwrap().path(); let s = fs::read_to_string(&f).unwrap(); let e: Vec<Event> = s.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| l.parse().unwrap()).collect(); n += 1;
         if let Some(why) = events::run("", &e) { println!("{}: {why}", f.display()); ok = false }

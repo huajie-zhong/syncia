@@ -54,7 +54,7 @@ pub(crate) fn missing<'a>(lines: impl Iterator<Item = (&'a Path, &'a Line, Optio
     let new: HashSet<Hash> = lines.clone().flat_map(|(_, l, f)| [Some(l), f]).flatten().filter(|x| x.changed()).filter_map(|x| x.here).collect();
     let question = |(path, l, f): (&'a Path, &'a Line, Option<&'a Line>)| {
         let was = l.agreed??; // without a note both agree on this
-        let there = Line { here: Some(was), loses: false, ..l.clone() };
+        let there = Line { here: Some(was), ..l.clone() };
         let f = f.unwrap_or(&there);
         let gone = l.here.is_none() && !f.loses || f.here.is_none() && !l.loses;
         if !gone || new.contains(&was) || noted.contains(path) {
@@ -147,6 +147,26 @@ mod tests {
         let lost = Line { loses: true, ..stays.clone() };
         assert!(asked(&[(gone.clone(), Some(lost.clone())), (lost, Some(gone.clone()))], &[]).is_empty());
         assert_eq!(asked(&[(gone.clone(), None), (gone, None)], &[Note::Same { path: path(0), version: None }]), [1]);
+    }
+    #[test]
+    fn an_answer_counts_for_the_question_that_was_shown() {
+        let hash = |n| Some(Hash([n; 32]));
+        let shown = |choice, here, other| Line { card: Some(hash(other)), choice, ..line(1, Some(here)) };
+        let (l, f) = (shown(Some(Keep::Mine), 2, 3), shown(None, 3, 2));
+        assert!(matches!(compare(&path(0), &l, &f), Some(Note::Decided { keep: Side::Leader, against, .. }) if against == hash(3)));
+        assert!(matches!(compare(&path(0), &f, &l), Some(Note::Decided { keep: Side::Follower, against, .. }) if against == hash(3)));
+        // No answer yet: the question stays as it is.
+        assert!(compare(&path(0), &shown(None, 2, 3), &f).is_none());
+        // Another answer on each laptop, or a question that one of them showed about another version.
+        for f in [shown(Some(Keep::Mine), 3, 2), shown(None, 3, 4), shown(None, 4, 2)] {
+            assert!(matches!(compare(&path(0), &l, &f), Some(Note::Ask { .. })));
+        }
+    }
+    #[test]
+    fn a_version_is_missing_only_if_neither_has_it() {
+        let lost = |n| Line { lost: vec![Hash([n; 32])], ..line(1, Some(1)) };
+        assert!(compare(&path(0), &line(1, Some(2)), &lost(1)).is_none() && compare(&path(0), &line(1, Some(2)), &lost(2)).is_none());
+        assert!(matches!(compare(&path(0), &line(1, Some(2)), &lost(3)), Some(Note::Ask { .. })));
     }
     #[test]
     fn when_to_ask() {

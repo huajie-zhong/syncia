@@ -1,0 +1,11 @@
+# mistake: correct
+restore 1 0
+save 1 1 New
+sync @0 save 0 1 New
+restore 1 1
+sync
+choose 1 0
+save 0 0 New
+choose 1 1
+restore 0 3
+restore 1 7

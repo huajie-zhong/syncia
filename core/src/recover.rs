@@ -98,6 +98,10 @@ impl Engine {
             let got = match swap {
                 Swap::Done if !item.refused => Got::Landed,
                 Swap::Busy if !recorded && !planted("stuck") => {
+                    // The sender was told that this one is safe, and may have lost it since.
+                    if !planted("dropped") {
+                        env.keep(&slot.fresh, Some(slot.path))?;
+                    }
                     stuck = true;
                     continue;
                 }

@@ -55,7 +55,8 @@ impl Source {
         let mut left = vec![top];
         while let Some(dir) = left.pop() {
             let at = self.root.join(OsStr::from_bytes(&dir));
-            match inotify::add_watch(&self.events, &at, flags) {
+            let itself = if dir.is_empty() { WatchFlags::MOVE_SELF } else { WatchFlags::empty() };
+            match inotify::add_watch(&self.events, &at, flags | itself) {
                 Ok(id) => {
                     if let Some(old) = self.names.insert(id, dir.clone()) {
                         self.dirs.remove(&old);
@@ -126,6 +127,11 @@ impl Source {
                 self.dirs.clear();
                 self.names.clear();
                 marks.over |= self.add(vec![]).is_err();
+                continue;
+            }
+            // The synced folder itself went away. Even if it is back already, what was watched meanwhile was another one.
+            if kind.contains(ReadFlags::MOVE_SELF) {
+                marks.over |= self.names.get(&event.wd()).is_some_and(|dir| dir.is_empty());
                 continue;
             }
             let (Some(dir), Some(name)) = (self.names.get(&event.wd()), event.file_name()) else { continue };

@@ -137,7 +137,7 @@ impl Reports {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Report { pub dir: i32, pub name: Vec<u8>, pub how: How, pub folder: bool }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum How { Created, Deleted, Left, Came, Written, Closed, Rights }
+pub enum How { Created, Deleted, Left, Came, Written, Closed, Rights, Itself }
 impl How { pub fn moved(self) -> bool { matches!(self, How::Created | How::Deleted | How::Left | How::Came) } }
 
 #[derive(Clone, Debug)]
@@ -170,6 +170,8 @@ pub struct Computer {
     /// How often anything looked at or changed something in the folder `counted` or below, or looked for reports.
     pub counted: Option<u64>,
     pub count: std::cell::Cell<u64>,
+    /// How often its programs asked for the time of day.
+    pub asked: std::cell::Cell<u64>,
 }
 pub const TOP: u64 = 1;
 
@@ -180,7 +182,7 @@ impl Computer {
     pub fn new(windows: bool) -> Self {
         let top = Node { what: What::Dir(BTreeMap::new()), len: 0, mode: 0o755, mine: true, modified: 0, changed: 0, born: 0, device: 1, away: false };
         let nodes: Nodes = [(TOP, Rc::new(top))].into();
-        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0, wrong: 0, counted: None, count: Default::default() }
+        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0, wrong: 0, counted: None, count: Default::default(), asked: Default::default() }
     }
     pub fn node(&self, id: u64) -> &Node { self.note(id); &self.nodes[&id] }
     /// Something looked at the reports or a lease.
@@ -442,6 +444,7 @@ impl Computer {
         if self.windows { self.may_move(id)? }
         self.take(a, &from);
         self.report(a, &from, How::Left, folder);
+        if !self.windows { self.report(id, b"", How::Itself, folder) }
         self.put(b, to, id);
         let t = self.time(now);
         self.edit(id).changed = t;

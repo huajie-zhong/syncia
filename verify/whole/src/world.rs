@@ -244,10 +244,11 @@ impl Now {
             Move { l, p, to } => {
                 let (before, from) = computer(l, |c, _| (files(c, ROOT), c.find(TOP, full(p).as_bytes(), false)));
                 from?;
+                let link = computer(l, |c, _| linked(c).is_some());
                 for path in self.judge.stuck(l, p, &before, true) { self.judge.excuse(&path.replacen(p, to, 1)) }
                 computer(l, |c, now| { let (a, an) = split(p); let (b, bn) = split(to); let a = c.find(TOP, full(a).as_bytes(), true)?; if c.child(a, an.as_bytes()).is_err() { return Err(Code::NoEntry) } let b = dir(c, &full(b), now)?; c.rename((a, an.as_bytes()), (b, bn.as_bytes()), false, now) })?;
                 // Other laptops see a link that is moved, and not what is behind it.
-                if computer(l, |c, _| linked(c).is_some()) { self.judge.excuse_all(p); let there = computer(1 - l, |c, _| files(c, ROOT)); for q in before.keys().chain(there.keys()) { if let Some(rest) = q.strip_prefix(&format!("{p}/")) { self.judge.excuse(&format!("{to}/{rest}")) } } }
+                if link { self.judge.excuse_all(p); let there = computer(1 - l, |c, _| files(c, ROOT)); for q in before.keys().chain(there.keys()) { if let Some(rest) = q.strip_prefix(&format!("{p}/")) { self.judge.excuse(&format!("{to}/{rest}")) } } }
                 let below = format!("{p}/");
                 for (path, text) in &before { let new = if path == p { to.to_string() } else if let Some(rest) = path.strip_prefix(&below) { format!("{to}/{rest}") } else { continue }; if new.contains("~.swp") { continue } if self.judge.racing(l, path) { self.judge.excuse(&new); self.judge.excuse(path) } self.judge.act(l, path, Some(text), None); self.judge.act(l, &new, None, Some(text)); for h in &mut self.held { if h.0 == l && h.1 == *path { self.judge.excuse(path); self.judge.excuse(&new); h.1 = new.clone() } } }
             }
@@ -407,6 +408,8 @@ pub struct Mark {
     /// How often each laptop's Syncia (or a person) looked at the synced folder there, or changed it, and when Syncia last
     /// asked the disk for the time: it compares that with the times of files.
     pub folder: [(u64, u64); 2],
+    /// How often each asked for the time of day.
+    pub asked: [u64; 2],
     /// The disk of the laptop that calls, and what a judge knows of it.
     pub disk: u64, pub seen: u64,
 }
@@ -414,7 +417,8 @@ impl Mark {
     fn new(turn: (usize, usize), l: usize) -> Mark {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let folder = world(|w| [0, 1].map(|l| { let c = &w.all[l]; (c.count.get(), c.find(TOP, format!("{BESIDE}/clock").as_bytes(), true).map_or(0, |n| c.node(n).modified as u64)) }));
-        world(|w| { let c = &mut w.all[l]; let was = c.counted.take(); let mut h = DefaultHasher::new(); (own(c), everywhere(c)).hash(&mut h); let m = Mark { turn, folder, disk: c.looks(), seen: h.finish() }; c.counted = was; m })
+        let asked = world(|w| [0, 1].map(|l| w.all[l].asked.get()));
+        world(|w| { let c = &mut w.all[l]; let was = c.counted.take(); let mut h = DefaultHasher::new(); (own(c), everywhere(c)).hash(&mut h); let m = Mark { turn, folder, asked, disk: c.looks(), seen: h.finish() }; c.counted = was; m })
     }
 }
 /// What the disk of laptop `l` would be after a power cut now.
