@@ -45,7 +45,7 @@ ALL = [
     ("list-in-round", "simulator", [(FOLDER, "if place.open_rows() != self.left || check(place.new_rules(&self.left), &mut self.error)? {", "if place.open_rows() != self.left {")]),
     ("save-in-same-tick", "simulator", [(PLACE, "now.filter(|n| sure && Sig {", "now.filter(|n| (sure || true) && Sig {")]),
     ("pack-not-flushed", "planted: real power cuts showed it", [(PLACE, "self.keep_error(large.and_then(|_| self.packs.flush()))", "self.keep_error(large)")]),
-    ("log-not-safe", "simulator", [(PLACE, "            self.records.flush()?;\n            self.side.harden(pads)?;\n            self.records.shorten()?;", "            self.records.shorten()?;")]),
+    ("log-not-safe", "simulator: SQLite moves its log into the database after a single flush", [("local/src/records.rs", 'db.pragma_update(None, "wal_autocheckpoint", 0)?;', 'db.pragma_update(None, "wal_autocheckpoint", 8)?;')]),
     ("slow-looks-dead", "simulator", [("app/src/hub.rs", "            open.conn.push(Class::Control, 0, vec![PONG])\n        }\n    }\n    fn proved", "        }\n    }\n    fn proved")]),
 ]
 
