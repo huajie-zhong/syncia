@@ -406,6 +406,7 @@ impl Computer {
                     What::Dir(d) => { if !self.windows && self.under(id, *old) { return Err(NotEmpty) } if !folder { return Err(IsDir) } if self.windows && self.open.values().any(|h| h.node == *old && h.access != 0 && h.share & DELETE == 0) { return Err(Access) } if !d.is_empty() { return Err(NotEmpty) } }
                     _ => { if folder && !self.windows { return Err(NotDir) } if self.windows && self.open.values().any(|h| h.node == *old && (folder || h.access != 0 && h.share & DELETE == 0)) { return Err(Access) } }
                 }
+                if self.windows { self.report(b, key, How::Deleted, matches!(self.node(*old).what, What::Dir(_))) }
                 self.take(b, key);
                 self.reap(*old);
             } else if a == b && key == to { return if replace || self.windows { Ok(()) } else { Err(Exists) } } else if !self.windows { return Err(Exists) }
@@ -475,7 +476,7 @@ impl Computer {
         let handle = self.open.get(&h).ok_or(Broken)?.clone();
         if handle.access & WRITE == 0 { return Err(if self.windows { Access } else { Invalid }) }
         if matches!(self.node(handle.node).what, What::Dir(_)) { return Err(Invalid) }
-        if self.node(handle.node).len != len { self.write(handle.node, Write::Len(len), now)?; self.report_node(handle.node, How::Written) } // also on Windows at once
+        if self.node(handle.node).len != len { self.write(handle.node, Write::Len(len), now)?; self.open.values_mut().filter(|o| o.node == handle.node).for_each(|o| o.late = false); self.report_node(handle.node, How::Written) } // also on Windows at once, with all before
         Ok(())
     }
     fn written(&mut self, h: u32) {
