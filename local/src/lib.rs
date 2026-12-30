@@ -44,10 +44,15 @@ pub struct Error {
     what: String,
     /// Only this file cannot be used now, because it is locked or belongs to somebody else. Not a reason to stop.
     one_file: bool,
+    /// Its name now leads somewhere else: a link, another disk, a file that OneDrive keeps elsewhere. That is not gone.
+    elsewhere: bool,
 }
 impl Error {
     fn new(what: impl fmt::Display) -> Self {
-        Error { what: what.to_string(), one_file: false }
+        Error { what: what.to_string(), one_file: false, elsewhere: false }
+    }
+    fn elsewhere() -> Self {
+        Error { one_file: true, elsewhere: true, ..Error::new("this name leads somewhere else") }
     }
 }
 impl fmt::Display for Error {
@@ -64,7 +69,7 @@ impl From<std::io::Error> for Error {
         if WINDOWS && matches!(e.raw_os_error(), Some(1392 | 1393)) {
             return Error::new(format!("{e}. {REPAIR}"));
         }
-        Error { what: e.to_string(), one_file: files::only_this(&e) }
+        Error { one_file: files::only_this(&e), ..Error::new(e) }
     }
 }
 #[cfg(unix)]

@@ -274,10 +274,12 @@ impl Place {
     /// error must never look like a deletion. Any other such file is as good as none.
     fn answer<T>(&mut self, at: &At, r: Result<T>, before: impl FnOnce(Option<Seen>) -> T) -> Res<T> {
         let r = match (r, at) {
-            (Err(e), At::Live(path)) if e.one_file => {
-                self.denied.insert(path.clone());
-                self.records.row(path).map(|row| before(row.seen))
-            }
+            (Err(e), At::Live(path)) if e.one_file => self.records.row(path).map(|row| {
+                if !e.elsewhere || row.seen.is_some() {
+                    self.denied.insert(path.clone());
+                }
+                before(row.seen)
+            }),
             (Err(e), _) if e.one_file => Ok(before(None)),
             (r, _) => r,
         };
@@ -442,9 +444,11 @@ impl Place {
                 let short = WINDOWS && name.windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit());
                 self.all |= short && self.records.row(&path)?.seen.is_none();
                 if moved {
-                    paths.extend(self.list(&name)?);
-                    paths.extend(self.records.below(&name)?)
+                    paths.extend(self.list(&name)?)
                 }
+            }
+            if moved {
+                paths.extend(self.records.below(&name)?) // also if a file has the name of the folder now
             }
             paths.insert(path);
         }

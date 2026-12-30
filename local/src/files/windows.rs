@@ -61,12 +61,25 @@ fn missing(e: &io::Error) -> bool {
 pub fn only_this(e: &io::Error) -> bool {
     matches!(code(e), ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_ACCESS_DENIED | ERROR_DELETE_PENDING | ERROR_USER_MAPPED_FILE)
 }
+trait Held {
+    fn held(&self) -> bool;
+}
+impl Held for io::Error {
+    fn held(&self) -> bool {
+        only_this(self)
+    }
+}
+impl Held for Error {
+    fn held(&self) -> bool {
+        self.one_file && !self.elsewhere
+    }
+}
 /// Tries again for a while if somebody holds the file.
-fn patiently<T>(patience: Duration, mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+fn patiently<T, E: Held>(patience: Duration, mut f: impl FnMut() -> std::result::Result<T, E>) -> std::result::Result<T, E> {
     let start = Instant::now();
     loop {
         match f() {
-            Err(e) if only_this(&e) && start.elapsed() < patience => thread::sleep(Duration::from_millis(3)),
+            Err(e) if e.held() && start.elapsed() < patience => thread::sleep(Duration::from_millis(3)),
             other => return other,
         }
     }
@@ -89,10 +102,13 @@ fn sig(file: &File) -> io::Result<Sig> {
     let id = u64::from_le_bytes(id.FileId.Identifier[..8].try_into().unwrap());
     Ok(Sig { size: size.EndOfFile as u64, modified: times.LastWriteTime, changed: times.ChangeTime, file: id })
 }
-fn regular(file: &File) -> io::Result<bool> {
+/// A folder. An error for links, other disks, and files that OneDrive keeps elsewhere.
+fn folder(file: &File) -> Result<bool> {
     let tag: FILE_ATTRIBUTE_TAG_INFO = info(file, FileAttributeTagInfo)?;
-    // Files that OneDrive keeps elsewhere have a tag too, and are not ordinary either.
-    Ok(tag.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+    if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(Error::elsewhere());
+    }
+    Ok(tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0)
 }
 /// Its name now, without links in it.
 fn name_of(file: &File) -> io::Result<Vec<u16>> {
@@ -151,19 +167,38 @@ impl Tree {
         }
         at
     }
-    /// `None`: there is no ordinary file with exactly this name.
-    fn file(&self, path: &[u8], access: u32, share: u32) -> io::Result<Option<File>> {
+    /// A file, or a folder with `true`. `None`: there is nothing with exactly this name. An error if the name, or that of
+    /// a folder above it, leads somewhere else: what was there is not gone.
+    fn entry(&self, path: &[u8], access: u32, share: u32) -> Result<Option<(File, bool)>> {
         if !usable(path) {
             return Ok(None);
         }
         let at = self.full(path);
         let file = OpenOptions::new().access_mode(access).share_mode(share).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(&at);
         // It can also be deleted right after it was opened.
-        match file.and_then(|file| Ok((regular(&file)? && name_of(&file)? == wide(&at)).then_some(file))) {
-            Ok(file) => Ok(file),
-            Err(e) if missing(&e) => Ok(None),
-            Err(e) => Err(e),
+        let (file, name) = match file.and_then(|file| Ok((name_of(&file)?, file))) {
+            Ok((name, file)) => (file, name),
+            Err(e) if missing(&e) => {
+                let above = split(path).0;
+                if !above.is_empty() {
+                    self.entry(above, FILE_READ_ATTRIBUTES, SHARE_ALL)?; // only the error counts
+                }
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let small = |name: &[u16]| String::from_utf16_lossy(name).to_lowercase();
+        if name == wide(&at) {
+            let folder = folder(&file)?;
+            Ok(Some((file, folder)))
+        } else if path.contains(&b'~') || small(&name) == small(&wide(&at)) {
+            Ok(None) // a short name, or another case
+        } else {
+            Err(Error::elsewhere())
         }
+    }
+    fn file(&self, path: &[u8], access: u32, share: u32) -> Result<Option<File>> {
+        Ok(self.entry(path, access, share)?.filter(|x| !x.1).map(|x| x.0))
     }
     /// Makes the folders that are missing. `false`: something else has the name of one.
     fn make(&self, path: &[u8]) -> Result<bool> {
@@ -184,14 +219,7 @@ impl Tree {
                 _ => {}
             }
         }
-        let real = || -> io::Result<bool> {
-            let open = || OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(SHARE_ALL).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(&at);
-            Ok(folder(&at)? && name_of(&open()?)? == wide(&at))
-        };
-        match real() {
-            Err(e) if missing(&e) => Ok(false), // just deleted
-            other => Ok(other?),
-        }
+        Ok(self.entry(path, FILE_READ_ATTRIBUTES, SHARE_ALL)?.is_some_and(|x| x.1)) // it may just be deleted
     }
 
     /// A file or folder is in the way because its name differs only in case: its name, and how it would have to be.
@@ -292,7 +320,7 @@ impl Tree {
     /// Into another tree, or within this one. It goes by the name, so a file that somebody moves away in this moment is
     /// not fetched back.
     pub fn rename(&mut self, from: &[u8], other: Option<&mut Tree>, to: &[u8]) -> Result<Renamed> {
-        let busy = |e: io::Error| if only_this(&e) { Ok(Renamed::Busy) } else { Err(e.into()) };
+        let busy = |e: Error| if e.one_file { Ok(Renamed::Busy) } else { Err(e) };
         let before = match patiently(PATIENCE, || self.file(from, FILE_READ_ATTRIBUTES, SHARE_ALL)) {
             Ok(Some(file)) => sig(&file)?,
             Ok(None) => return Ok(Renamed::No),
@@ -317,7 +345,7 @@ impl Tree {
         match patiently(PATIENCE, || move_to(&source, &target)) {
             Ok(()) => {}
             Err(e) if matches!(code(&e), ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) || missing(&e) => return no(tree),
-            Err(e) => return busy(e),
+            Err(e) => return busy(e.into()),
         }
         self.files.remove(from);
         let tree = if within { self } else { other.unwrap() };
@@ -332,8 +360,8 @@ impl Tree {
             let file = match self.file(&path, FILE_WRITE_DATA | FILE_READ_ATTRIBUTES, SHARE_ALL) {
                 Ok(Some(file)) => file,
                 Ok(None) => continue,
-                Err(e) if only_this(&e) => continue,
-                Err(e) => return Err(e.into()),
+                Err(e) if e.one_file => continue,
+                Err(e) => return Err(e),
             };
             let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
             // SAFETY: the handle is open, and there are no parameters for this flag.
@@ -367,6 +395,17 @@ impl Tree {
     /// Every ordinary file below `path` that is not ignored, in no order. Folders that `skip` names are left out.
     pub fn list(&mut self, path: &[u8], skip: impl Fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>> {
         let mut out = vec![];
+        if !path.is_empty() {
+            match self.entry(path, FILE_READ_ATTRIBUTES, SHARE_ALL) {
+                Ok(Some((_, true))) => {}
+                Err(e) if e.held() => {
+                    self.unread.insert(path.into());
+                    return Ok(out);
+                }
+                Err(e) if !e.one_file => return Err(e),
+                _ => return Ok(out), // a file, a link, or gone
+            }
+        }
         let mut left = vec![path.to_vec()];
         while let Some(path) = left.pop() {
             let entries = match fs::read_dir(self.full(&path)) {
@@ -410,11 +449,11 @@ pub struct Open {
 }
 pub enum Lease {
     /// Until this is dropped, nobody can open the file for writing.
-    Held(Held),
+    Held(Kept),
     /// A program has it open for writing, or mapped.
     Refused,
 }
-pub struct Held(#[allow(dead_code)] File);
+pub struct Kept(#[allow(dead_code)] File);
 impl Open {
     pub fn sig(&self) -> Result<Sig> {
         Ok(sig(&self.file)?)
@@ -427,14 +466,14 @@ impl Open {
     }
     pub fn lease(&self) -> Result<Lease> {
         match OpenOptions::new().access_mode(GENERIC_READ).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(&self.at) {
-            Ok(file) if sig(&file)?.file == self.sig()?.file => Ok(Lease::Held(Held(file))),
+            Ok(file) if sig(&file)?.file == self.sig()?.file => Ok(Lease::Held(Kept(file))),
             Ok(_) => Ok(Lease::Refused),
             Err(e) if only_this(&e) || missing(&e) => Ok(Lease::Refused),
             Err(e) => Err(e.into()),
         }
     }
 }
-impl Held {
+impl Kept {
     pub fn undisturbed(&self) -> bool {
         true
     }

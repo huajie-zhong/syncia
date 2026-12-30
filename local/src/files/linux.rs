@@ -4,7 +4,7 @@ use crate::{ignore::ignored, os::{self, fs::File, rustix::{
     fd::{AsRawFd, OwnedFd},
     fs::*,
     io::Errno,
-}}, Result};
+}}, Error, Result};
 use std::{collections::BTreeSet, path::PathBuf};
 use syncia_core::Sig;
 
@@ -42,6 +42,7 @@ fn regular(s: &Stat) -> bool {
 /// A folder that everything below it is reached from, one name at a time.
 pub struct Tree {
     top: OwnedFd,
+    device: u64,
     /// Written, and folders that got or lost a name, since the last flush.
     files: BTreeSet<Vec<u8>>,
     dirs: BTreeSet<Vec<u8>>,
@@ -52,7 +53,8 @@ const DIR: OFlags = OFlags::DIRECTORY.union(OFlags::NOFOLLOW).union(OFlags::CLOE
 
 impl Tree {
     pub fn open(at: &std::path::Path) -> Result<Self> {
-        Ok(Tree { top: open(at, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?, files: BTreeSet::new(), dirs: BTreeSet::new(), unread: BTreeSet::new() })
+        let top = open(at, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+        Ok(Tree { device: fstat(&top)?.st_dev, top, files: BTreeSet::new(), dirs: BTreeSet::new(), unread: BTreeSet::new() })
     }
     /// Two names that differ only in case are two files here.
     pub fn twin(&self, _: &[u8]) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
@@ -78,7 +80,8 @@ impl Tree {
     pub fn device(&self) -> Result<u64> {
         Ok(fstat(&self.top)?.st_dev)
     }
-    /// `make`: missing folders are made. `None`: there is no such folder, or a file has the name of one.
+    /// `make`: missing folders are made. `None`: there is no such folder, or a file has the name of one. An error if the
+    /// name is a link, or if another disk is there: what was in it is not gone.
     fn dir(&mut self, path: &[u8], make: bool) -> Result<Option<OwnedFd>> {
         if !path.is_empty() && !usable(path) {
             return Ok(None);
@@ -99,7 +102,11 @@ impl Tree {
             };
             match found(next)? {
                 Some(next) => dir = next,
+                None if found(statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW))?.is_some_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::Symlink) => return Err(Error::elsewhere()),
                 None => return Ok(None),
+            }
+            if fstat(&dir)?.st_dev != self.device {
+                return Err(Error::elsewhere());
             }
             done += name.len() + (done > 0) as usize
         }
@@ -275,12 +282,13 @@ impl Tree {
     pub fn list(&mut self, path: &[u8], skip: impl Fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>> {
         let mut out = vec![];
         let mut left = vec![path.to_vec()];
-        while let Some(path) = left.pop() {
-            let dir = match self.dir(&path, false) {
+        while let Some(at) = left.pop() {
+            let dir = match self.dir(&at, false) {
                 Ok(Some(dir)) => dir,
                 Ok(None) => continue,
+                Err(e) if e.elsewhere && at == path => continue,
                 Err(e) if e.one_file => {
-                    self.unread.insert(path);
+                    self.unread.insert(at); // also another disk, so that somebody knows that it is not synced
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -288,7 +296,7 @@ impl Tree {
             let entries = match Dir::read_from(&dir) {
                 // It can be listed, but not entered.
                 Err(Errno::ACCESS | Errno::PERM) => {
-                    self.unread.insert(path);
+                    self.unread.insert(at);
                     continue;
                 }
                 entries => entries?,
@@ -299,7 +307,7 @@ impl Tree {
                 if name == b"." || name == b".." || ignored(name) {
                     continue;
                 }
-                let full = if path.is_empty() { name.to_vec() } else { [&path[..], b"/", name].concat() };
+                let full = if at.is_empty() { name.to_vec() } else { [&at[..], b"/", name].concat() };
                 let kind = match entry.file_type() {
                     FileType::Unknown => found(statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW))?.map_or(FileType::Unknown, |s| FileType::from_raw_mode(s.st_mode)),
                     kind => kind,
