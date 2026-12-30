@@ -13,7 +13,7 @@ def state(n): return S(**{f:Const(f'{n}.{f}',t) for f,t in F.items()})
 def z(s): return S(**{f:(v if is_expr(v) else IntVal(v) if F[f]==I else BoolVal(v)) for f,v in s.d.items()})
 p,nxt,v=Ints('p nxt v'); isq=Bool('v is q')
 def ite(c,x,y): x,y=z(x),z(y); return S(**{f:If(c,x.d[f],y.d[f]) for f in F})
-def wf(s,n): return And(s.file>=0,s.agreed>=-1,s.point>=-1,s.point<n,s.offer>=-1,s.offer<n,s.offered>=-1,Implies(s.point==-1,s.agreed==-1),Implies(s.ch,And(p>=0,p<n)))
+def wf(s,n): return And(s.file>=0,s.agreed>=-1,s.point>=-1,s.point<n,s.offer>=-1,s.offer<n,s.offered>=-1,Implies(s.point==-1,s.agreed==-1),Implies(s.ch,And(p>=0,p<n,s.point!=-1)))
 def steps(l):
     """name, when, new (now, on disk) of laptop l, of the other one, and what kind it is. Laptop l is the one that acts, or that receives."""
     A,O=(state('A'),state('As')),(state('B'),state('Bs')); a,saf=A; out=[]
@@ -24,26 +24,27 @@ def steps(l):
     f=rules.forget_list(a); one('list forgotten',[a.point!=-1,rules.may_forget_list(a)],(f,f))
     for i in (0,1):
         for j in (0,1): c=after_cut(A,i,j); one(f'power cut, records {["now","on disk"][i]}, file {["now","on disk"][j]}',[],(c,c))
-    one('offer withdrawn',[a.offer!=-1],tuple(map(rules.withdraw,A)))
+    w=rules.withdraw(a); one('offer withdrawn',[a.offer!=-1],(w,w))      # both happen at the start of a synchronization, right after a flush
     for n,g,c in (('ask more',True,dict(ask=True)),('ask more, card',True,dict(card=True)),('note more',True,dict(past=True)),('no note while agreed',a.agreed>0,dict(past=False)),('fewer checkpoints',True,dict(ch=False))): one(n,[g],(a.w(**c),saf.w(**c)))
     b=O[0]; r=z(rules.answer(a,b,p)); r2=rules.answer(saf,b,p); one('answer',[rules.may_answer(a,b)],(r,r.w(file=r2.file,al=r2.al,wk=r2.wk,dn=r2.dn)))
     r=z(rules.refused_late(b,a,p)); one('refused after a power cut',[rules.may_refuse_late(b,a)],(r,r))
     x,y=O[0],a
     for said in SAID:
-        sent=z(rules.offers(x,said,nxt)); disk=O[1]; q=sent.w(file=disk.file,al=disk.al,wk=disk.wk,dn=disk.dn); sentsafe=ite(disk.file==x.file,sent,q)
+        sent=z(rules.offers(x,said,nxt)); sentsafe=sent      # what is offered was flushed before
         for n,g,t in rules.receives(x,y,said,nxt,p):
-            t=z(t); safe=t.w(file=saf.file,al=saf.al,wk=saf.wk,dn=saf.dn) if n=='landing' else t
+            t=z(t); safe=ite(saf.file==t.file,t,t.w(file=saf.file,al=saf.al,wk=saf.wk,dn=saf.dn)) if n=='landing' else t
             out.append((n,[g],t,safe,(sent,sentsafe),dict(said=said)))
     return A,O,out
 def after_cut(L,i,j):
     """Records and file each as they are now (0) or as they were on disk (1)."""
     a,saf=L; x,f=L[i],L[j]; undone=And(a.past,Not(x.past)); c=rules.cut(x,f.file)
     return z(c.w(al=f.al,wk=f.wk,dn=If(undone,saf.dn,If(And(f.file==0,a.file==0),a.dn,f.dn))))
+SHOW=[]
 def unproved(hyp,goals,ms=20000):
     s=Solver(); s.set('timeout',ms); s.add(hyp); s.push(); s.add(Not(And(*[g for _,g in goals]))); r=s.check(); s.pop()
     if r==unsat: return []
     bad=[]
-    for k,g in goals: s.push(); s.add(Not(g)); bad+=[] if s.check()==unsat else [k]; s.pop()
+    for k,g in goals: s.push(); s.add(Not(g)); r=s.check(); bad+=[] if r==unsat else [k]; SHOW.append((k,s.model())) if r==sat else None; s.pop()
     return bad
 def report(name,t0,kinds,possible,bad,n):
     print(f'{name}: {kinds} kinds of steps, {len(possible)} never possible, {n} claims, {time.time()-t0:.0f} s:','PROVED' if not bad else 'NOT proved')
@@ -78,5 +79,53 @@ def first():
         s=z(S(file=there,agreed=there,point=0,offer=-1,offered=-1,card=False,ask=False,late=False,past=False,ch=p==0,al=False,wk=False,dn=False)); s0+=unproved(AX,[(k,g) for k,g in alone((s,s),1)]+[('fits',fits(s,s))])
     if s0: bad['start']=set(s0)
     return report('No text is lost silently',t0,kinds,never,bad,n)
+# ---------------------------------------------------------------- 2. a deleted file stays deleted
+class G:
+    """About p and q. K, D, W: what stood for q (al), knew its deletion (dn), had it made again (wk) on each laptop when p was agreed. aft: q was made after p, by1: on laptop 1. Z: at p both agreed on "no file". R: p came with a question."""
+    def __init__(g,**k): g.__dict__.update(k)
+def second():
+    t0=time.time(); two=lambda n: (Bool(n+'0'),Bool(n+'1')); g0=G(K=two('K'),D=two('D'),W=two('W'),aft=Bool('aft'),by1=Bool('by1'),Z=Bool('Z'),R=Bool('R')); bad={}; never=[]; kinds=n=0
+    own=lambda g,l: And(g.aft,g.by1 if l else Not(g.by1)); nobody=lambda g: And(Not(g.K[0]),Not(g.K[1]),Not(g.aft))      # q was there before p, and nobody stood for it at p
+    def about(g,n): return [('p',And(Implies(g.R,Not(Or(*g.K))),Implies(Or(p>=n,g.aft),Not(Or(*g.K,*g.D,*g.W))),*[Not(And(g.K[i],Or(g.D[i],g.W[i]))) for i in (0,1)],Implies(g.Z,And(Not(And(*g.K)),Not(And(g.K[0],Or(g.D[1],g.W[1]))),Not(And(g.K[1],Or(g.D[0],g.W[0])))))))]
+    def inv(g,s,l,n):
+        at=lambda c: And(p>=0,c==p); knew=Or(g.K[l],g.D[l],g.W[l],own(g,l)); had=Or(g.K[l],own(g,l)); here=Or(at(s.offer),And(at(s.point),Not(s.card)))
+        return [('form',And(wf(s,n),Implies(s.file==0,Not(Or(s.al,s.wk))),Not(And(Or(s.al,s.wk),s.dn)),Not(And(s.al,s.wk)))),('nothing agreed is asked about',Implies(And(s.point!=-1,s.agreed==-1),s.card)),
+            ('agreed at p',Implies(And(at(s.point),Not(s.card)),(s.agreed==0)==g.Z)),('knew at p',Implies(And(here,Or(s.al,s.wk,s.dn)),knew)),('asked at p',Implies(And(at(s.point),g.R),s.card)),('had at p',Implies(And(Or(at(s.point),And(at(s.offer),Not(g.R))),calm(s),s.al),had)),
+            ('came back, so doubted',Implies(And(s.ch,s.al,nobody(g)),Not(calm(s)))),('not noted, so gone at p',Implies(And(s.ch,Not(s.past),s.agreed<=0,s.dn),nobody(g))),('not noted, so gone at the offer',Implies(And(at(s.offer),Not(s.past),s.agreed<=0,Or(g.Z,g.R),s.dn),nobody(g)))]
+    def laptop(g,L,l,n):
+        a,d=L; out=inv(g,a,l,n)+[('on disk',And(*[a.d[k]==d.d[k] for k in 'agreed point offer offered card ask late ch'.split()],Implies(d.past,a.past),Implies(d.dn,a.dn),Implies(Or(d.al,d.wk),Or(a.al,a.wk,a.dn)),
+            Implies(And(a.file==d.file,a.file>0),And(a.al==d.al,a.wk==d.wk,a.dn==d.dn)),Implies(d.file==0,Not(Or(d.al,d.wk))),Not(And(Or(d.al,d.wk),d.dn)),Not(And(d.al,d.wk)),d.file>=0))]
+        return out+[(k+', after a cut',f) for i in (0,1) for j in (0,1) for k,f in inv(g,after_cut(L,i,j),l,n)]
+    Z=(state('Z'),state('Zs'))
+    for l in (0,1):
+        A,O,T=steps(l); base=[f for _,f in about(g0,nxt)]+[f for L,m in ((A,l),(O,1-l)) for _,f in laptop(g0,L,m,nxt)]+[nxt>=1]; a,x=A[0],O[0]
+        for name,guard,now,safe,sent,k in T:
+            kinds+=1; h=base+guard; g=g0; m=nxt; goals=[]
+            if 'save' in k:      # every save is a new text
+                all_=[*A,*O,*Z]; h=h+[Implies(isq,Not(Or(*[Or(s.al,s.wk,s.dn) for s in all_],*g0.K,*g0.D,*g0.W,g0.aft)))]+[And(v!=s.file,v!=s.agreed,v!=s.offered) for s in all_]
+                g=G(K=g0.K,D=g0.D,W=g0.W,aft=If(isq,p<nxt,g0.aft),by1=If(isq,BoolVal(l==1),g0.by1),Z=g0.Z,R=g0.R)
+            if sent:
+                m=nxt+1; new=p==nxt; o=z(rules.again(x)); r=[None,None]; q=now.card; r[l]=(And(now.al,Not(q)),Or(now.dn,a.dn),Or(now.wk,And(now.al,q))); r[1-l]=(And(o.al,Not(q)),x.dn,Or(o.wk,And(o.al,q))); f=lambda i,old: tuple(If(new,r[j][i],old[j]) for j in (0,1))
+                g=G(K=f(0,g0.K),D=f(1,g0.D),W=f(2,g0.W),aft=And(g0.aft,Not(new)),by1=g0.by1,Z=If(new,now.agreed==0,g0.Z),R=If(new,now.card,g0.R))
+                claim=lambda has,lacks: Implies(lacks.file==0,Not(And(has.al,lacks.dn)))
+                if name in('landing','new there','new here'):
+                    c=claim(a,x) if name=='new here' else claim(x,a); extra=[p==x.point] if name=='landing' else [x.ch,a.ch]      # any p will do for the claim: here one that both have
+                    r2=unproved(h+extra,[('THEOREM',c)]); n+=1; h=h+[c]
+                    if r2: bad.setdefault(name,set()).update(r2)
+                if name not in('same','new there','new here','question, records do not fit'):      # the same for the checkpoint that they have in common
+                    one=lambda s,t: Not(And(s.al,calm(s),Or(t.dn,t.wk,And(t.al,calm(t))))); c=Implies(And(now.agreed==0,Not(x.card),Not(a.card)),And(one(x,a),one(a,x))); r2=unproved(h+[p==x.point],[('at the last checkpoint',c)]); n+=1; h=h+[c]
+                    if r2: bad.setdefault(name,set()).update(r2)
+            s=Solver(); s.set('timeout',10000); s.add(h); never+=[name] if s.check()==unsat else []
+            goals+=about(g,m)+laptop(g,(now,safe),l,m)+(laptop(g,sent,1-l,m) if sent else [])
+            r=unproved(h,goals); n+=len(goals)
+            for i in (0,1): q=[(k+' (others)',f) for k,f in laptop(g,Z,i,m)]; n+=len(q); r+=unproved(h+[f for _,f in laptop(g0,Z,i,nxt)],q)
+            if r: bad.setdefault(name,set()).update(r)
+    for there in (0,1):
+        al=Bool('q0'); s=z(S(file=there,agreed=there,point=0,offer=-1,offered=-1,card=False,ask=False,late=False,past=False,ch=p==0,al=al,wk=False,dn=False)); no=BoolVal(False)
+        g=G(K=(And(p==0,al),)*2,D=(no,no),W=(no,no),aft=g0.aft,by1=g0.by1,Z=If(p==0,there==0,g0.Z),R=no)
+        for l in (0,1):
+            r=unproved([Implies(al,there==1),Not(g.aft)],about(g,IntVal(1))+laptop(g,(s,s),l,IntVal(1)))
+            if r: bad.setdefault('start',set()).update(r)
+    return report('A deleted file stays deleted',t0,kinds,never,bad,n)
 if __name__=='__main__':
-    rules.OFF.update(x for x in (sys.argv[1] if len(sys.argv)>1 else '').split(',') if x); ok=first(); sys.exit(not ok)
+    rules.OFF.update(x for x in (sys.argv[1] if len(sys.argv)>1 else '').split(',') if x); ok=first(); ok=second() and ok; sys.exit(not ok)
