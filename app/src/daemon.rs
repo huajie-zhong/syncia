@@ -411,7 +411,10 @@ pub fn follow(home: &File, mut tell: impl FnMut(Status) -> bool) -> io::Result<(
     // It writes something once a minute. If it does not, it hangs, and what it said last may not be true any more.
     stream.set_read_timeout(Some(Duration::from_secs(150)))?;
     for line in BufReader::new(stream).lines() {
-        let line = line?;
+        let line = match line {
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => break, // on Windows a program that ends says it like this
+            line => line?,
+        };
         if !line.is_empty() && !tell(serde_json::from_str(&line)?) {
             break;
         }
