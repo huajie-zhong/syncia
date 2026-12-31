@@ -56,7 +56,7 @@ impl Folder {
     }
     /// Nothing is on its way, as far as both know.
     pub(super) fn calm(&self) -> bool {
-        self.link.is_some() && !self.state().busy && self.fetch.is_empty() && self.theirs.is_some_and(|s| !s.busy)
+        self.link.is_some() && !self.state().busy && !self.waiting() && self.theirs.is_some_and(|s| !s.busy)
     }
     /// Once an hour, and after a start: is it time to compare?
     pub(super) fn plan_check(&mut self, now: Time) -> Res<()> {

@@ -35,6 +35,7 @@ mod trial;
 mod watch;
 
 pub use files::{Body, Kind};
+pub use git::fetch::ObjectFiles;
 pub use history::Old;
 #[cfg(not(feature = "sim"))]
 pub use fits::fits;

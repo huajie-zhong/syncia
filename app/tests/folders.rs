@@ -93,7 +93,7 @@ impl World {
                 if at.is_dir() {
                     left.push(at)
                 } else {
-                    out.insert(at.strip_prefix(&self.roots[l]).unwrap().to_str().unwrap().replace('\\', "/"), fs::read_to_string(&at).unwrap());
+                    out.insert(at.strip_prefix(&self.roots[l]).unwrap().to_str().unwrap().replace('\\', "/"), String::from_utf8_lossy(&fs::read(&at).unwrap()).into());
                 }
             }
         }
@@ -503,4 +503,57 @@ fn trial_compares() {
         w.wait(Duration::from_secs(7200));
         assert_eq!(w.folders[0].last_report().as_ref(), Some(&reports[0]))
     }
+}
+
+fn git(at: &File, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").current_dir(at).args(["-c", "user.name=V", "-c", "user.email=v@example.com", "-c", "core.autocrlf=false"]).args(args).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim_end().into()
+}
+/// A repository with files of all sizes goes over a connection that breaks, and comes whole or not at all.
+#[test]
+fn a_repository() {
+    let mut w = World::new(1 << 20);
+    let [a, b] = [0, 1].map(|l| w.roots[l].join("p"));
+    fs::create_dir(&a).unwrap();
+    git(&a, &["init", "-q", "-b", "main"]);
+    let mut dice = Dice(3);
+    for i in 0..400 {
+        let long = [10, 3000, 300_000, 1_500_000][if i % 100 == 0 { 2 + i / 100 % 2 } else { i % 2 }];
+        fs::create_dir_all(a.join(format!("d{}", i % 7))).unwrap();
+        fs::write(a.join(format!("d{}/{i}", i % 7)), (0..long).map(|_| b'a' + dice.roll(26) as u8).collect::<Vec<_>>()).unwrap();
+        if i % 200 == 199 {
+            git(&a, &["add", "."]);
+            git(&a, &["commit", "-qm", "more"]);
+        }
+        if i == 200 {
+            git(&a, &["gc", "-q"]);
+        }
+    }
+    for _ in 0..60 {
+        w.connect(true);
+        for _ in 0..20 {
+            w.deliver(6);
+            let Some(at) = (0..2).filter_map(|l| w.folders[l].next()).min().filter(|_| w.wire.is_empty()) else { continue };
+            w.now = w.now.max(at);
+            (0..2).for_each(|l| w.step(l, Event::Tick))
+        }
+        w.connect(false);
+        assert!(!b.join(".git/HEAD").exists() || git(&b, &["status", "--porcelain"]).is_empty());
+        assert!(b.join(".git/HEAD").exists() || !b.join("d1").exists())
+    }
+    w.connect(true);
+    w.wait(Duration::from_secs(120));
+    assert!(w.folders[0].done() && w.folders[1].done(), "{:?} {:?}", w.folders[0].denied(), w.folders[1].denied());
+    let says = |at: &File| ["log", "status", "fsck"].map(|c| git(at, &[c]));
+    assert_eq!(says(&a), says(&b));
+    let files = |l| { let mut f = w.files(l); f.retain(|n, _| !n.contains("/.git/")); f };
+    assert!(files(0) == files(1) && files(0).len() == 400);
+    // One commit costs little.
+    w.sent = 0;
+    fs::write(b.join("d1/1"), "new").unwrap();
+    git(&b, &["commit", "-qam", "small"]);
+    w.step(1, Event::Changed);
+    w.wait(Duration::from_secs(20));
+    assert_eq!(says(&a), says(&b));
+    assert!(w.sent < 60, "{}", w.sent);
 }

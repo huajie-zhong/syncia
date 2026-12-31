@@ -11,6 +11,9 @@ use syncia_local::{Body, Old, Options, Place, Recent, Report, Saved, Sum, Want};
 #[path = "folder/trial.rs"]
 mod trial;
 pub use trial::{Trial, Which};
+#[path = "folder/repos.rs"]
+mod repos;
+pub use repos::Repo;
 
 /// Time since the program started.
 pub type Time = Duration;
@@ -60,6 +63,7 @@ pub enum Talk {
     Files(Which, Vec<(Path, Option<Version>)>, bool),
     /// How the last comparison ended.
     Report(Report),
+    Repo(Repo),
 }
 /// What one laptop still has to do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -73,7 +77,7 @@ pub struct State {
 impl Talk {
     /// File content, which may take long. Everything else goes first.
     pub fn bulk(&self) -> bool {
-        matches!(self, Talk::Sums(..) | Talk::Block(..) | Talk::Version(..) | Talk::Files(..))
+        matches!(self, Talk::Sums(..) | Talk::Block(..) | Talk::Version(..) | Talk::Files(..) | Talk::Repo(Repo::Objects(..) | Repo::Whole(..)))
     }
 }
 impl State {
@@ -160,6 +164,7 @@ pub struct Folder {
     left: Vec<(Path, Row)>,
     answers: Vec<(Vec<Question>, Keep)>,
     fetch: BTreeMap<Path, Fetch>,
+    small: repos::Small,
     /// The version that a person wants to see, and the answer.
     shown: Option<(Path, Hash, Option<Option<Saved>>)>,
     /// After `Event::Seen`: until then files are looked at also without the other laptop.
@@ -183,7 +188,7 @@ impl Folder {
     /// `Event::Changed`.
     pub fn new(root: PathBuf, side: PathBuf, me: Side, options: Options, told: impl Fn() -> Box<dyn Fn() + Send> + Send + 'static) -> Self {
         let timers = Timers { reopen: Some(Time::ZERO), ..Timers::default() };
-        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), shown: None, seen: Time::ZERO, old: Old::default(), delete: None, timers, said: None, theirs: None, trial: None, check: None, listed: vec![], out: vec![] }
+        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), small: repos::Small::default(), shown: None, seen: Time::ZERO, old: Old::default(), delete: None, timers, said: None, theirs: None, trial: None, check: None, listed: vec![], out: vec![] }
     }
     /// When `Tick` is due.
     pub fn next(&self) -> Option<Time> {
@@ -235,7 +240,7 @@ impl Folder {
             Event::Up(link) => {
                 (self.link, self.round, self.running, self.again) = (Some(link), 0, false, true);
                 (self.said, self.theirs) = (None, None);
-                self.fetch.clear();
+                self.stop_fetch();
                 self.stop_check(now);
                 if let (Some(Trial::Copy), Some(report)) = (self.trial, self.last_report()) {
                     self.out.push(Talk::Report(report))
@@ -250,7 +255,7 @@ impl Folder {
                 self.theirs = None;
                 self.shown = None;
                 self.stop_check(now);
-                self.fetch.clear()
+                self.stop_fetch()
             }
             Event::Now => {
                 self.look(now);
@@ -392,7 +397,7 @@ impl Folder {
         }
         self.failed += 1;
         self.running = false;
-        self.fetch.clear();
+        self.stop_fetch();
         self.check = None;
         self.timers = Timers { reopen: Some(now + Duration::from_secs(5 << self.failed.min(4))), ..Timers::default() }
     }
@@ -450,6 +455,7 @@ impl Folder {
                 }
                 return Ok(());
             }
+            Talk::Repo(ask @ (Repo::AskObjects(_) | Repo::AskWhole(_))) => return self.tell_repo(ask),
             _ => {}
         }
         if let Talk::Round(round, _) = &talk {
@@ -462,9 +468,8 @@ impl Folder {
         let (Some((place, engine)), Some(link)) = (&mut self.on, self.link) else { return Ok(()) };
         match talk {
             Talk::Round(round, mut msg) if round == self.round => {
-                for want in check(place.lacking(&mut msg), &mut self.error)? {
-                    self.fetch.entry(want.path.clone()).and_modify(|f| if f.want != want { *f = Fetch::new(&want) }).or_insert_with(|| Fetch::new(&want));
-                }
+                let wants = check(place.lacking(&mut msg), &mut self.error)?;
+                let asks = place.take_asks();
                 let out = engine.receive_msg(place, session(link, round), msg)?;
                 self.out.extend(out.into_iter().map(|m| Talk::Round(round, m)));
                 if engine.idle() {
@@ -480,26 +485,48 @@ impl Folder {
                     self.left = left;
                     self.timers.retry = news.then_some(now + self.timers.wait)
                 }
+                self.want(wants);
+                self.ask_objects(asks)
             }
             Talk::Sums(want, first, sums) => {
                 let Some(fetch) = self.fetch.get_mut(&want.path).filter(|f| f.want == want && f.waits_for_sums && f.next == first) else { return Ok(()) };
-                let Some(sums) = sums else { return Ok(drop(self.fetch.remove(&want.path))) };
+                let Some(sums) = sums else {
+                    self.lost(&want.path);
+                    return self.fetch(now);
+                };
                 fetch.waits_for_sums = false;
                 fetch.next += sums.len() as u32;
                 fetch.missing.extend(check(place.missing(&want, first, &sums), &mut self.error)?)
             }
             Talk::Block(want, i, bytes) => {
                 let Some(fetch) = self.fetch.get_mut(&want.path).filter(|f| f.want == want) else { return Ok(()) };
-                let Some(bytes) = bytes else { return Ok(drop(self.fetch.remove(&want.path))) };
+                let Some(bytes) = bytes else {
+                    self.lost(&want.path);
+                    return self.fetch(now);
+                };
                 fetch.asked = fetch.asked.saturating_sub(1);
                 check(place.add_block(&want, i, &bytes), &mut self.error)?
             }
+            Talk::Repo(talk) => self.hear_repo(talk)?,
             _ => {} // an old round, or it had its answer above
         }
         self.fetch(now)
     }
-    /// Asks for the next pieces of one large file at a time.
+    fn stop_fetch(&mut self) {
+        self.fetch.clear();
+        self.small = repos::Small::default()
+    }
+    /// The other laptop does not have this file any more as it was.
+    fn lost(&mut self, path: &Path) {
+        self.fetch.remove(path);
+        self.small.lose()
+    }
+    /// Asks for the next pieces of one large file at a time, and for small ones.
     fn fetch(&mut self, now: Time) -> Res<()> {
+        self.fetch_large(now)?;
+        if self.small.len() > 0 { self.fetch_small(now) } else { Ok(()) }
+    }
+    fn fetch_large(&mut self, now: Time) -> Res<()> {
         let Some((place, _)) = &mut self.on else { return Ok(()) };
         while let Some((path, fetch)) = self.fetch.iter_mut().next() {
             while fetch.asked < AHEAD {
@@ -517,7 +544,7 @@ impl Folder {
             }
             let path = path.clone();
             if check(place.complete(&fetch.want), &mut self.error)? {
-                self.again = true // it is offered again, and now it is here
+                self.again |= self.small.len() == 0 // it is offered again, and now it is here
             } else {
                 self.timers.retry = Some(now + RETRY)
             }
@@ -531,7 +558,7 @@ impl Folder {
         let rows = place.open_rows();
         let questions = rows.iter().filter(|r| r.1.card.is_some()).count() as u32;
         // Without the other laptop no round is due, however much waits for it.
-        State { busy: self.running || self.again && self.link.is_some() || self.timers.since.is_some(), open: rows.len() as u32 - questions + self.fetch.len() as u32, questions }
+        State { busy: self.running || self.again && self.link.is_some() || self.timers.since.is_some(), open: rows.len() as u32 - questions + (self.fetch.len() + self.small.len()) as u32, questions }
     }
     fn report(&mut self) {
         if self.link.is_none() || self.running {
@@ -552,7 +579,7 @@ impl Folder {
     }
     /// An answer of the other laptop is awaited.
     pub fn waiting(&self) -> bool {
-        self.running || !self.fetch.is_empty()
+        self.running || !self.fetch.is_empty() || self.small.len() > 0
     }
     /// Both laptops have the same, as far as both know.
     pub fn done(&self) -> bool {
