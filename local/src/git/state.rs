@@ -79,6 +79,16 @@ impl Checkout {
         self.commit().into_iter().chain(merge).chain(index).collect()
     }
 }
+/// Commits that are still to be picked, with short names.
+pub fn picks(todo: &[u8]) -> Vec<String> {
+    let commands = ["pick", "p", "revert", "edit", "e", "reword", "r", "squash", "s", "fixup", "f", "merge", "m"];
+    let line = |l: &str| {
+        let mut words = l.split_whitespace();
+        words.next().filter(|w| commands.contains(w))?;
+        words.find(|w| !w.starts_with('-')).filter(|w| (4..=40).contains(&w.len()) && w.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).map(|w| w.to_string())
+    };
+    String::from_utf8_lossy(todo).lines().filter_map(line).collect()
+}
 /// A folder of git's own is on the way, also as Windows may spell it.
 pub fn inside_git(path: &[u8]) -> bool {
     path.split(|&b| b == b'/').any(|n| { let n = String::from_utf8_lossy(n).to_lowercase(); n.trim_end_matches(['.', ' ']) == ".git" || n.starts_with("git~") || n.starts_with(".git:") })

@@ -685,6 +685,27 @@ fn unusual_repositories() {
     git(&b, &["rebase", "--abort"]);
     assert_eq!(std::fs::read_to_string(b.join("other")).unwrap().trim_end(), "not committed");
     t.same("x");
+    // Several commits that no branch has are picked, and the first one waits for a person.
+    git(&a, &["reset", "-q", "--hard"]);
+    git(&a, &["checkout", "-q", "--detach", "side"]);
+    for text in ["pick 1\n", "pick 2\n"] {
+        write(&a, &[(if text == "pick 1\n" { "f" } else { "g" }, text)]);
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-qm", text]);
+    }
+    let last = git(&a, &["rev-parse", "HEAD"]);
+    git(&a, &["checkout", "-q", "main"]);
+    t.same("x");
+    // Over there is the first one, but not the second.
+    let first = git(&a, &["rev-parse", &format!("{last}~1")]);
+    git(&b, &["fetch", "-q", a.to_str().unwrap(), &first]);
+    assert!(git(&a, &["cherry-pick", &format!("{last}~2..{last}")]).contains("could not apply"));
+    t.same("x");
+    write(&b, &[("f", "picked\n")]);
+    git(&b, &["add", "."]);
+    git(&b, &["-c", "core.editor=true", "cherry-pick", "--continue"]);
+    assert_eq!(git(&b, &["log", "-1", "--format=%s"]), "pick 2");
+    t.same("x");
 }
 
 /// The person's list hides what git does not track. That is not a deletion on the other laptop.

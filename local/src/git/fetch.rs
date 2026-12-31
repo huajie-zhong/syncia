@@ -38,7 +38,7 @@ impl Place {
         if self.refuse(&offered.path, Some(&bytes))? {
             return Ok(Some(vec![]));
         }
-        let mut main = self.main_of(dir).to_vec();
+        let (mut main, mut short) = (self.main_of(dir).to_vec(), vec![]);
         let (mut wants, ids) = match &what {
             Item::Checkout => {
                 let Some(new) = Checkout::read(&bytes).filter(|c| c.files.iter().all(|f| crate::files::Tree::holds(&join(dir, &f.path), Kind::File))) else {
@@ -53,6 +53,7 @@ impl Place {
                     }
                     main = of.clone()
                 }
+                short = [&b"sequencer/todo"[..], b"rebase-merge/git-rebase-todo"].iter().filter_map(|n| new.going_on.get(*n)).flat_map(|t| picks(t)).collect();
                 (self.lacking_files(dir, &new)?, new.objects())
             }
             Item::Ref(_) => (vec![], bytes.split(|&b| b == b'\n').filter_map(|l| super::format::Oid::parse(l.get(41..81).unwrap_or(l))).collect()),
@@ -63,6 +64,9 @@ impl Place {
         let mut all = self.side.stat(&partial(&main))?.is_none();
         for id in &ids {
             all = all && objects.has(&mut self.root, id)?
+        }
+        for hex in &short {
+            all = all && objects.has_short(&mut self.root, hex)?
         }
         if !all {
             self.asks.insert(Path::new(&join(&main, b".git")));

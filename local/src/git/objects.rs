@@ -95,6 +95,26 @@ impl Objects {
     pub fn has(&self, root: &mut Tree, id: &Oid) -> Result<bool> {
         Ok(self.packs.values().any(|p| p.find(id).is_some()) || root.stat(&self.loose(id))?.is_some_and(|s| s.size > 0))
     }
+    /// One whose name begins like this, as git shortens them.
+    pub fn has_short(&self, root: &mut Tree, hex: &str) -> Result<bool> {
+        let packed = |p: &Pack| {
+            let (mut a, mut b) = (0, p.count);
+            while a < b {
+                let m = (a + b) / 2;
+                if Oid(p.id(m).try_into().unwrap()).to_string().as_str() < hex { a = m + 1 } else { b = m }
+            }
+            a < p.count && Oid(p.id(a).try_into().unwrap()).to_string().starts_with(hex)
+        };
+        if self.packs.values().any(packed) {
+            return Ok(true);
+        }
+        for path in root.list(&[&self.top[..], hex[..2].as_bytes()].concat(), |_| true)? {
+            if path[self.top.len() + 3..].starts_with(hex[2..].as_bytes()) && root.stat(&path)?.is_some_and(|s| s.size > 0) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     /// The files that hold objects, below `objects/`: single ones, and packs without their ending.
     pub fn files(&self, root: &mut Tree) -> Result<Vec<String>> {
         let mut out: Vec<String> = self.packs.keys().filter_map(|p| String::from_utf8(p[self.top.len()..].to_vec()).ok()).collect();
@@ -222,15 +242,41 @@ pub fn good_name(name: &str) -> bool {
 /// A file with objects is whole: a power cut can leave an empty one.
 pub fn whole(name: &str, bytes: &[u8]) -> bool {
     match loose_name(name.as_bytes()) {
-        Some(id) => open_all(bytes).is_some_and(|b| sha1_smol::Sha1::from(&b).digest().bytes() == id.0),
+        Some(id) => named_right(id, bytes),
         None => bytes.len() > 32 && sha1_smol::Sha1::from(&bytes[..bytes.len() - 20]).digest().bytes() == bytes[bytes.len() - 20..],
+    }
+}
+/// What is packed in a single object has this name. It may be much larger than the memory.
+fn named_right(id: Oid, packed: impl Read) -> bool {
+    let (mut z, mut sum, mut part) = (flate2::read::ZlibDecoder::new(packed), sha1_smol::Sha1::new(), vec![0; 1 << 16]);
+    loop {
+        match z.read(&mut part) {
+            Ok(0) => return sum.digest().bytes() == id.0,
+            Ok(n) => sum.update(&part[..n]),
+            Err(_) => return false,
+        }
+    }
+}
+struct Parts<'a> {
+    file: &'a Open,
+    at: u64,
+}
+impl Read for Parts<'_> {
+    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        let part = self.file.part(self.at, to.len())?;
+        to[..part.len()].copy_from_slice(&part);
+        self.at += part.len() as u64;
+        Ok(part.len())
     }
 }
 /// The same for one that may be larger than the memory.
 pub fn whole_file(name: &str, file: &Open) -> Result<bool> {
     let size = file.sig()?.size;
-    if loose_name(name.as_bytes()).is_some() || size < 32 {
-        return Ok(whole(name, &file.read()?));
+    if let Some(id) = loose_name(name.as_bytes()) {
+        return Ok(named_right(id, Parts { file, at: 0 }));
+    }
+    if size < 32 {
+        return Ok(false);
     }
     let (mut sum, mut at) = (sha1_smol::Sha1::new(), 0);
     while at < size - 20 {

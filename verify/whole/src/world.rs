@@ -286,7 +286,8 @@ impl Now {
             DeleteDir { l, p } if git::REPOS.contains(&p) && computer(l, |c, _| c.find(TOP, full(git::TREE).as_bytes(), true).is_ok()) => return Err(Code::Invalid),
             DeleteDir { l, p } if git::REPOS.contains(&p) || p == git::TREE => {
                 // Syncia has a part of it in its hands, and may put that back.
-                if git::moving(l) { self.judge.excuse(&format!("{p}/.git")) }
+                if git::moving(l) { self.judge.gave_up(l, p) }
+                if git::REPOS.contains(&p) { self.judge.no_commits(l) }
                 computer(l, |c, now| {
                 while let Some(d) = deepest(c, &full(p)) {
                     let all: Vec<Vec<u8>> = c.dir(d)?.keys().cloned().collect();

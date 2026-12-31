@@ -231,6 +231,14 @@ impl Judge {
         self.new.extend(paths)
     }
     pub fn unsafe_now(&mut self, l: usize, paths: &[String]) { self.safe[l].retain(|&i| !paths.contains(&self.all[i].path)) }
+    /// A person deletes this repository on `l` while Syncia has a part of it in its hands. What is still in the folder is theirs to delete.
+    pub fn gave_up(&mut self, l: usize, dir: &str) {
+        let git = format!("{dir}/.git");
+        for i in 0..self.all.len() { if self.all[i].path.starts_with(&git) { self.replaced[l].insert(i); self.excuse(&self.all[i].path.clone()) } }
+        self.excuse(&git)
+    }
+    /// With the repository, its person also deletes the commits of old versions of its worktree.
+    pub fn no_commits(&mut self, l: usize) { for i in 0..self.all.len() { if crate::git::in_tree(&self.all[i].path) && self.all[i].path.ends_with("/.git") { self.replaced[l].insert(i); } } }
     pub fn excuse(&mut self, path: &str) { self.vague.insert(path.into()); }
 
     /// The list says that it is not synced. While there is a question about the list, all lines count that were in it.
@@ -294,6 +302,10 @@ impl Judge {
             let all_heads = heads.len();
             if p.contains("/.git/refs/heads/") { heads.retain(|h| !h.is_some_and(|h| now[0] != Some(h) && files[0].iter().any(|(q, t)| q != p && q.starts_with(&p[..p.rfind("/refs/").unwrap()]) && (t == h || crate::git::after(t, h))))) }
             if heads.is_empty() && all_heads > 0 { continue } // to the branch that is open on the other laptop
+            // Or all of it is committed, and on a branch that is still there.
+            let branches = format!("{p}/refs/heads/");
+            let kept = |h: &String| files[0].iter().any(|(q, t)| q.starts_with(&branches) && crate::git::has(h, t));
+            if p.ends_with("/.git") && heads.contains(&now[0]) && heads.iter().all(|h| *h == now[0] || h.is_some_and(kept)) { continue }
             // Of two states of a repository, one can have all of the other. Then nobody is asked.
             let less: Vec<_> = heads.iter().copied().filter(|a| heads.iter().any(|b| a != b && matches!((a, b), (Some(a), Some(b)) if crate::git::within(a, b) || crate::git::after(b, a)))).collect();
             if less.len() < heads.len() { heads.retain(|h| !less.contains(h)) }

@@ -663,6 +663,9 @@ impl Place {
                     done.push((k, true));
                     let open = self.side.read(&slot.out(k))?.map(|f| Ok::<_, Error>(matches!(f.lease()?, Lease::Refused))).transpose()?;
                     fine = Some(before) == sigs[k] && open == Some(false)
+                } else if journal.gone && self.root.stat(&s.path)?.is_none() {
+                    // A person deletes the same one here just now. Half of it must not come back.
+                    fine = true
                 }
             }
             // A branch or a worktree that git was just making. Without `HEAD` it begins with no other one.
