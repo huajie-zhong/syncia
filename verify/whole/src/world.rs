@@ -284,7 +284,10 @@ impl Now {
             }
             // Its worktree would be left, and belong to nothing.
             DeleteDir { l, p } if git::REPOS.contains(&p) && computer(l, |c, _| c.find(TOP, full(git::TREE).as_bytes(), true).is_ok()) => return Err(Code::Invalid),
-            DeleteDir { l, p } if git::REPOS.contains(&p) || p == git::TREE => computer(l, |c, now| {
+            DeleteDir { l, p } if git::REPOS.contains(&p) || p == git::TREE => {
+                // Syncia has a part of it in its hands, and may put that back.
+                if git::moving(l) { self.judge.excuse(&format!("{p}/.git")) }
+                computer(l, |c, now| {
                 while let Some(d) = deepest(c, &full(p)) {
                     let all: Vec<Vec<u8>> = c.dir(d)?.keys().cloned().collect();
                     for name in all { c.remove(d, &name, false, now)? }
@@ -293,7 +296,8 @@ impl Now {
                 }
                 git::deleted(l, p);
                 Ok(())
-            })?,
+            })?
+            }
             Git { l, what, slow } => {
                 if self.running.iter().any(|c| c.l == l) { return Err(Code::Exists) }
                 let text = self.text(l);

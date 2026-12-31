@@ -771,14 +771,22 @@ impl Place {
     /// A commit that no branch would have any more, for as long as the old versions of today are kept.
     fn save_tip(&mut self, dir: &[u8], name: &[u8], id: &Oid) -> Result<()> {
         let short = name.strip_prefix(b"refs/heads/").or(name.strip_prefix(b"refs/")).unwrap_or(name);
-        let base = join(&join(self.main_of(dir), b".git"), &[b"refs/syncia/", date().as_bytes(), b"/", short].concat());
         let text = format!("{id}\n").into_bytes();
         // `git gc` may have moved the ones of before.
         let git = join(self.main_of(dir), b".git");
         let packed = packed(&self.there(&join(&git, b"packed-refs"))?.unwrap_or_default());
+        let day = format!("refs/syncia/{}/", date());
+        let mut names: Vec<Vec<u8>> = self.root.list_all(&join(&git, day[..day.len() - 1].as_bytes()), |_| false, |_| false)?.iter().map(|p| rest(&git, p).to_vec()).collect();
+        names.extend(packed.keys().cloned());
+        // `a` and `a/b` cannot both be there, nor `a` and `A` on Windows.
+        let blocks = |a: &[u8], b: &[u8]| { let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase()); a != b && (below(&a, &b) || below(&b, &a)) };
         for n in 1.. {
-            let at = if n == 1 { base.clone() } else { [&base[..], format!("-{n}").as_bytes()].concat() };
-            let there = packed.get(rest(&git, &at)).map(|id| format!("{id}\n").into_bytes());
+            let name = [day.as_bytes(), if n == 1 { String::new() } else { format!("{n}/") }.as_bytes(), short].concat();
+            if names.iter().any(|there| blocks(there, &name) || *there != name && there.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            let at = join(&git, &name);
+            let there = packed.get(&name).map(|id| format!("{id}\n").into_bytes());
             match self.there(&at)?.or(there) {
                 Some(there) if there == text => return Ok(()),
                 Some(_) => {}

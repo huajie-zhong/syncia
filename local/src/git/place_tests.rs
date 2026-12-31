@@ -739,11 +739,20 @@ fn saved_commits_go_with_their_day() {
     git(&b, &["pack-refs", "--all"]);
     git(&a, &["reset", "-q", "--hard", "HEAD~1"]);
     t.same("x");
+    // Another branch needs the name of the first one as a folder.
+    for name in ["t", "t/u", "t"] {
+        git(&a, &["checkout", "-qb", name]);
+        git(&a, &["commit", "-q", "--allow-empty", "-m", &format!("on {name} {}", saved(&b).len())]);
+        git(&a, &["checkout", "-q", "main"]);
+        t.same("x");
+        git(&a, &["branch", "-qD", name]);
+        t.same("x");
+    }
     let names = saved(&b);
-    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(names.len(), 5, "{names:?}");
     let day = names[0].split('/').nth(2).unwrap().to_string();
     assert!(t.on(1).0.drop_tips("2020-01-01").unwrap());
-    assert_eq!(saved(&b).len(), 2);
+    assert_eq!(saved(&b).len(), 5);
     assert!(t.on(1).0.drop_tips(&day).unwrap());
     assert!(saved(&b).is_empty());
     t.same("x");

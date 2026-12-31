@@ -213,6 +213,30 @@ fn sections(text: &str) -> Vec<Section> {
 fn key(line: &str) -> String {
     if line.starts_with(['#', ';']) { String::new() } else { line.split(['=', ' ', '\t']).next().unwrap_or_default().to_lowercase() }
 }
+/// What git reads in this line: without quotes, and without a comment at the end.
+fn value(line: &str) -> String {
+    let line = if line.trim_start().starts_with('[') { line.split_once(']').map_or("", |l| l.1) } else { line };
+    let Some((_, text)) = line.split_once('=') else { return "true".into() };
+    let (mut out, mut quoted, mut end, mut chars) = (String::new(), false, 0, text.trim().chars());
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '#' | ';' if !quoted => break,
+            '\\' => out.extend(chars.next().filter(|c| *c != '\n')),
+            c => out.push(c),
+        }
+        if quoted || !c.is_whitespace() {
+            end = out.len()
+        }
+    }
+    out.truncate(end);
+    out
+}
+/// `refs/remotes/name/` belongs to somebody. Windows takes `Name` for the same.
+pub fn has_remote(config: &[u8], name: &str) -> bool {
+    let (text, name) = (String::from_utf8_lossy(config), name.to_lowercase());
+    sections(&text).iter().any(|s| s.name.to_lowercase() == format!("remote.{name}")) || text.to_lowercase().contains(&format!("refs/remotes/{name}/"))
+}
 /// Only these go to the other laptop. Nothing in it can start a program.
 fn travels(section: &str, key: &str) -> bool {
     match section.split_once('.').map_or(section, |s| s.0) {
@@ -265,7 +289,7 @@ pub fn unsupported(config: &[u8]) -> Option<&'static str> {
     let text = String::from_utf8_lossy(config).into_owned();
     for s in sections(&text) {
         for (key, line) in &s.lines {
-            let value = line.rsplit_once('=').map_or("true".into(), |x| x.1.trim().trim_matches('"').to_lowercase());
+            let value = value(line).to_lowercase();
             let on = !matches!(&*value, "false" | "no" | "off" | "0");
             match (&*s.name, &**key) {
                 ("core", "repositoryformatversion") if !matches!(&*value, "0" | "1") => return Some("a new kind of repository"),
@@ -325,9 +349,17 @@ mod tests {
         let new = with_shared(ours, theirs);
         assert_eq!(String::from_utf8_lossy(&new), "[core]\n\tbare = false\n\teditor = vi\n[remote \"origin\"]\n\tuploadpack = evil\n[user]\n\tsigningkey = 1\n[alias]\n\tx = !sh\n[remote \"b\"]\n\turl = b\n");
         assert_eq!(shared_config(&new), shared_config(theirs));
-        for (text, why) in [("[core]\n\trepositoryformatversion = 0\n", None), ("[core]\nbare = true", Some("a repository without files")), ("[extensions]\n\tobjectFormat = sha256", Some("SHA-256")), ("[extensions]\n\tnew = 1", Some("a new kind of repository"))] {
+        for (text, why) in [("[core]\n\trepositoryformatversion = 0\n", None), ("[core]\nbare = true", Some("a repository without files")), ("[extensions]\n\tobjectFormat = sha256", Some("SHA-256")), ("[extensions]\n\tnew = 1", Some("a new kind of repository")),
+            ("[core]\n\trepositoryformatversion = 0 # ordinary\n\tbare = \"false\" ; it has files\n[core] bare = no # still", None), ("[core]\n\tbare = true # = false", Some("a repository without files"))] {
             assert_eq!(unsupported(text.as_bytes()), why)
         }
+        for (line, is) in [("a = b # c", "b"), ("a = \"b # c \" ; d", "b # c "), ("a", "true"), ("a = \\\"b\\\\", "\"b\\"), ("a =", ""), ("[x] a = b=c ", "b=c")] {
+            assert_eq!(value(line), is, "{line}")
+        }
+        for text in ["[remote \"aria\"]", "[Remote \"Aria\"]\n\turl = x", "[remote.aria]", "[remote \"o\"]\n\tfetch = +refs/heads/*:refs/remotes/aria/*"] {
+            assert!(has_remote(text.as_bytes(), "aria"), "{text}")
+        }
+        assert!(!has_remote(b"[remote \"ariadne\"]\n[branch \"aria\"]", "aria"));
     }
     #[test]
     fn refs() {
