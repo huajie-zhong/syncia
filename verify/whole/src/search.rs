@@ -94,7 +94,7 @@ pub fn repos(seed: u64) -> Case {
     let l = d.roll(2) as usize;
     let mut steps = vec![(u32::MAX, Save { l, p: "r/a", how: How::New }), (u32::MAX, Git { l, what: Do::Init, slow: false }), (u32::MAX, Git { l, what: Do::Commit { all: true }, slow: false })];
     let bad = d.roll(4);
-    for _ in 0..2 + d.roll(12) { let op = if d.roll(10) < bad { trouble(&mut d) } else if d.roll(12) == 0 { edit(&mut d, None) } else { repo_edit(&mut d) }; steps.push((when(&mut d), op)) }
+    for _ in 0..2 + d.roll(12) { let op = if d.roll(10) < bad { trouble(&mut d) } else if d.roll(12) == 0 { match edit(&mut d, None) { List { l, .. } => List { l, what: "/d" }, op => op } } else { repo_edit(&mut d) }; steps.push((when(&mut d), op)) }
     Case { windows, steps, seed: d.roll(1 << 20), trial: false }
 }
 /// The same with a trial. Most things happen in the real folder.

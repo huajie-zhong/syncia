@@ -218,23 +218,23 @@ impl<'a> Repo<'a> {
 }
 
 /// What one state of a repository consists of.
-struct State { tip: Option<Id>, staged: BTreeSet<Id>, files: BTreeSet<String>, clean: bool }
+struct State { tip: Option<Id>, before: BTreeSet<Id>, staged: BTreeSet<Id>, files: BTreeSet<String>, clean: bool }
 /// The folder has a repository. `top`: the synced folder.
 fn repos(c: &Computer, top: &str) -> Vec<&'static str> { REPOS.into_iter().filter(|r| c.find(TOP, format!("{top}/{r}/.git/HEAD").as_bytes(), true).is_ok()).collect() }
-/// Each repository as one version, and each branch that is not open.
+/// Each repository as one version, and each branch.
 pub fn versions(c: &Computer, top: &str) -> Files {
     let mut out = Files::new();
     for name in repos(c, top) {
         let Some(r) = Repo::new(c, &format!("{top}/{name}")) else { continue };
-        let (branch, tip, index, work) = (r.branch(), r.tip(), r.index().unwrap_or_default(), r.work());
-        for (b, id) in r.refs() { if b.starts_with("refs/heads/") && Some(&b) != branch.as_ref() { out.insert(format!("{name}/.git/{b}"), id); } }
+        let (tip, index, work) = (r.tip(), r.index().unwrap_or_default(), r.work());
+        for (b, id) in r.refs() { if b.starts_with("refs/heads/") { out.insert(format!("{name}/.git/{b}"), id); } }
         let texts: Vec<(&String, bool, String)> = work.iter().map(|(p, (run, b))| (p, *run, short(b))).collect();
         let print = format!("{:?} {:?} {index:?} {texts:?}", r.head(), tip.map(|t| hex(&t)));
         let print = format!("repo-{:016x}", number(print.as_bytes()));
         STATES.with_borrow_mut(|s| { s.entry(print.clone()).or_insert_with(|| {
             let now: Entries = work.iter().map(|(p, (run, b))| (p.clone(), (*run, id_of(&("blob", b.clone()))))).collect();
             let clean = r.committed(tip).is_some_and(|c| c == index) && now == index;
-            Rc::new(State { tip, staged: index.values().map(|e| e.1).collect(), files: texts.iter().map(|t| t.2.clone()).collect(), clean })
+            Rc::new(State { tip, before: tip.map_or(BTreeSet::new(), |t| r.before(t)), staged: index.values().map(|e| e.1).collect(), files: texts.iter().map(|t| t.2.clone()).collect(), clean })
         }); });
         out.insert(format!("{name}/.git"), print);
     }
@@ -242,7 +242,7 @@ pub fn versions(c: &Computer, top: &str) -> Files {
 }
 /// Every state that could be made again from what this laptop has, and every commit that a branch or the like still leads to.
 pub fn whole(c: &Computer) -> BTreeSet<String> {
-    if REPOS.iter().all(|r| STATES.with_borrow(|s| s.is_empty()) || c.find(TOP, format!("{ROOT}/{r}").as_bytes(), true).is_err()) && c.nodes.values().all(|n| !matches!(&n.what, What::Dir(d) if d.contains_key(&b".git"[..]))) { return BTreeSet::new() }
+    if STATES.with_borrow(|s| s.is_empty()) { return BTreeSet::new() }
     let mut texts: BTreeSet<String> = [ROOT, AWAY, OTHER].iter().flat_map(|t| files_if(c, t, |_| true)).chain(files_if(c, BESIDE, |p| ["history/", "work/", "large/"].iter().any(|d| p.starts_with(d)))).filter(|f| !f.0.contains("/.git/")).map(|f| f.1).collect();
     let (mut commits, mut blobs) = (BTreeSet::new(), BTreeSet::new());
     // Also in the history.
@@ -255,8 +255,12 @@ pub fn whole(c: &Computer) -> BTreeSet<String> {
     out.extend(commits.iter().map(hex));
     out
 }
+/// A new case begins.
+pub fn start() { STATES.with_borrow_mut(|s| s.clear()) }
 /// A state without anything that is not committed, on this commit.
 pub fn has(text: &str, commit: &str) -> bool { STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.clean && s.tip.is_some_and(|t| hex(&t) == commit))) }
+/// All that is in the first one is in the second one too, which came later.
+pub fn within(a: &str, b: &str) -> bool { STATES.with_borrow(|s| match (s.get(a), s.get(b)) { (Some(a), Some(b)) => a.tip.is_none_or(|t| b.before.contains(&t)) && a.staged.is_subset(&b.staged) && a.files.is_subset(&b.files), _ => false }) }
 /// Git works with every repository, and no lock is left.
 pub fn check(l: usize) -> Result<(), String> {
     computer(l, |c, _| {
@@ -271,7 +275,7 @@ pub fn check(l: usize) -> Result<(), String> {
 }
 
 /// One command that runs. The laptop, and how far it is.
-pub struct Command { pub l: usize, pub repo: &'static str, what: Do, text: String, id: u32, at: Vec<Step>, begun: bool, tries: u32, index: Option<Entries>, new_index: Option<Entries>, /** The commit that was merged. */ pub merged: Option<String> }
+pub struct Command { pub l: usize, pub repo: &'static str, what: Do, text: String, id: u32, at: Vec<Step>, begun: bool, tries: u32, /** Its locks. */ locks: Vec<String>, index: Option<Entries>, new_index: Option<Entries>, /** The commit that was merged, and into which branch. */ pub merged: Option<(String, String)> }
 enum Step {
     Lock,
     /// What there is now, and what has to be done.
@@ -311,7 +315,7 @@ impl Command {
         let at = match what { Do::Init | Do::Drop(_) | Do::Pack => vec![Step::Plan], _ => vec![Step::Plan, Step::Lock] };
         let id = kernel::handle();
         computer(l, |c, _| c.commands.push(id));
-        Ok(Command { l, repo, what, text, id, at, begun: false, tries: 0, index: None, new_index: None, merged: None })
+        Ok(Command { l, repo, what, text, id, at, begun: false, tries: 0, locks: vec![], index: None, new_index: None, merged: None })
     }
     fn git(&self, name: &str) -> String { format!("{ROOT}/{}/.git/{name}", self.repo) }
     /// `Ok(false)`: it goes on. `Err`: git gives up and says why.
@@ -332,13 +336,14 @@ impl Command {
         let l = self.l;
         let no = |why: &str| Err(Err(why.to_string()));
         match step {
-            Step::Lock => put(l, &self.git("index.lock"), b"", false, false).map_err(|e| if e == Code::Exists { Err("index.lock is there".into()) } else { Ok(e) })?,
+            Step::Lock => put(l, &self.git("index.lock"), b"", false, false).map_err(|e| if e == Code::Exists { Err("index.lock is there".into()) } else { self.locks.push("index.lock".into()); Ok(e) }).map(|_| self.locks.push("index.lock".into()))?,
             Step::Plan => return self.plan(),
-            Step::Put(name, bytes) => put(l, &self.git(name), bytes, true, false).map_err(Ok)?,
+            Step::Put(name, bytes) => { let part = self.git("objects/tmp_x"); if let Err(e) = put(l, &part, bytes, true, false) { let _ = remove(l, &part); return Err(Ok(e)) } let to = self.git(name); computer(l, |c, now| crate::world::dir(c, to.rsplit_once('/').unwrap().0, now).map(drop)).map_err(Ok)?; rename(l, &part, &to).map_err(Ok)? }
             Step::Work(path, new) => { let at = format!("{ROOT}/{}/{path}", self.repo); remove(l, &at).map_err(Ok)?; if let Some((run, bytes)) = new { put(l, &at, bytes, true, *run).map_err(Ok)? } }
             Step::IndexLock => put(l, &self.git("index.lock"), &index_bytes(self.new_index.as_ref().unwrap()), true, false).map_err(Ok)?,
             Step::Point(name, old, new) => {
-                put(l, &self.git(&format!("{name}.lock")), new.as_deref().unwrap_or("").as_bytes(), false, false).map_err(|e| if e == Code::Exists { Err(format!("{name}.lock is there")) } else { Ok(e) })?;
+                put(l, &self.git(&format!("{name}.lock")), new.as_deref().unwrap_or("").as_bytes(), false, false).map_err(|e| if e == Code::Exists { Err(format!("{name}.lock is there")) } else { self.locks.push(format!("{name}.lock")); Ok(e) })?;
+                self.locks.push(format!("{name}.lock"));
                 let now = self.read(|r| if name == "HEAD" { r.head() } else { r.refs().remove(name) }).flatten();
                 if now != *old { let _ = remove(l, &self.git(&format!("{name}.lock"))); return no("the branch is not where it was") }
                 self.at.push(Step::PointNow(name.clone(), new.clone()))
@@ -443,7 +448,7 @@ impl Command {
                     steps = objects.drain(..).map(|o| object(&o)).collect();
                     steps.extend(work);
                     steps.extend([Step::IndexLock, Step::Index, Step::Point(branch.clone(), show(tip), show(id))]);
-                    merged = show(theirs);
+                    merged = Some((hex(&theirs), format!("{repo}/.git/{branch}")));
                     return Ok((steps, index, new, merged));
                 }
                 Do::Back => {
@@ -481,7 +486,7 @@ impl Command {
     /// It ends, or gives up.
     pub fn end(&mut self, well: bool) {
         computer(self.l, |c, _| c.commands.retain(|x| *x != self.id));
-        if !well { let mine = computer(self.l, |c, _| c.find(TOP, self.git("index.lock").as_bytes(), true).is_ok_and(|n| c.bytes(n) != b"syncia\n")); if mine { let _ = remove(self.l, &self.git("index.lock")); } }
+        if !well { for lock in std::mem::take(&mut self.locks) { let mine = computer(self.l, |c, _| c.find(TOP, self.git(&lock).as_bytes(), true).is_ok_and(|n| c.bytes(n) != b"syncia\n")); if mine { let _ = remove(self.l, &self.git(&lock)); } } }
     }
 }
 /// The power went while git was at work, and a person removes its locks, as git tells them to.

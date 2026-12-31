@@ -288,6 +288,8 @@ impl Now {
                 if self.running.iter().any(|c| c.l == l) { return Err(Code::Exists) }
                 let text = self.text(l);
                 let repo = computer(l, |c, _| git::REPOS.into_iter().find(|r| c.find(TOP, format!("{ROOT}/{r}/.git/HEAD").as_bytes(), true).is_ok())).unwrap_or("r");
+                // The other laptop has it open, or had it when it heard last. It may come again from there.
+                if let Do::Drop(b) = &what { self.judge.excuse(&format!("{repo}/.git/refs/heads/{b}")) }
                 self.running.push(Command::new(l, repo, what, text)?);
                 if !slow { let i = self.running.len() - 1; while self.git(i) {} }
             }
@@ -468,6 +470,7 @@ fn print(c: &Computer) -> u64 {
 pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> { play(case, trace, false) }
 pub fn play(case: &Case, trace: bool, marks: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
+    git::start();
     for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| { c.settle(); if marks { c.counted = c.find(TOP, ROOT.as_bytes(), true).ok() } }) }
     let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, left_at: 0, n: 0, held: vec![], aside: [""; 2], links: vec![], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], delete: [false; 2], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false, real: case.trial.then_some(0), touched: None, running: vec![] }));
     shared.borrow_mut().untouched(false);
@@ -723,7 +726,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
     }
     if case.trial { return trial(now, &mut all, trace) }
     let end = real() + Duration::from_secs(1800);
-    let ready = |all: &Laptops| { let questions: Vec<Vec<u8>> = all.on.iter().flatten().flat_map(|p| p.state().questions).collect(); all.on.iter().flatten().all(|p| { let s = p.state(); s.denied.iter().all(|d| s.questions.iter().chain(&questions).any(|q| q.starts_with(d) || d.starts_with(q))) && (s.done || !s.questions.is_empty() && (s.waits == 0 || all.on.iter().flatten().any(|p| !p.state().denied.is_empty()) || s.questions.iter().any(|q| q == LIST.as_bytes()))) }) };
+    let ready = |all: &Laptops| { let questions: Vec<Vec<u8>> = all.on.iter().flatten().flat_map(|p| p.state().questions).collect(); all.on.iter().flatten().all(|p| { let s = p.state(); s.denied.iter().all(|d| s.questions.iter().chain(&questions).any(|q| q.starts_with(d) || d.starts_with(q))) && (s.done || !s.questions.is_empty() && (s.waits == 0 || s.questions.iter().any(|q| q.ends_with(b"/.git")) || all.on.iter().flatten().any(|p| !p.state().denied.is_empty()) || s.questions.iter().any(|q| q == LIST.as_bytes()))) }) };
     while !all.until(now, trace, Duration::from_secs(100), end) || !ready(&all) { if now.borrow().endless { return Ok(()) } if real() > end { if !impossible().is_empty() { break } let why: Vec<_> = all.on.iter().flatten().map(|p| p.state()).map(|s| (s.done, s.questions.len(), s.denied.len(), s.error)).collect(); return Err(format!("NEVER DONE: (done, questions, denied, error) {why:?}")) } }
     all.until(now, trace, Duration::from_secs(100), real() + Duration::from_secs(300));
     let f = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));
@@ -734,6 +737,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
     for l in 0..2 { if let Some(at) = computer(l, |c, _| linked(c).and_then(|n| c.path(n))) { if computer(1 - l, |c, _| c.find(TOP, &at[1..], false).is_ok_and(|n| matches!(c.node(n).what, kernel::What::Link(_)))) { let at = String::from_utf8_lossy(&at).replacen(&format!("/{ROOT}/"), "", 1) + "/"; odd.extend(f[l].keys().filter(|p| p.starts_with(&at)).cloned()) } } }
     let states: Vec<_> = all.on.iter().flatten().map(|p| p.state()).collect();
     if trace { println!("  laptop 0: {:?}\n  laptop 1: {:?}", f[0], f[1]) }
+    if trace && std::env::var("FILES").is_ok() { for l in 0..2 { println!("  all on laptop {l}:"); computer(l, |c, _| for (p, t) in files_if(c, "home", |p| !p.contains("records")) { println!("    {p}: {:?}", t.chars().take(50).collect::<String>()) }) } }
     let asked: BTreeSet<String> = states.iter().flat_map(|s| &s.questions).map(|q| String::from_utf8_lossy(q).into_owned()).collect();
     if trace && !asked.is_empty() { println!("  questions: {asked:?}") }
     if let Some(d) = states.iter().flat_map(|s| &s.denied).find(|d| !odd.contains(&*String::from_utf8_lossy(d)) && !asked.iter().any(|q| q.as_bytes().starts_with(d) || d.starts_with(q.as_bytes()))) { return Err(format!("STILL DENIED: {}", String::from_utf8_lossy(d))) }
@@ -758,14 +762,15 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
         // An answer about the list can bring up other questions.
         let end = real() + Duration::from_secs(9000);
         let finished = |all: &Laptops| all.on.iter().flatten().all(|p| p.state().done);
-        let mut times = 0;
+        // One about a repository can bring up another one about its branches.
+        let (mut times, git) = (0, asked.iter().any(|p| p.contains("/.git")));
         while !finished(&all) {
             // Answered, and one laptop still has a file where the other one has a folder. Both say that these cannot be put in place.
             let denied: Vec<Vec<Vec<u8>>> = all.on.iter().flatten().map(|p| p.state().denied).collect();
             if all.on.iter().flatten().all(|p| p.state().questions.is_empty()) && denied.iter().flatten().any(|p| denied.iter().flatten().any(|q| q.strip_prefix(&p[..]).is_some_and(|r| r.starts_with(b"/")))) { return Ok(()) }
             times += 1;
             // A program that had the old file open saved into it just before, and Syncia asks again with that version.
-            if times > 1 + late as usize && now.borrow().judge.lists.is_empty() && !now.borrow().judge.wiped { return Err("UNHEARD: a person answered, and the question is still there".into()) }
+            if times > if git { 4 } else { 1 + late as usize } && now.borrow().judge.lists.is_empty() && !now.borrow().judge.wiped { return Err("UNHEARD: a person answered, and the question is still there".into()) }
             all.step(now, 0, What::Answer(Keep::Mine));
             all.until(now, trace, Duration::from_secs(100), end); if now.borrow().endless { return Ok(()) } if real() > end { return Err("NOT DONE after the answers".into()) }
         }
@@ -773,7 +778,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
         let shown = |l: usize| -> Files { g[l].iter().filter(|(p, _)| !now.borrow().judge.hidden([&g[0], &g[1]], p, false)).map(|(p, t)| (p.clone(), t.clone())).collect() };
         if shown(0) != shown(1) { return Err(format!("DIFFERENT after the answers: {:?} and {:?}", g[0], g[1])) }
         for l in 0..2 { git::check(l)? }
-        for p in &asked { if g[0].get(p) != f[0].get(p) { return Err(format!("WRONG ANSWER: {p} is {:?}, not {:?}", g[0].get(p), f[0].get(p))) } }
+        for p in &asked { if g[0].get(p) != f[0].get(p) && !matches!((f[0].get(p), g[0].get(p)), (Some(a), Some(b)) if git::within(a, b)) { return Err(format!("WRONG ANSWER: {p} is {:?}, not {:?}", g[0].get(p), f[0].get(p))) } }
     }
     for p in all.on { p.unwrap().close().map_err(|e| format!("END: {e}"))? }
     Ok(())

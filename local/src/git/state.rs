@@ -343,15 +343,8 @@ impl Place {
         if let Some(why) = &repo.trouble {
             return Err(busy(why));
         }
-        let (bytes, seen) = match what {
-            Item::Checkout => (repo.bytes.clone(), repo.seen),
-            Item::Ref(name) => match repo.refs.get(&name) {
-                Some(text) => (text.clone(), None),
-                None => return Ok(None),
-            },
-            Item::Config => (shared_config(repo.raw.get(b"config").unwrap_or_default()), None),
-            Item::File | Item::Own => return Ok(None),
-        };
+        let seen = if what == Item::Checkout { repo.seen } else { None };
+        let Some(bytes) = self.content(path) else { return Ok(None) };
         let body = Body::new(Kind::File, bytes);
         let seen = seen.unwrap_or_else(|| made_up(&body));
         // The other laptop fetches it in blocks.
@@ -365,6 +358,18 @@ impl Place {
         Ok(Some((seen, body)))
     }
 
+    /// The whole of it, as it was at the last look.
+    pub(crate) fn content(&self, path: &[u8]) -> Option<Vec<u8>> {
+        let (dir, what) = item(path)?;
+        let repo = self.repos.get(dir)?;
+        match what {
+            Item::Checkout => Some(repo.bytes.clone()),
+            Item::Ref(name) => repo.refs.get(&name).cloned(),
+            Item::Config => Some(shared_config(repo.raw.get(b"config").unwrap_or_default())),
+            Item::File | Item::Own => None,
+        }
+    }
+
     /// Nobody tells what changes, so everything in them is looked at.
     pub(crate) fn touch_repos(&mut self) {
         self.repos.values_mut().for_each(|r| r.touch(None))
@@ -375,14 +380,12 @@ impl Place {
             repo.stale = true
         }
     }
-    /// What was known about its files when the program ended.
-    pub(crate) fn save_repos(&mut self) -> Result<()> {
-        for (dir, repo) in &self.repos {
-            if repo.seen.is_some() {
-                self.side.write(&cache(dir), &postcard::to_stdvec(&repo.files)?, Kind::File)?
-            }
+    /// What is known about its files now that the program ends. Without that the next start only takes longer.
+    pub(crate) fn save_repos(&mut self) {
+        for (dir, repo) in self.repos.iter().filter(|r| r.1.seen.is_some()) {
+            let bytes = postcard::to_stdvec(&repo.files).unwrap_or_default();
+            let _ = self.side.write(&cache(dir), &[blake3::hash(&bytes).as_bytes(), &bytes[..]].concat(), Kind::File);
         }
-        Ok(())
     }
     /// Brings what is known of a repository up to date, if anything was reported since. It is a moment that really existed: every file is
     /// older than the clock when it was read, and nothing changed until all were read.
@@ -459,7 +462,10 @@ impl Place {
         let exclude = raw.get(b"info/exclude").unwrap_or_default().to_vec();
         let first = repo.seen.is_none();
         if first && !self.crashed {
-            let known = self.side.read(&cache(dir))?.map(|f| f.read()).transpose()?.and_then(|b| postcard::from_bytes(&b).ok());
+            let known = self.side.read(&cache(dir))?.map(|f| f.read()).transpose()?.and_then(|b| {
+                let (sum, bytes) = b.split_at_checked(32)?;
+                (sum == blake3::hash(bytes).as_bytes()).then(|| postcard::from_bytes(bytes).ok()).flatten()
+            });
             repo.files = known.unwrap_or_default()
         }
         let mut switched = now.branch() != repo.now.branch();

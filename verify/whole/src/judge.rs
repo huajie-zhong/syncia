@@ -83,6 +83,8 @@ impl Judge {
         // The power went on the other laptop while its newest save arrived here, and that one gives way to this. Nobody has it then.
         if self.down[1 - l] { for (i, v) in self.all.iter_mut().enumerate() { if v.path == path && v.by != l && v.text.is_some() && !self.shown[l].contains(&i) { v.gone = true; self.sought[1 - l].retain(|&x| x != i) } } }
         for (i, v) in self.all.iter().enumerate() { if v.path == path && v.text.is_some() && (self.down[l] || v.text.as_deref() == saw) { self.own_over[l].insert(i); } }
+        // What a person deletes in a repository may have been a part of earlier states too.
+        if path.contains("/.git") { for (i, v) in self.all.iter().enumerate() { if v.path == path { self.replaced[l].insert(i); self.own_over[l].insert(i); } } }
         match saw {
             Some(old) => match self.find(path, old) { Some(v) => { for i in 0..self.all.len() { if self.all[i].path == path && self.all[i].text == self.all[v].text { self.all[i].over = true; self.replaced[l].insert(i); } } } None => { self.vague.insert(path.into()); } },
             None => {
@@ -97,7 +99,7 @@ impl Judge {
         self.all.push(Version { path: path.into(), text: text.map(String::from), by: l, over: false, gone: false })
     }
     /// A person merged this commit of the other laptop.
-    pub fn join(&mut self, commit: &str) { for v in &mut self.all { if v.text.as_ref().is_some_and(|t| t == commit || crate::git::has(t, commit)) { v.over = true } } }
+    pub fn join(&mut self, (commit, branch): &(String, String)) { for v in &mut self.all { if v.text.as_ref().is_some_and(|t| t == commit && v.path == *branch || crate::git::has(t, commit)) { v.over = true } } }
     /// All is quiet, and laptop `l` shows this. If Syncia is not `done`, what comes next still meets what is on its way.
     pub fn quiet(&mut self, l: usize, files: &Files, done: bool) {
         // What nobody replaced or deleted is still there, also if it would come back later.
@@ -243,7 +245,10 @@ impl Judge {
             // Unless the list hid it at any time: then nothing is known of what it was.
             if now[0].is_some_and(|t| !self.lists.iter().any(|line| hides(line, p)) && !self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) && !self.forgotten.contains(&(p.clone(), t.clone())) && !self.ruins.iter().all(|r| r.contains(&(p.clone(), t.clone()))) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
             if vague || self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) { continue }
-            let heads: BTreeSet<Option<&String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| v.text.as_ref()).collect();
+            let mut heads: BTreeSet<Option<&String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| v.text.as_ref()).collect();
+            // Of two states of a repository, one can have all of the other. Then nobody is asked.
+            let less: Vec<_> = heads.iter().copied().filter(|a| heads.iter().any(|b| a != b && matches!((a, b), (Some(a), Some(b)) if crate::git::within(a, b)))).collect();
+            if less.len() < heads.len() { heads.retain(|h| !less.contains(h)) }
             if self.wiped && heads.iter().all(Option::is_none) { continue } // Syncia started anew, perhaps while the file could not be read: a deleted one may come back
             if !heads.contains(&now[0]) && !(heads.is_empty() && now[0].is_none()) { return Err(format!("WRONG: {p} is {:?}, the person's last versions are {heads:?}", now[0])) }
             if heads.len() > 1 && heads.iter().filter(|h| h.is_some()).count() > 1 { return Err(format!("NOT TOLD: {p}: {heads:?}")) }

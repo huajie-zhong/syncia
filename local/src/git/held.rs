@@ -1,8 +1,8 @@
 //! A repository with a question: both laptops changed it. The other one's branch can be seen here as `aria/main`, so that a
 //! person can merge it with git. Once ours has all that theirs has, there is nothing left to ask.
 use super::{format::*, state::*};
-use crate::{files::Kind, look::Saved, place::Place, Result};
-use std::fmt::Write;
+use crate::{look::Saved, place::Place, Result};
+use std::{collections::BTreeMap, fmt::Write};
 use syncia_core::{Hash, Path, Row};
 
 /// What to do about such a question.
@@ -47,8 +47,7 @@ impl Place {
             Err(e) if e.one_file => None,
             r => r?,
         };
-        let Some((_, body)) = now.filter(|n| n.0.hash == version) else { return Ok(None) };
-        Ok(Some(body.bytes().map_or_else(|| self.repos[item(path.bytes()).unwrap().0].bytes.clone(), |b| b.to_vec())))
+        Ok(now.filter(|n| n.0.hash == version).and_then(|_| self.content(path.bytes())))
     }
     /// The other laptop's version of an item with a question.
     pub fn hold(&mut self, path: &Path, theirs: &[u8], peer: &str) -> Result<Held> {
@@ -96,7 +95,7 @@ impl Place {
             }
             let (at, text) = (join(&join(dir, b".git"), &shown), format!("{tip}\n"));
             if self.root.read(&at)?.map(|f| f.read()).transpose()?.as_deref() != Some(text.as_bytes()) {
-                match self.root.write(&at, text.as_bytes(), Kind::File) {
+                match self.root.replace(&at, text.as_bytes()) {
                     Err(e) if !e.one_file => return Err(e),
                     _ => held.shown = shown,
                 }
@@ -107,16 +106,26 @@ impl Place {
             self.records.set_meta(&note(path), &new)?
         }
 
+        // Neither had told the other of this branch as long as it was open.
+        let fresh = matches!(what, Item::Ref(_)) && self.records.row(path)?.agreed.flatten().is_none();
+        if let (true, Some(last)) = (fresh, self.agreed_tip(dir, &[b"ref: ", &on[..]].concat())?) {
+            if tip == last {
+                return Ok(Held::Mine); // only ours went on, or back
+            }
+            if mine == Some(last) {
+                return Ok(Held::Ask);
+            }
+        }
         if !has_theirs {
             return Ok(Held::Ask);
         }
         if what != Item::Checkout {
-            return Ok(if held.had_it { Held::Ask } else { Held::Mine });
+            return Ok(if held.had_it && !fresh { Held::Ask } else { Held::Mine });
         }
         if held.had_it {
-            let last = self.records.meta(&agreed(dir))?.and_then(|b| postcard::from_bytes::<(Vec<u8>, Option<Oid>)>(&b).ok());
-            let went_on = match last {
-                Some((branch, Some(last))) if branch == ours.head && ours.head == theirs.head => self.has_commit(&objects, tip, last)?,
+            let went_on = match self.agreed_tip(dir, &ours.head)? {
+                // Without a new commit of theirs there is another reason to ask, for example a power cut here.
+                Some(last) if ours.head == theirs.head && tip != last => self.has_commit(&objects, tip, last)?,
                 _ => false,
             };
             if !went_on {
@@ -162,12 +171,27 @@ impl Place {
         }
         Ok(())
     }
+    /// The commit of this branch when both had it open and agreed.
+    fn agreed_tip(&self, dir: &[u8], head: &[u8]) -> Result<Option<Oid>> {
+        Ok(self.records.meta(&agreed(dir))?.and_then(|b| postcard::from_bytes::<BTreeMap<Vec<u8>, Oid>>(&b).ok()).and_then(|all| all.get(head).copied()))
+    }
     /// Both have this checkout: which commit was open when they agreed last?
     pub(crate) fn note_agreed(&self, path: &Path, row: &Row) -> Result<()> {
         let Some((dir, Item::Checkout)) = item(path.bytes()) else { return Ok(()) };
         let Some(repo) = self.repos.get(dir) else { return Ok(()) };
-        if row.here().is_some() && row.agreed == Some(row.here()) && repo.seen.map(|s| s.hash) == row.here() {
-            self.records.set_meta(&agreed(dir), &postcard::to_stdvec(&(&repo.now.head, repo.now.commit()))?)?
+        // After an answer for the other laptop's version, ours only counts as agreed so that theirs can come.
+        let answered = self.records.row(path)?.card.is_some();
+        if !answered && row.here().is_some() && row.agreed == Some(row.here()) && repo.seen.map(|s| s.hash) == row.here() {
+            let known = self.records.meta(&agreed(dir))?;
+            let mut all: BTreeMap<Vec<u8>, Oid> = known.as_deref().and_then(|b| postcard::from_bytes(b).ok()).unwrap_or_default();
+            // Of branches that are gone nobody asks.
+            let refs = repo.raw.refs();
+            all.retain(|head, _| head.strip_prefix(b"ref: ").is_some_and(|b| refs.contains_key(b)));
+            all.extend(repo.now.commit().map(|tip| (repo.now.head.clone(), tip)));
+            let new = postcard::to_stdvec(&all)?;
+            if known != Some(new.clone()) {
+                self.records.set_meta(&agreed(dir), &new)?
+            }
         }
         Ok(())
     }

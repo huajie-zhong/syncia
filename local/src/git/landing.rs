@@ -81,8 +81,8 @@ impl Place {
         if self.watch_is_off() {
             self.repos.get_mut(dir).into_iter().for_each(|r| r.touch(None))
         }
-        let Some((seen, body)) = self.virtual_file(path.bytes())? else { return Ok(None) };
-        let bytes = body.bytes().map_or_else(|| self.repos[dir].bytes.clone(), |b| b.to_vec());
+        let Some((seen, _)) = self.virtual_file(path.bytes())? else { return Ok(None) };
+        let bytes = self.content(path.bytes()).unwrap_or_default();
         Ok(seen.sig.map(|sig| (sig, seen.hash, bytes)))
     }
     /// The old version is written down. The live one stays until the new one comes, or goes now if there is none.
@@ -205,6 +205,9 @@ impl Place {
         let mut locks = vec![b"index.lock".to_vec(), b"HEAD.lock".to_vec()];
         let branches = [&old, new.unwrap_or(&old)].map(|c| c.branch().map(|b| [b, b".lock"].concat()));
         locks.extend(branches.into_iter().flatten());
+        if new.is_some_and(|n| n.branch().is_some() && n.tip.is_none()) {
+            locks.push(b"packed-refs.lock".to_vec())
+        }
         locks.dedup();
         if !self.lock(dir, &locks)? {
             return Ok(false);
@@ -359,10 +362,11 @@ impl Place {
                 point(b"config", Some(config.into_bytes()))
             }
         }
-        if let (Some(branch), Some(tip)) = (new.branch(), new.tip) {
-            if refs.get(branch) != Some(&tip) {
-                point(branch, Some(format!("{tip}\n").into_bytes()))
+        if let Some(branch) = new.branch().filter(|b| refs.get(*b).copied() != new.tip) {
+            if let (None, Some(text)) = (new.tip, raw.get(b"packed-refs")) {
+                point(b"packed-refs", Some(without_packed(text, branch)))
             }
+            point(branch, new.tip.map(|tip| format!("{tip}\n").into_bytes()))
         }
         if raw.get(b"HEAD").map(|h| h.trim_ascii()) != Some(&new.head) {
             point(b"HEAD", Some([&new.head[..], b"\n"].concat()))
@@ -491,7 +495,11 @@ impl Place {
             match self.there(&at)? {
                 Some(there) if there == text => return Ok(()),
                 Some(_) => {}
-                None => return self.root.write(&at, &text, Kind::File),
+                None => {
+                    self.root.replace(&at, &text)?;
+                    // Only then may the branch go on.
+                    return files::flush(&mut self.root, &mut self.side);
+                }
             }
         }
         Ok(())
@@ -537,7 +545,7 @@ impl Place {
     fn land_one_locked(&mut self, path: &Path, dir: &[u8], name: &[u8], slot: Slot, new: Option<&[u8]>) -> Result<bool> {
         let was = self.beside(&slot.file("old"))?;
         self.repos.get_mut(dir).into_iter().for_each(|r| r.stale = true);
-        let now = self.virtual_file(path.bytes())?.and_then(|n| n.1.bytes().map(|b| b.to_vec()));
+        let now = self.virtual_file(path.bytes())?.and_then(|_| self.content(path.bytes()));
         // An earlier try may have ended between the two steps below.
         if now != was && now.is_some() {
             return Ok(false);
@@ -652,7 +660,7 @@ impl Place {
                 _ => {
                     let was = self.beside(&slot.file("old"))?;
                     let now = self.virtual_file(path.bytes()).unwrap_or_default();
-                    now.is_some_and(|n| n.1.bytes() == was.as_deref())
+                    now.is_some() && self.content(path.bytes()) == was
                 }
             };
             if untouched {

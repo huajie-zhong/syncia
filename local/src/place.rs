@@ -319,7 +319,7 @@ impl Place {
         self.flush_files()?;
         self.still_there()?; // or nothing of it was flushed
         if !self.options.read_only {
-            self.save_repos()?
+            self.save_repos()
         }
         self.packs.flush()?;
         self.records.flush()?;
@@ -536,14 +536,13 @@ impl Place {
             let last = self.rules.last().map_or(&b""[..], |r| &r.text).to_vec();
             self.stale |= self.list_now()?.is_some_and(|now| now != last)
         }
+        // A look at everything does not look into a repository in which nothing was named.
+        marks.names.retain(|name, moved| !self.mark_repo(name, *moved));
         if self.all || self.stale {
             return Ok(());
         }
         let mut paths = BTreeSet::new();
         for (name, moved) in marks.names {
-            if self.mark_repo(&name, moved) {
-                continue;
-            }
             let path = Path::new(&name);
             let there = match self.root.stat(&name) {
                 Err(e) if !e.one_file => return Err(e),
@@ -563,9 +562,13 @@ impl Place {
             paths.insert(path);
         }
         paths.retain(|p| !self.hidden(p.bytes()));
+        let (items, mut paths): (BTreeSet<Path>, BTreeSet<Path>) = paths.into_iter().partition(|p| self.is_virtual(p));
+        self.pending.extend(items);
         // NTFS reports what is written through an open file only some time later, but it tells whoever asks.
         let now = Instant::now();
-        self.recent.retain(|_, at| now - *at < Duration::from_secs(600));
+        let mut recent = std::mem::take(&mut self.recent);
+        recent.retain(|p, at| now - *at < Duration::from_secs(600) && !self.covered(p.bytes()));
+        self.recent = recent;
         paths.extend(self.recent.keys().cloned());
         for path in paths {
             let seen = self.records.row(&path)?.seen;
