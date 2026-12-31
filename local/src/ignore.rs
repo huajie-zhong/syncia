@@ -103,7 +103,7 @@ fn alternatives(text: &str) -> Vec<String> {
     };
     alternatives(after).iter().flat_map(|after| inner.split(',').map(move |one| format!("{before}{one}{after}"))).collect()
 }
-fn fits(glob: &[char], name: &[char]) -> bool {
+pub(crate) fn fits(glob: &[char], name: &[char]) -> bool {
     match glob {
         [] => name.is_empty(),
         ['*', '*', rest @ ..] => (0..=name.len()).any(|i| fits(rest, &name[i..])),

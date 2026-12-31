@@ -18,6 +18,8 @@
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 mod files;
+#[allow(dead_code)]
+mod git;
 mod history;
 mod ignore;
 mod large;

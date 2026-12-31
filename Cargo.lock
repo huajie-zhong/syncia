@@ -4558,6 +4558,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
+
+[[package]]
 name = "sha2"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4616,11 +4622,13 @@ name = "sim-local-linux"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "flate2",
  "libc",
  "postcard",
  "rusqlite",
  "rustix 1.1.7",
  "serde",
+ "sha1_smol",
  "sim-os",
  "syncia-core",
 ]
@@ -4630,11 +4638,13 @@ name = "sim-local-windows"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "flate2",
  "libc",
  "postcard",
  "rusqlite",
  "rustix 1.1.7",
  "serde",
+ "sha1_smol",
  "sim-os",
  "syncia-core",
 ]
@@ -5124,6 +5134,7 @@ name = "syncia-local"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "flate2",
  "getrandom 0.3.4",
  "libc",
  "postcard",
@@ -5131,6 +5142,7 @@ dependencies = [
  "rustix 1.1.7",
  "serde",
  "serde_json",
+ "sha1_smol",
  "syncia-core",
  "tempfile",
  "windows-sys 0.61.2",
