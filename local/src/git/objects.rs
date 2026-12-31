@@ -86,8 +86,9 @@ impl Objects {
         let hex = id.to_string();
         [&self.top[..], hex[..2].as_bytes(), b"/", hex[2..].as_bytes()].concat()
     }
+    /// A power cut can leave an empty one, which counts as nothing.
     pub fn has(&self, root: &mut Tree, id: &Oid) -> Result<bool> {
-        Ok(self.packs.values().any(|p| p.find(id).is_some()) || root.stat(&self.loose(id))?.is_some())
+        Ok(self.packs.values().any(|p| p.find(id).is_some()) || root.stat(&self.loose(id))?.is_some_and(|s| s.size > 0))
     }
     /// The files that hold objects, below `objects/`: single ones, and packs without their ending.
     pub fn files(&self, root: &mut Tree) -> Result<Vec<String>> {

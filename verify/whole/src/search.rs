@@ -120,7 +120,7 @@ pub fn repos(seed: u64) -> Case {
         return Case { windows, steps, seed: d.roll(1 << 20), trial: false }
     }
     let bad = d.roll(4);
-    for _ in 0..2 + d.roll(12) { let op = if d.roll(10) < bad { trouble(&mut d) } else if d.roll(12) == 0 { match edit(&mut d, None) { List { l, .. } => List { l, what: "/d" }, op => op } } else { repo_edit(&mut d) }; steps.push((when(&mut d), op)) }
+    for _ in 0..2 + d.roll(12) { let op = if d.roll(10) < bad { trouble(&mut d) } else if d.roll(12) == 0 { match edit(&mut d, None) { List { l, .. } => List { l, what: d.one(&["/d", "/r/d", "b"]) }, op => op } } else { repo_edit(&mut d) }; steps.push((when(&mut d), op)) }
     Case { windows, steps, seed: d.roll(1 << 20), trial: false }
 }
 /// The same with a trial. Most things happen in the real folder.

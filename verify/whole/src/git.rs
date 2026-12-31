@@ -105,6 +105,8 @@ thread_local! {
     /// Every state of a repository that was seen, by the text that stands for it.
     static HALF: RefCell<Vec<(usize, &'static str, bool)>> = RefCell::default();
     static STATES: RefCell<HashMap<String, Rc<State>>> = RefCell::default();
+    /// Every line that a person writes into the list in this case.
+    static LISTS: RefCell<Vec<&'static str>> = RefCell::default();
 }
 fn number(bytes: &[u8]) -> u64 { use std::hash::{DefaultHasher, Hasher}; let mut h = DefaultHasher::new(); h.write(bytes); h.finish() }
 /// Nothing if it is damaged.
@@ -194,7 +196,7 @@ impl<'a> Repo<'a> {
     fn refs(&self) -> BTreeMap<String, String> {
         let mut out: BTreeMap<String, String> = self.text("packed-refs").iter().flat_map(|t| t.lines()).filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once(' ')).map(|(id, name)| (name.into(), id.into())).collect();
         let mut left = vec!["refs".to_string()];
-        while let Some(d) = left.pop() { for n in self.names(&d) { let at = format!("{d}/{n}"); match self.text(&at) { Some(_) if n.ends_with(".lock") => {} Some(t) => { out.insert(at, t); } None => left.push(at) } } }
+        while let Some(d) = left.pop() { for n in self.names(&d) { let at = format!("{d}/{n}"); match self.text(&at) { Some(_) if n.ends_with(".lock") || n.contains("..") => {} Some(t) => { out.insert(at, t); } None => left.push(at) } } }
         out
     }
     fn tip(&self) -> Option<Id> { match self.branch() { Some(b) => parse(self.refs().get(&b)?), None => parse(&self.head()?) } }
@@ -285,7 +287,9 @@ pub fn versions(c: &Computer, top: &str) -> Files {
     let mut out = Files::new();
     for name in repos(c, top) {
         let Some(r) = Repo::new(c, &format!("{top}/{name}")) else { continue };
-        let (tip, index, work) = (r.tip(), r.index().unwrap_or_default(), r.work());
+        let (tip, index, mut work) = (r.tip(), r.index().unwrap_or_default(), r.work());
+        // What a list hides may differ, unless git tracks it.
+        LISTS.with_borrow(|l| work.retain(|p, _| index.contains_key(p) || !l.iter().any(|line| crate::judge::hides(line, &format!("{name}/{p}")))));
         if r.git == r.common { for (b, id) in r.refs() { if b.starts_with("refs/heads/") { out.insert(format!("{name}/.git/{b}"), id); } } }
         let texts: Vec<(&String, bool, String)> = work.iter().map(|(p, (run, b))| (p, *run, short(b))).collect();
         let print = format!("{:?} {:?} {index:?} {texts:?}", r.head(), tip.map(|t| hex(&t)));
@@ -315,7 +319,7 @@ pub fn whole(c: &Computer) -> BTreeSet<String> {
     out
 }
 /// A new case begins.
-pub fn start() { STATES.with_borrow_mut(|s| s.clear()); HALF.with_borrow_mut(|h| h.clear()) }
+pub fn start(lists: Vec<&'static str>) { LISTS.set(lists); STATES.with_borrow_mut(|s| s.clear()); HALF.with_borrow_mut(|h| h.clear()) }
 /// A person deleted this one, and then the power went: some of it is back, and what git cannot work with then is nobody's fault.
 pub fn deleted(l: usize, name: &str) { HALF.with_borrow_mut(|h| h.extend(REPOS.iter().chain([&TREE]).find(|r| **r == name).map(|r| (l, *r, false)))) }
 pub fn cut(l: usize) { HALF.with_borrow_mut(|h| h.iter_mut().for_each(|h| h.2 |= h.0 == l)) }

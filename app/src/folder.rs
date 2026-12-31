@@ -544,7 +544,7 @@ impl Folder {
     /// Asks for the next pieces of one large file at a time, and for small ones.
     fn fetch(&mut self, now: Time) -> Res<()> {
         self.fetch_large(now)?;
-        if self.small.len() > 0 { self.fetch_small(now) } else { Ok(()) }
+        if self.small.begun { self.fetch_small(now) } else { Ok(()) }
     }
     fn fetch_large(&mut self, now: Time) -> Res<()> {
         let Some((place, _)) = &mut self.on else { return Ok(()) };

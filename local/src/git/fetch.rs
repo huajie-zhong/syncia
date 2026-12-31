@@ -2,7 +2,7 @@
 //! of it is here before the core hears of the change, so nothing in the repository waits for the network.
 use super::{landing::staged, objects::*, state::*};
 use crate::{files::{self, Body, Kind, Open, Renamed}, large::Want, place::Place, Error, Result, WINDOWS};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use syncia_core::{At, Body as _, Hash, Item as Offered, Path};
 
 /// Objects are named by what is in them.
@@ -73,7 +73,8 @@ impl Place {
         let here: HashMap<Vec<u8>, Hash> = self.repos.get(dir).map(|r| r.now.files.iter().map(|f| (f.path.clone(), f.hash)).collect()).unwrap_or_default();
         let by_hash: HashMap<Hash, &Vec<u8>> = here.iter().map(|(p, h)| (*h, p)).collect();
         let mut wants = vec![];
-        for f in &new.files {
+        let left_alone: HashSet<Vec<u8>> = self.left_alone(dir, new)?.into_iter().map(|f| f.path).collect();
+        for f in new.files.iter().filter(|f| !left_alone.contains(&f.path)) {
             let full = join(dir, &f.path);
             if here.get(&f.path) == Some(&f.hash) || self.side.stat(&staged(&full, &f.hash))?.is_some() {
                 continue;
@@ -222,6 +223,9 @@ impl Place {
                     continue;
                 }
             }
+            if self.root.stat(path)?.is_some_and(|s| s.size == 0) {
+                self.root.remove(path)? // left by a power cut
+            }
             if !matches!(self.side.rename(&staged(path, &NAMED), Some(&mut self.root), path)?, Renamed::Yes(..)) {
                 if self.root.stat(path)?.is_none() {
                     return Err(Error::new("a file of a repository is not where it was")); // Syncia's own folder is gone, or the like
@@ -288,7 +292,30 @@ impl Place {
         let Some(sig) = sig else { return Ok(Some(None)) };
         Ok(Some(match self.readable_now(path)? {
             Some(file) if file.sig()? == sig => Some(file),
-            _ => None,
+            _ => {
+                self.forget_hidden(path);
+                None
+            }
         }))
+    }
+    /// The person's list hides it, and the other laptop needs it as it was before that. It is no part of the repository any more.
+    fn forget_hidden(&mut self, path: &Path) {
+        let Some((dir, rest)) = self.repo_of(path.bytes()).filter(|_| self.rules_hide(path.bytes())).map(|(d, r)| (d.to_vec(), r.to_vec())) else { return };
+        if self.repos.get_mut(&dir).is_some_and(|r| r.drop_hidden(&rest)) {
+            self.pending.insert(Path::new(&join(&dir, b".git")));
+        }
+    }
+    /// Files here that the person's list hides, and git does not track. They stay as they are. One that is missing here comes like any
+    /// other, or it would look deleted when the list changes again.
+    pub(super) fn left_alone(&mut self, dir: &[u8], new: &Checkout) -> Result<Vec<Covered>> {
+        let tracked: HashSet<&[u8]> = new.index.iter().flatten().map(|e| &e.path[..]).collect();
+        let mut out = vec![];
+        for f in new.files.iter().filter(|f| !tracked.contains(&f.path[..])) {
+            let full = join(dir, &f.path);
+            if self.rules_hide(&full) && self.root.stat(&full)?.is_some() {
+                out.push(f.clone())
+            }
+        }
+        Ok(out)
     }
 }

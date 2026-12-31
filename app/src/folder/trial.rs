@@ -136,7 +136,8 @@ impl Folder {
         let here = check(place.contents(&paths, u64::MAX), &mut self.error)?;
         let differ = there.into_iter().zip(here).filter_map(|((path, there), here)| there.zip(here).filter(|(a, b)| a != b).map(|(there, _)| (path, there)));
         if let Which::After(_) = which {
-            c.differ.extend(differ);
+            // What has a known reason must not take the place of what has none.
+            c.differ.extend(differ.filter(|(path, _)| !place.may_differ(path)));
             c.differ.truncate(MOST);
             if last.is_some() {
                 self.ask_files(now, Which::After(last));

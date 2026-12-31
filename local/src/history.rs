@@ -34,8 +34,10 @@ impl Place {
         for (name, at) in self.old_days()? {
             if *name <= *last_day && name != now {
                 // What a program holds, or half of it, goes another time.
-                self.measured.remove(&name);
-                let _ = fs::remove_dir_all(at);
+                if self.drop_tips(&name)? {
+                    self.measured.remove(&name);
+                    let _ = fs::remove_dir_all(at);
+                }
             }
         }
         Ok(())

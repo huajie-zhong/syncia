@@ -603,3 +603,121 @@ fn everywhere(case: impl Fn(u32, bool) -> bool + Sync) {
     });
     assert!(end.into_inner() * every > 20)
 }
+
+/// Names and states that are allowed in git and easily forgotten.
+#[test]
+fn unusual_repositories() {
+    let mut t = Two::new();
+    let [a, b] = [t.at(0, "x"), t.at(1, "x")];
+    std::fs::create_dir_all(&a).unwrap();
+    git(&a, &["init", "-q", "-b", "main"]);
+    for i in 0..6 {
+        write(&a, &[("f", &format!("{i}\n"))]);
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-qm", &i.to_string()]);
+    }
+    // Branches with the names of files that are never synced, or that Syncia could use itself.
+    for name in ["main.new", "target", "node_modules/x"] {
+        git(&a, &["branch", name, "HEAD~2"]);
+    }
+    t.same("x");
+    git(&a, &["commit", "-q", "--allow-empty", "-m", "6"]);
+    git(&a, &["pack-refs", "--all"]);
+    git(&a, &["branch", "-f", "target", "HEAD~1"]);
+    let end = t.same("x");
+    assert!(["main.new", "target", "node_modules/x"].iter().all(|n| end.contains(&format!("refs/heads/{n}"))), "{end}");
+    assert_eq!(git(&b, &["log", "-1", "--format=%s", "target"]), "5");
+    // One branch that is only a name for another one.
+    git(&a, &["branch", "alias"]);
+    t.same("x");
+    git(&a, &["symbolic-ref", "refs/heads/alias", "refs/heads/main"]);
+    git(&a, &["commit", "-q", "--allow-empty", "-m", "7"]);
+    t.same("x");
+    assert_eq!(git(&b, &["log", "-1", "--format=%s", "alias"]), "7");
+    git(&a, &["symbolic-ref", "-d", "refs/heads/alias"]);
+    git(&a, &["branch", "-f", "alias"]);
+    t.same("x");
+    // A search for the commit that broke something goes on over there.
+    git(&a, &["bisect", "start", "HEAD", "HEAD~5"]);
+    t.same("x");
+    let next = |x: &std::path::Path| git(x, &["bisect", "good"]);
+    assert!(next(&b).contains("Bisecting"), "{}", git(&b, &["bisect", "log"]));
+    t.same("x");
+    git(&a, &["bisect", "reset"]);
+    let end = t.same("x");
+    assert!(git(&b, &["for-each-ref", "refs/bisect"]).is_empty() && !end.contains("bisect"));
+    // A file takes the name of a folder, and back.
+    write(&a, &[("n", "file")]);
+    t.same("x");
+    std::fs::remove_file(a.join("n")).unwrap();
+    write(&a, &[("n/m", "in it")]);
+    t.same("x");
+    // An object that a power cut emptied here does not count as one.
+    git(&a, &["commit", "-q", "--allow-empty", "-m", "8"]);
+    let id = git(&a, &["rev-parse", "HEAD"]);
+    write(&b, &[(&format!(".git/objects/{}/{}", &id[..2], &id[2..]), "")]);
+    t.same("x");
+    assert_eq!(git(&b, &["log", "-1", "--format=%s"]), "8");
+}
+
+/// The person's list hides what git does not track. That is not a deletion on the other laptop.
+#[test]
+fn a_list_in_a_repository() {
+    let mut t = Two::new();
+    let [a, b] = [t.at(0, "x"), t.at(1, "x")];
+    std::fs::create_dir_all(&a).unwrap();
+    git(&a, &["init", "-q", "-b", "main"]);
+    write(&a, &[("f", "1\n"), ("data/tracked", "t")]);
+    git(&a, &["add", "."]);
+    git(&a, &["commit", "-qm", "1"]);
+    write(&a, &[("data/d", "d")]);
+    t.same("x");
+    write(&t.at(0, ""), &[(".synciaignore", "data\n")]);
+    write(&a, &[("g", "g"), ("data/tracked", "2")]);
+    t.same("x");
+    assert_eq!(std::fs::read(b.join("data/tracked")).unwrap(), b"2");
+    write(&a, &[("data/d", "changed")]);
+    write(&a, &[("g", "h")]);
+    t.sync();
+    assert_eq!(std::fs::read(b.join("data/d")).unwrap(), b"d");
+    assert_eq!(std::fs::read(b.join("g")).unwrap(), b"h");
+    // It is no longer hidden.
+    write(&b, &[("data/d", "changed")]);
+    write(&t.at(0, ""), &[(".synciaignore", "")]);
+    t.sync();
+    // Without a watcher this never comes by itself: the last list goes.
+    (0..4).for_each(|l| t.on(l % 2).0.take_rules().unwrap());
+    t.same("x");
+    write(&a, &[("data/e", "e")]);
+    t.same("x");
+    assert!(b.join("data/e").exists());
+}
+
+/// A commit that no branch has any more is kept as long as the old versions of that day.
+#[test]
+fn saved_commits_go_with_their_day() {
+    let mut t = Two::new();
+    let [a, b] = [t.at(0, "x"), t.at(1, "x")];
+    std::fs::create_dir_all(&a).unwrap();
+    git(&a, &["init", "-q", "-b", "main"]);
+    for i in ["1", "2", "3"] {
+        write(&a, &[("f", i)]);
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-qm", i]);
+        t.same("x");
+    }
+    let saved = |x: &std::path::Path| git(x, &["for-each-ref", "refs/syncia", "--format=%(refname)"]).lines().map(|l| l.to_string()).collect::<Vec<_>>();
+    git(&a, &["reset", "-q", "--hard", "HEAD~1"]);
+    t.same("x");
+    git(&b, &["pack-refs", "--all"]);
+    git(&a, &["reset", "-q", "--hard", "HEAD~1"]);
+    t.same("x");
+    let names = saved(&b);
+    assert_eq!(names.len(), 2, "{names:?}");
+    let day = names[0].split('/').nth(2).unwrap().to_string();
+    assert!(t.on(1).0.drop_tips("2020-01-01").unwrap());
+    assert_eq!(saved(&b).len(), 2);
+    assert!(t.on(1).0.drop_tips(&day).unwrap());
+    assert!(saved(&b).is_empty());
+    t.same("x");
+}

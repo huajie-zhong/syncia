@@ -72,7 +72,7 @@ impl Checkout {
     }
     /// All objects that it names itself.
     pub fn objects(&self) -> BTreeSet<Oid> {
-        let merge = self.going_on.iter().filter(|x| x.0.ends_with(b"_HEAD")).flat_map(|x| x.1.split(|&b| b == b'\n')).filter_map(Oid::parse);
+        let merge = self.going_on.iter().filter(|x| x.0.ends_with(b"_HEAD") || x.0.starts_with(b"refs/")).flat_map(|x| x.1.split(|&b| b == b'\n')).filter_map(Oid::parse);
         let index = self.index.iter().flatten().filter(|e| e.flags & 2 == 0).map(|e| e.id);
         self.commit().into_iter().chain(merge).chain(index).collect()
     }
@@ -82,11 +82,17 @@ pub fn inside_git(path: &[u8]) -> bool {
     path.split(|&b| b == b'/').any(|n| { let n = String::from_utf8_lossy(n).to_lowercase(); n.trim_end_matches(['.', ' ']) == ".git" || n.starts_with("git~") || n.starts_with(".git:") })
 }
 const GOING_ON: &[&str] = &["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "BISECT_START", "BISECT_TERMS", "BISECT_NAMES", "BISECT_EXPECTED_REV", "BISECT_ANCESTORS_OK"];
-const GOING_ON_DIRS: &[&str] = &["rebase-merge", "rebase-apply", "sequencer"];
-fn going_on(name: &[u8]) -> bool {
-    match name.iter().position(|b| *b == b'/') {
-        None => GOING_ON.iter().any(|n| n.as_bytes() == name),
-        Some(i) => GOING_ON_DIRS.iter().any(|n| n.as_bytes() == &name[..i]) && !inside_git(name),
+const GOING_ON_DIRS: &[&str] = &["rebase-merge", "rebase-apply", "sequencer", "refs/bisect"];
+pub(super) fn going_on(name: &[u8]) -> bool {
+    let below = |dir: &&str| name.strip_prefix(dir.as_bytes()).is_some_and(|r| r.starts_with(b"/"));
+    GOING_ON.iter().any(|n| n.as_bytes() == name) || GOING_ON_DIRS.iter().any(|d| below(&d)) && !inside_git(name)
+}
+
+fn kind_of(mode: u32) -> Kind {
+    match mode {
+        0o100755 => Kind::Program,
+        0o120000 => Kind::Link,
+        _ => Kind::File,
     }
 }
 
@@ -138,7 +144,20 @@ impl Raw {
     /// Every branch and the like, by name.
     pub fn refs(&self) -> BTreeMap<Vec<u8>, Oid> {
         let mut all = packed(self.get(b"packed-refs").unwrap_or_default());
-        all.extend(self.files.iter().filter(|f| f.0.starts_with(b"refs/")).filter_map(|(name, text)| Some((name.clone(), Oid::parse(text.trim_ascii())?))));
+        let loose = || self.files.iter().filter(|f| f.0.starts_with(b"refs/"));
+        all.extend(loose().filter_map(|(name, text)| Some((name.clone(), Oid::parse(text.trim_ascii())?))));
+        // A name for another branch.
+        for (name, mut text) in loose() {
+            for _ in 0..5 {
+                let Some(to) = text.strip_prefix(b"ref:").map(|t| t.trim_ascii()) else { break };
+                if let Some(&id) = all.get(to) {
+                    all.insert(name.clone(), id);
+                    break;
+                }
+                let Some(next) = self.files.get(to) else { break };
+                text = next
+            }
+        }
         all
     }
 }
@@ -200,6 +219,16 @@ impl Repo {
             Some(path) => drop(self.some.insert(path.into())),
             None => self.all = true,
         }
+    }
+    /// The person's list hides it here, and this is what the other laptop knows of it.
+    pub(super) fn adopt(&mut self, f: &Covered) {
+        let sig = (0, 0, 0, 0);
+        self.files.insert(f.path.clone(), Known { sig, kind: f.kind, hash: f.hash, len: f.len, ids: [Oid([0; 20]); 2] });
+    }
+    pub(super) fn drop_hidden(&mut self, path: &[u8]) -> bool {
+        let gone = !self.tracked.contains(path) && self.files.remove(path).is_some();
+        self.stale |= gone;
+        gone
     }
     pub fn file(&self, path: &[u8]) -> Option<(Sig, Hash)> {
         self.files.get(path).map(|k| (k.sig(), k.hash))
@@ -519,6 +548,12 @@ impl Place {
     pub(crate) fn touch_repos(&mut self) {
         self.repos.values_mut().for_each(|r| r.touch(None))
     }
+    pub(crate) fn forget_files(&mut self) {
+        for repo in self.repos.values_mut() {
+            repo.files.clear();
+            repo.touch(None)
+        }
+    }
     /// The next round looks at those files that nobody tells about.
     pub(crate) fn touch_unseen(&mut self) {
         for repo in self.repos.values_mut().filter(|r| !r.unseen.is_empty()) {
@@ -686,8 +721,12 @@ impl Place {
         for p in names {
             let full = join(dir, &p);
             let inner = self.repo_of(&full).is_some_and(|(d, _)| d.len() > dir.len()) || self.apart.iter().any(|d| below(d, &full));
-            if inner || !repo.covers(&p) || self.rules_hide(&full) {
+            if inner || !repo.covers(&p) {
                 repo.files.remove(&p);
+                continue;
+            }
+            // It counts as it was before the person's list hid it, so a new list is no change of the repository.
+            if !repo.tracked.contains(&p) && self.rules_hide(&full) {
                 continue;
             }
             match (self.root.stat(&full)?, repo.files.get(&p)) {
@@ -740,7 +779,7 @@ impl Place {
                 _ => k.kind,
             };
             let hash = if WINDOWS { kind.version(blake3::Hash::from(k.hash.0)) } else { k.hash };
-            Covered { path: p.clone(), kind, hash, len: k.len, changed: !entry.is_some_and(|e| k.ids.contains(&e.id)) }
+            Covered { path: p.clone(), kind, hash, len: k.len, changed: !entry.is_some_and(|e| k.ids.contains(&e.id) && (WINDOWS || k.kind == kind_of(e.mode))) }
         };
         let mut files: Vec<Covered> = repo.files.iter().map(covered).collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -817,10 +856,12 @@ impl Place {
         // The branches of a worktree are looked at with the main folder, except for the one that is open.
         for top in GOING_ON_DIRS.iter().chain(&["refs", "worktrees"][..if tree { 0 } else { 2 }]) {
             let at = self.git_path(dir, top.as_bytes());
-            for path in self.root.list(&at, |d| d.ends_with(b"/refs/remotes") || d.ends_with(b"/refs/syncia") || *top == "worktrees" && d.ends_with(b"/logs"))? {
+            for path in self.root.list_all(&at, |d| d.ends_with(b"/refs/remotes") || d.ends_with(b"/refs/syncia") || *top == "worktrees" && d.ends_with(b"/logs"), |_| false)? {
                 let name = [top.as_bytes(), &path[at.len()..]].concat();
                 if path.ends_with(b".lock") {
                     self.left_over(&path)?;
+                } else if *top == "refs" && !good_ref(&name) {
+                    // One that is being written.
                 } else if *top != "worktrees" || name.split(|&b| b == b'/').count() == 3 && (name.ends_with(b"/HEAD") || name.ends_with(b"/gitdir")) {
                     names.push(name)
                 }
@@ -845,12 +886,12 @@ impl Place {
             }
             let Some(file) = self.root.read(&path)? else { return Ok(None) };
             let bytes = file.read()?;
-            if let (Some(sig), Some(repo)) = (self.settled(sig)?.filter(|s| file.sig().is_ok_and(|now| now == *s)), self.repos.get_mut(dir)) {
-                repo.read.insert(name.clone(), (sig, bytes.clone()));
-            }
             // A branch that a power cut emptied, or that is a name for another one.
             if name.starts_with(b"refs/") && Oid::parse(bytes.trim_ascii()).is_none() && !bytes.starts_with(b"ref:") {
                 return Err(busy(&format!("git's file {} is damaged", String::from_utf8_lossy(&name))));
+            }
+            if let (Some(sig), Some(repo)) = (self.settled(sig)?.filter(|s| file.sig().is_ok_and(|now| now == *s)), self.repos.get_mut(dir)) {
+                repo.read.insert(name.clone(), (sig, bytes.clone()));
             }
             raw.files.insert(name, bytes);
         }

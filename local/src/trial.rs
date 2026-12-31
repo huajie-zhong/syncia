@@ -50,6 +50,8 @@ impl Place {
     }
     /// Every file that is synced, in order. Of a folder that cannot be read now, those that are known.
     pub fn all_files(&mut self) -> Result<Vec<Path>> {
+        // Every file of a repository is read again, too.
+        self.forget_files();
         let mut all = self.list(b"")?;
         self.still_there()?;
         for dir in &self.root.unread {

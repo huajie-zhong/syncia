@@ -72,7 +72,7 @@ ALL = [
     ("landed-counts-as-new", "simulator, long run on GitHub", [("core/src/recover.rs", '!planted("landed")', "false")]),
     ("trial-writes", "planted: the real folder of a trial gets what the copy has", [(PLACE, "if self.options.read_only && (matches!", "if false && (matches!")]),
     ("trial-not-told", "planted: only the copy knows how the comparison ended", [(TRIAL, "        self.out.push(Talk::Report(report));\n", "        let _ = report;\n")]),
-    ("trial-false-alarm", "simulator", [(TRIAL, "differ.filter(|(path, _)| !place.may_differ(path))", "differ")]),
+    ("trial-false-alarm", "simulator", [(TRIAL, "in differ.filter(|(path, _)| !place.may_differ(path))", "in differ"), (TRIAL, "c.differ.extend(differ.filter(|(path, _)| !place.may_differ(path)))", "c.differ.extend(differ)")]),
     ("deletes-newer-ones", "planted: more old versions go than the person was told", [(HISTORY, "if *name <= *last_day && name != now {", "if true {")]),
     ("today-measured-once", "planted: Syncia does not see how much the old versions take", [(HISTORY, "_ if name == now => out.today = bytes(&at),\n                Some(&n) => drop(measured.insert(name, n)),", "Some(&n) => drop(measured.insert(name, n)),")]),
     ("named-but-dropped", "simulator, long run on GitHub", [("core/src/recover.rs", '!planted("unkept")', "false")]),
@@ -96,6 +96,7 @@ ALL = [
     ("git-tree-other-place", "simulator: another worktree came to its place", [(TREES, "matches!(self.dot(dir)?, Dot::Worktree(l) if l.main == main && own.strip_prefix(b\"worktrees/\") == Some(&l.name))", "!matches!(self.dot(dir)?, Dot::Nothing)")]),
     ("git-tree-again", "simulator: a worktree goes and another one comes at once, and its files are never looked at", [(STATE, "filter(|r| moved && (r.0 == path || below(path, r.0)))", "filter(|_| false)")]),
     ("git-tree-made-meanwhile", "simulator: a branch made while the folder of its repository goes", [(LANDING, "                    if self.has_more(dir, &bytes)? {", "                    if false {")]),
+    ("git-list-hides", "review: what the person's list hides leaves a repository, and that looks like a change on both", [(STATE, "if !repo.tracked.contains(&p) && self.rules_hide(&full) {\n                continue;", "if !repo.tracked.contains(&p) && self.rules_hide(&full) {\n                repo.files.remove(&p);\n                continue;")]),
 ]
 
 def main():

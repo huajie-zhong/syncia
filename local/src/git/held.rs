@@ -133,9 +133,11 @@ impl Place {
         held.had_it &= has_theirs || held.on != on;
 
         // `aria/main`, also for the branch that is open here.
-        let taken = String::from_utf8_lossy(raw.get(b"config").unwrap_or_default()).contains(&format!("[remote \"{peer}\"]"));
+        let config = String::from_utf8_lossy(raw.get(b"config").unwrap_or_default()).into_owned();
+        let names = (0..).map(|n| match n { 0 => peer.to_string(), 1 => format!("{peer}-syncia"), n => format!("{peer}-syncia-{n}") });
+        let peer = names.into_iter().find(|n| !config.contains(&format!("[remote \"{n}\"]"))).unwrap();
         let short = branch.as_deref().and_then(|b| b.strip_prefix(b"refs/heads/")).map_or_else(|| self.links.get(dir).map_or(b"HEAD".to_vec(), |l| [b"HEAD-", &l.name[..]].concat()), |b| b.to_vec());
-        let shown = [format!("refs/remotes/{peer}{}/", if taken { "-syncia" } else { "" }).as_bytes(), &short[..]].concat();
+        let shown = [format!("refs/remotes/{peer}/").as_bytes(), &short[..]].concat();
         if !self.options.read_only && good_ref(&shown) {
             let main = self.main_of(dir).to_vec();
             if !held.shown.is_empty() && (&held.shown, &held.main) != (&shown, &main) {

@@ -29,14 +29,16 @@ pub(super) struct Small {
     repos: BTreeMap<Path, bool>,
     /// Something did not come.
     failed: bool,
+    /// Something was asked for, and what comes after that is not done yet.
+    pub begun: bool,
 }
 impl Small {
+    pub fn len(&self) -> usize {
+        self.left.len() + self.asked.len() + self.repos.len()
+    }
     /// A large file did not come.
     pub fn lose(&mut self) {
         self.failed = !self.repos.is_empty() || !self.left.is_empty() || !self.asked.is_empty()
-    }
-    pub fn len(&self) -> usize {
-        self.left.len() + self.asked.len() + self.repos.len()
     }
 }
 
@@ -47,6 +49,7 @@ impl Folder {
             if want.len > BLOCK as u64 || want.path.bytes().ends_with(b"/.git") {
                 self.fetch.entry(want.path.clone()).and_modify(|f| if f.want != want { *f = Fetch::new(&want) }).or_insert_with(|| Fetch::new(&want));
             } else if self.small.asked.get(&want.path) != Some(&want) {
+                self.small.begun = true;
                 self.small.left.insert(want.path.clone(), want);
             }
         }
@@ -54,6 +57,7 @@ impl Folder {
     pub(super) fn ask_objects(&mut self, repos: Vec<Path>) {
         for repo in repos {
             if !self.small.repos.contains_key(&repo) {
+                self.small.begun = true;
                 self.small.repos.insert(repo.clone(), false);
                 self.out.push(Talk::Repo(Repo::AskObjects(repo)))
             }
@@ -182,6 +186,7 @@ impl Folder {
         if failed {
             place.forget_told();
             self.small.repos.clear();
+            self.small.begun = false;
             self.timers.retry = Some(now + RETRY);
             return Ok(());
         }
@@ -201,7 +206,8 @@ impl Folder {
             self.want(wants);
             return self.fetch_small(now);
         }
-        self.again |= self.small.repos.is_empty();
+        self.small.begun = !self.small.repos.is_empty();
+        self.again |= !self.small.begun;
         Ok(())
     }
 }

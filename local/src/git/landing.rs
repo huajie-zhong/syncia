@@ -192,10 +192,11 @@ impl Place {
         let top = link.as_ref().map_or(git.clone(), |l| l.own());
         let dirs = std::cell::RefCell::new(vec![top.clone()]);
         dirs.borrow_mut().extend(link.map(|l| join(&l.main, b".git/worktrees")));
-        self.root.list(&top, |d| {
+        let all = |d: &[u8]| {
             dirs.borrow_mut().push(d.to_vec());
             false
-        })?;
+        };
+        self.root.list_all(&top, all, |_| false)?;
         let mut dirs = dirs.into_inner();
         dirs.sort_by_key(|d| std::cmp::Reverse(d.len()));
         for d in dirs {
@@ -372,7 +373,7 @@ impl Place {
             self.refused.insert(Path::new(&join(dir, b".git")), why);
             return Ok(false);
         }
-        let Some((journal, sigs)) = self.plan(dir, old, new, before)? else { return Ok(false) };
+        let Some((journal, sigs)) = self.plan(dir, slot, old, new, before)? else { return Ok(false) };
         if was.is_none() && self.splits.contains_key(dir) {
             self.set_split(dir, Some(Split::Back))?
         }
@@ -397,15 +398,23 @@ impl Place {
             return Ok(true);
         }
         self.reflog(dir, old, new.unwrap())?;
+        let new = new.unwrap();
+        let left_alone = self.left_alone(dir, new)?;
+        let gone: Vec<&Covered> = old.files.iter().filter(|f| self.rules_hide(&join(dir, &f.path)) && new.files.binary_search_by(|n| n.path.cmp(&f.path)).is_err()).collect();
         let repo = self.repos.entry(dir.to_vec()).or_insert_with(Repo::new);
         repo.stale = true;
+        // Of these only the description is new.
+        left_alone.iter().for_each(|f| repo.adopt(f));
+        for f in gone {
+            repo.drop_hidden(&f.path);
+        }
         journal.swaps.iter().for_each(|s| repo.touch(Some(rest(dir, &s.path))));
         self.look_into(dir).or_else(|e| if e.one_file { Ok(()) } else { Err(e) })?;
         Ok(true)
     }
     /// What has to be done. `None`: something is missing or in the way.
     #[allow(clippy::type_complexity)]
-    fn plan(&mut self, dir: &[u8], old: &Checkout, new: Option<&Checkout>, before: Option<&Link>) -> Result<Option<(Journal, Vec<Option<Sig>>)>> {
+    fn plan(&mut self, dir: &[u8], slot: Slot, old: &Checkout, new: Option<&Checkout>, before: Option<&Link>) -> Result<Option<(Journal, Vec<Option<Sig>>)>> {
         let git = join(dir, b".git");
         let link = self.links.get(dir).cloned();
         let (mut swaps, mut sigs) = (vec![], vec![]);
@@ -414,7 +423,7 @@ impl Place {
         let Some(new) = new else {
             // `HEAD` first, or the file that says where it is: without it this is no repository any more.
             let own = link.as_ref().map_or(git.clone(), |l| l.own());
-            let mut all = self.root.list(&own, |_| false)?;
+            let mut all = self.root.list_all(&own, |_| false, |_| false)?;
             all.retain(|p| !p.ends_with(b".lock"));
             // A branch or a worktree that was made since the last look.
             let made = |p: &Vec<u8>, repo: &Repo| {
@@ -446,7 +455,7 @@ impl Place {
         let moved = before.is_some() && before != link.as_ref();
         let fresh = link.is_some() && (moved || before.is_none());
         for own in before.filter(|_| moved).into_iter().chain(link.as_ref().filter(|_| fresh)).map(|l| l.own()) {
-            for path in self.root.list(&own, |_| false)?.into_iter().filter(|p| !p.ends_with(b".lock")) {
+            for path in self.root.list_all(&own, |_| false, |_| false)?.into_iter().filter(|p| !p.ends_with(b".lock")) {
                 sigs.push(self.root.stat(&path)?);
                 swaps.push(Swap { path, old: None, new: None })
             }
@@ -461,15 +470,29 @@ impl Place {
             let Some(text) = text.map_or_else(|| self.beside(&staged(&full, &f.hash)), |t| Ok(Some(t)))?.map_or_else(|| self.there(&full), |t| Ok(Some(t)))? else { return Ok(None) };
             ignored.add(f.path[..f.path.len() - 10].strip_suffix(b"/").unwrap_or_default(), &text)
         }
+        let list = Path::new(crate::ignore::LIST);
+        use syncia_core::Disk as _;
+        let settled = !self.records.row(&list)?.open() && self.pack(slot.0).is_none_or(|p| p.items.iter().all(|i| i.path != list));
         let tracked: HashSet<&[u8]> = new.index.iter().flatten().map(|e| &e.path[..]).collect();
+        let was_tracked: HashSet<&[u8]> = old.index.iter().flatten().map(|e| &e.path[..]).collect();
         let after: HashSet<&[u8]> = new.files.iter().map(|f| &f.path[..]).collect();
         for f in old.files.iter().filter(|f| !after.contains(&f.path[..])) {
-            if tracked.contains(&f.path[..]) || !ignored.file(&f.path) {
+            let full = join(dir, &f.path);
+            let tracked = tracked.contains(&f.path[..]) || was_tracked.contains(&f.path[..]);
+            if !tracked && self.rules_hide(&full) {
+                continue; // it stays as it is on both
+            }
+            if tracked || !ignored.file(&f.path) {
+                // Perhaps the other laptop's list hides it only now, and that list is not here yet.
+                if !tracked && !settled {
+                    return Ok(None);
+                }
                 sigs.push(sig(self, &f.path));
                 swaps.push(Swap { path: join(dir, &f.path), old: Some(f.hash), new: None })
             }
         }
-        for f in &new.files {
+        let left_alone: HashSet<Vec<u8>> = self.left_alone(dir, new)?.into_iter().map(|f| f.path).collect();
+        for f in new.files.iter().filter(|f| !left_alone.contains(&f.path)) {
             let full = join(dir, &f.path);
             let was = match known.get(&f.path[..]) {
                 Some(b) if b.hash == f.hash => continue,
@@ -510,7 +533,7 @@ impl Place {
         if link.is_some() {
             // Its branch may not have been open here, and `W/.git` is written like the others.
             let main = self.repos.get(self.main_of(dir)).map(|r| r.raw.files.clone()).unwrap_or_default();
-            raw.files.extend(main.into_iter().filter(|f| f.0.starts_with(b"refs/") || f.0 == b"packed-refs"));
+            raw.files.extend(main.into_iter().filter(|f| f.0.starts_with(b"refs/") && !going_on(&f.0) || f.0 == b"packed-refs"));
             for name in [&b"gitdir"[..], b"commondir"].into_iter().filter(|_| !fresh) {
                 if let Some(text) = self.there(&self.git_path(dir, name))? {
                     raw.files.insert(name.into(), text);
@@ -629,7 +652,12 @@ impl Place {
                             self.take_back(&slot.out(k), &s.path)?;
                             continue;
                         }
-                        (false, Some((_, hash))) => self.root.rename(&s.path, Some(&mut self.side), &staged(&s.path, hash)),
+                        (false, Some((_, hash))) => {
+                            let r = self.root.rename(&s.path, Some(&mut self.side), &staged(&s.path, hash));
+                            // What went before it may be a file with the name of its folder.
+                            self.leave(&Path::new(&s.path))?;
+                            r
+                        }
                         _ => continue,
                     };
                     r.map(drop).or_else(|e| if e.one_file { Ok(()) } else { Err(e) })?
@@ -770,6 +798,26 @@ impl Place {
         }
         self.root.remove(&join(&git, name))?;
         Ok(true)
+    }
+    /// The old versions of this day go, and with them the commits that no branch had any more. `false`: git is at work.
+    pub(crate) fn drop_tips(&mut self, day: &str) -> Result<bool> {
+        if self.options.read_only {
+            return Ok(true);
+        }
+        let mut all = true;
+        for dir in self.repos.keys().filter(|d| !self.links.contains_key(*d)).cloned().collect::<Vec<_>>() {
+            let (git, top) = (join(&dir, b".git"), format!("refs/syncia/{day}"));
+            let mut names: std::collections::BTreeSet<Vec<u8>> = self.root.list_all(&join(&git, top.as_bytes()), |_| false, |_| false)?.iter().map(|p| rest(&git, p).to_vec()).collect();
+            names.extend(packed(&self.there(&join(&git, b"packed-refs"))?.unwrap_or_default()).into_keys().filter(|n| n.starts_with(format!("{top}/").as_bytes())));
+            for name in names {
+                all &= match self.unshow(&dir, &name) {
+                    Err(e) if e.one_file => false,
+                    gone => gone?,
+                };
+                self.leave_refs(&git, &name)?
+            }
+        }
+        Ok(all)
     }
     /// So that `git reflog` says what happened.
     fn reflog(&mut self, dir: &[u8], old: &Checkout, new: &Checkout) -> Result<()> {
@@ -1001,14 +1049,10 @@ impl Place {
         }
         for p in &journal.points {
             self.root.also(&p.path);
-            self.root.remove(&[&p.path[..], b".new"].concat())?
+            self.root.remove(&[&p.path[..], b"..new"].concat())?
         }
         self.side.write(&slot.file("done"), b"", Kind::File)?;
         self.unlock(&locks)?;
-        for p in &journal.points {
-            let Some((dir, Item::Ref(name))) = item(&p.path) else { continue };
-            self.unshow(dir, &[&name[..], b".new"].concat())?; // git took it for a branch and packed it
-        }
         if journal.gone && begun {
             self.clear(&journal.dir)?
         }

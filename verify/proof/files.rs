@@ -126,7 +126,7 @@ pub(super) assume_specification [Open::mode] (a: &Open) -> crate::Result<u32>;
 pub(crate) assume_specification [crate::Error::elsewhere] () -> crate::Error;
 pub(super) assume_specification [no_folder] () -> crate::Error;
 pub(super) assume_specification [new_name] (path: &[u8]) -> (new: Vec<u8>)
-    ensures new@ == path@ + seq![46u8, 110, 101, 119];
+    ensures new@ == path@ + seq![46u8, 46, 110, 101, 119];
 
 // ---- What is proved ----
 

@@ -283,6 +283,7 @@ impl Place {
             whole = true
         }
         (self.stale, self.all) = (false, true);
+        self.touch_repos();
         let texts: Vec<&[u8]> = self.rules.iter().map(|r| &r.text[..]).collect();
         let texts = postcard::to_stdvec(&texts)?;
         let mut gone = BTreeSet::new();
@@ -663,7 +664,7 @@ impl Place {
             let Some(name) = name.to_str().filter(|n| **n != today) else { continue };
             let age = ages.get(name).map_or(1, |age| age + 1);
             // What a program holds goes another day.
-            if age <= KEPT || !entry.file_type()?.is_dir() || fs::remove_dir_all(entry.path()).is_err() {
+            if age <= KEPT || !entry.file_type()?.is_dir() || !self.drop_tips(name)? || fs::remove_dir_all(entry.path()).is_err() {
                 now += &format!("\n{name} {age}")
             }
         }
@@ -936,7 +937,7 @@ impl Place {
         let tree = self.find(at)?.0;
         tree.remove(&path)?;
         if matches!(at, At::Ready(_)) {
-            tree.remove(&[&path[..], b".new"].concat())?
+            tree.remove(&[&path[..], b"..new"].concat())?
         }
         self.tidy(at)
     }

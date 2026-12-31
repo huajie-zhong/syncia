@@ -30,7 +30,7 @@ pub struct Tree {
 }
 /// All checkouts have this one in common.
 fn shared(name: &[u8]) -> bool {
-    [&b"refs/"[..], b"info/", b"objects/", b"logs/refs/", b"packed-refs", b"config", b"shallow", b"worktrees/"].iter().any(|s| name.starts_with(s))
+    !name.starts_with(b"refs/bisect/") && [&b"refs/"[..], b"info/", b"objects/", b"logs/refs/", b"packed-refs", b"config", b"shallow", b"worktrees/"].iter().any(|s| name.starts_with(s))
 }
 pub(crate) enum Dot {
     /// The main folder of a repository.
