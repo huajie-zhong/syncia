@@ -665,6 +665,15 @@ impl Place {
                     fine = Some(before) == sigs[k] && open == Some(false)
                 }
             }
+            // A branch or a worktree that git was just making. Without `HEAD` it begins with no other one.
+            if fine && journal.gone && journal.link.is_none() && Some(&k) == going.last() {
+                let git = join(&journal.dir, b".git");
+                let mut left = self.root.list_all(&git, |_| false, |_| false)?.into_iter().map(|p| p[git.len() + 1..].to_vec());
+                if left.any(|n| !n.ends_with(b".lock") && (ref_item(&n) || n.starts_with(b"worktrees/"))) {
+                    self.repos.get_mut(&journal.dir).into_iter().for_each(|r| r.stale = true);
+                    fine = false
+                }
+            }
             if let (true, Some((kind, hash))) = (fine, &s.new) {
                 self.step()?;
                 fine = self.place_file(&s.path, *kind, hash, &slot.out(k))?;

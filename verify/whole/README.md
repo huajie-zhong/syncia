@@ -14,7 +14,7 @@
 | `… -- trees 60 [seed]` | the same with a worktree beside the repository |
 | `… -- alike 60 [seed]` | `every` and `others` leave out 465,000 cases that cannot differ from one they run: a person's save matters again only once Syncia looked at the folder, a power cut only if the disk after it is another one. This compares pairs of them, call by call |
 | `TALK=1 cargo run --release -p whole -- case <file>` | one case, step by step. `CALLS=1`: also every call to the system |
-| `python3 verify/whole/mistakes.py [seconds]` | puts 77 real mistakes back in, one at a time. Most are shown by a kept case at once; for the others, how long the search needs |
+| `python3 verify/whole/mistakes.py [seconds]` | puts 78 real mistakes back in, one at a time. Most are shown by a kept case at once; for the others, how long the search needs |
 
 ## How it works
 

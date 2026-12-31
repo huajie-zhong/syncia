@@ -72,7 +72,12 @@ impl Objects {
         for path in root.list(&[&self.top[..], b"pack"].concat(), |_| true)? {
             let Some(name) = path.strip_suffix(b".idx") else { continue };
             now.insert(name.to_vec());
-            if self.packs.contains_key(name) || root.stat(&[name, b".pack"].concat())?.is_none() {
+            // A power cut can leave an empty pack beside its index.
+            if root.stat(&[name, b".pack"].concat())?.is_none_or(|s| s.size == 0) {
+                self.packs.remove(name);
+                continue;
+            }
+            if self.packs.contains_key(name) {
                 continue;
             }
             if let Some(pack) = readable(root, &path)?.map(|f| f.read()).transpose()?.and_then(Pack::new) {

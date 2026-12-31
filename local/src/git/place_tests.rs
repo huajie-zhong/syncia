@@ -658,6 +658,33 @@ fn unusual_repositories() {
     write(&b, &[(&format!(".git/objects/{}/{}", &id[..2], &id[2..]), "")]);
     t.same("x");
     assert_eq!(git(&b, &["log", "-1", "--format=%s"]), "8");
+    // Nor does a pack.
+    write(&a, &[("f", "packed\n")]);
+    git(&a, &["commit", "-qam", "9"]);
+    git(&a, &["gc", "-q"]);
+    let name = std::fs::read_dir(a.join(".git/objects/pack")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).find(|n| n.ends_with(".idx")).unwrap();
+    std::fs::create_dir_all(b.join(".git/objects/pack")).unwrap();
+    std::fs::copy(a.join(".git/objects/pack").join(&name), b.join(".git/objects/pack").join(&name)).unwrap();
+    write(&b, &[(&format!(".git/objects/pack/{}", name.replace(".idx", ".pack")), "")]);
+    t.same("x");
+    assert_eq!(git(&b, &["log", "-1", "--format=%s"]), "9");
+    // A rebase that put aside what was not committed, and is given up over there.
+    write(&a, &[("other", "1\n")]);
+    git(&a, &["add", "."]);
+    git(&a, &["commit", "-qm", "10"]);
+    git(&a, &["checkout", "-qb", "side"]);
+    write(&a, &[("f", "side\n")]);
+    git(&a, &["commit", "-qam", "side"]);
+    git(&a, &["checkout", "-q", "main"]);
+    write(&a, &[("f", "main\n")]);
+    git(&a, &["commit", "-qam", "11"]);
+    t.same("x");
+    write(&a, &[("other", "not committed\n")]);
+    assert!(git(&a, &["rebase", "--autostash", "side"]).contains("could not apply"));
+    t.same("x");
+    git(&b, &["rebase", "--abort"]);
+    assert_eq!(std::fs::read_to_string(b.join("other")).unwrap().trim_end(), "not committed");
+    t.same("x");
 }
 
 /// The person's list hides what git does not track. That is not a deletion on the other laptop.

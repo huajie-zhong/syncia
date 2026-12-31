@@ -15,6 +15,7 @@ pub enum Held {
     /// A person decides.
     Ask,
 }
+const TIMES: u8 = 2;
 /// Kept for as long as the question is there.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Note {
@@ -30,6 +31,7 @@ struct Note {
     open: Vec<u8>,
     /// Our version and theirs, when ours was chosen for this. If the question came back, the other laptop had chosen its own.
     chosen: Option<(Hash, Hash)>,
+    times: u8,
 }
 fn note(path: &Path) -> String {
     format!("held {}", String::from_utf8_lossy(path.bytes()))
@@ -114,7 +116,8 @@ impl Place {
         let Some(tip) = theirs.commit() else { return Ok(Held::Ask) };
         let objects = self.objects(dir)?;
         if self.side.stat(&partial(self.main_of(dir)))?.is_some() || !objects.has(&mut self.root, &tip)? {
-            return Ok(Held::Fetch);
+            // There it is a worktree of another repository, and ours does not have that commit on the other laptop either.
+            return Ok(if its == self.main_of(dir) { Held::Fetch } else { Held::Ask });
         }
         let (mine, on) = match &what {
             Item::Ref(name) => (refs.get(name).copied(), name.clone()),
@@ -204,11 +207,13 @@ impl Place {
         self.contained.insert((new, old), has);
         Ok(has)
     }
-    /// `false`: ours was chosen before, and that did not end the question. A person decides.
+    /// `false`: ours was chosen before, and that did not end the question. A person decides. Once more is fine: a choice made just before the
+    /// other laptop hears of our version does not count.
     pub fn choose_once(&mut self, path: &Path, there: Hash) -> Result<bool> {
         let Some(here) = self.records.row(path)?.here() else { return Ok(false) };
         let mut held: Note = self.records.meta(&note(path))?.and_then(|b| postcard::from_bytes(&b).ok()).unwrap_or_default();
-        if held.chosen == Some((here, there)) {
+        held.times = if held.chosen == Some((here, there)) { held.times + 1 } else { 1 };
+        if held.times > TIMES {
             return Ok(false);
         }
         held.chosen = Some((here, there));

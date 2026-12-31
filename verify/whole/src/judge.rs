@@ -266,7 +266,7 @@ impl Judge {
             }
             let vague = recased || self.vague.contains(p) || self.lists.iter().any(|line| hides(line, p));
             if asked.contains(p) {
-                if let Some(l) = (0..2).find(|&l| !self.cut && crate::git::is_open(l, p)) { return Err(format!("ASKED: {p} is open on laptop {l}, so it is a part of the question about its repository")) }
+                if let Some(l) = (0..2).find(|&l| !self.cut && !vague && crate::git::is_open(l, p)) { return Err(format!("ASKED: {p} is open on laptop {l}, so it is a part of the question about its repository")) }
                 let heads: BTreeSet<&Option<String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| &v.text).collect();
                 // Or there is a worktree of it, which the laptop where it was deleted did not know.
                 let tree = p.ends_with("/.git") && !crate::git::in_tree(p) && now.iter().any(Option::is_none) && self.all.iter().any(|v| crate::git::in_tree(&v.path));
@@ -280,8 +280,8 @@ impl Judge {
             // Nor a worktree before its main folder.
             if p.ends_with("/.git") && !crate::git::in_tree(p) && now.iter().any(Option::is_none) && asked.iter().any(|q| crate::git::in_tree(q)) { continue }
             if crate::git::in_tree(p) && asked.iter().any(|q| q == "r/.git" || q == "s/.git") { continue }
-            // Nor does a repository go before it is known which files of it are hidden.
-            if asked.contains(LIST) && self.listed(p) { continue }
+            // Nor does anything of a repository go before it is known what is hidden.
+            if asked.contains(LIST) && p.contains("/.git") { continue }
             if now[0] != now[1] { return Err(format!("DIFFERENT: {p}: {:?} and {:?}", now[0], now[1])) }
             // What a power cut left of a file may stay on one laptop with a question, but never goes to the other one as if a person had saved it.
             // Unless the list hid it at any time: then nothing is known of what it was.

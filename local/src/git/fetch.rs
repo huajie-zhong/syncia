@@ -138,7 +138,7 @@ impl Place {
             let path = named(dir, name);
             let known = match loose_name(name.as_bytes()) {
                 Some(id) => objects.has(&mut self.root, &id)?,
-                None => self.root.stat(&path)?.is_some(),
+                None => self.root.stat(&path)?.is_some_and(|s| s.size > 0),
             };
             if known {
                 continue;
@@ -153,7 +153,7 @@ impl Place {
                 let index = named(dir, &format!("{name}.idx"));
                 let index = match self.side.read(&staged(&index, &NAMED))? {
                     Some(file) => file.read()?,
-                    None if self.root.stat(&index)?.is_some() => vec![],
+                    None if self.root.stat(&index)?.is_some_and(|s| s.size > 0) => vec![],
                     None => continue,
                 };
                 if !index.is_empty() && !objects.news(&mut self.root, index)? {

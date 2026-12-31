@@ -72,7 +72,9 @@ impl Checkout {
     }
     /// All objects that it names itself.
     pub fn objects(&self) -> BTreeSet<Oid> {
-        let merge = self.going_on.iter().filter(|x| x.0.ends_with(b"_HEAD") || x.0.starts_with(b"refs/")).flat_map(|x| x.1.split(|&b| b == b'\n')).filter_map(Oid::parse);
+        // Also what `--autostash` put aside, and where a rebase goes back to.
+        let named = |name: &[u8]| name.ends_with(b"_HEAD") || name.starts_with(b"refs/") || name.rsplit(|&b| b == b'/').next().is_some_and(|n| COMMITS.contains(&n));
+        let merge = self.going_on.iter().filter(|x| named(x.0)).flat_map(|x| x.1.split(|&b| b == b'\n')).filter_map(Oid::parse);
         let index = self.index.iter().flatten().filter(|e| e.flags & 2 == 0).map(|e| e.id);
         self.commit().into_iter().chain(merge).chain(index).collect()
     }
@@ -81,7 +83,9 @@ impl Checkout {
 pub fn inside_git(path: &[u8]) -> bool {
     path.split(|&b| b == b'/').any(|n| { let n = String::from_utf8_lossy(n).to_lowercase(); n.trim_end_matches(['.', ' ']) == ".git" || n.starts_with("git~") || n.starts_with(".git:") })
 }
-const GOING_ON: &[&str] = &["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "BISECT_START", "BISECT_TERMS", "BISECT_NAMES", "BISECT_EXPECTED_REV", "BISECT_ANCESTORS_OK"];
+/// Files with nothing in them but the name of a commit.
+const COMMITS: &[&[u8]] = &[b"autostash", b"MERGE_AUTOSTASH", b"onto", b"orig-head", b"stopped-sha", b"original-commit", b"head", b"abort-safety"];
+const GOING_ON: &[&str] = &["MERGE_HEAD", "MERGE_AUTOSTASH", "MERGE_MSG", "MERGE_MODE", "SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "BISECT_START", "BISECT_TERMS", "BISECT_NAMES", "BISECT_EXPECTED_REV", "BISECT_ANCESTORS_OK"];
 const GOING_ON_DIRS: &[&str] = &["rebase-merge", "rebase-apply", "sequencer", "refs/bisect"];
 pub(super) fn going_on(name: &[u8]) -> bool {
     let below = |dir: &&str| name.strip_prefix(dir.as_bytes()).is_some_and(|r| r.starts_with(b"/"));
@@ -826,19 +830,20 @@ impl Place {
     fn known(&mut self, path: &[u8]) -> Result<Option<Option<Known>>> {
         let Some((sig, body, whole)) = self.steady(&At::Live(Path::new(path)))? else { return Ok(None) };
         let Some(sig) = sig.filter(|_| whole) else { return Ok(Some(None)) };
-        let bytes = match body.bytes() {
-            Some(bytes) => bytes.to_vec(),
+        let ids = match body.bytes() {
+            Some(bytes) => {
+                let id = Oid::of("blob", bytes);
+                [id, if bytes.contains(&b'\r') { Oid::of("blob", &unix_lines(bytes)) } else { id }]
+            }
             None => {
                 let Some(file) = self.root.read(path)? else { return Ok(Some(None)) };
-                let bytes = file.read()?;
+                let ids = blobs(sig.size, |at| Ok(file.part(at, 1 << 20)?))?;
                 if file.sig()? != sig {
                     return Ok(Some(None));
                 }
-                bytes
+                ids
             }
         };
-        let id = Oid::of("blob", &bytes);
-        let ids = [id, if bytes.contains(&b'\r') { Oid::of("blob", &unix_lines(&bytes)) } else { id }];
         Ok(Some(Some(Known { sig: (sig.size, sig.modified, sig.changed, sig.file), kind: body.kind(), hash: body.hash(), len: body.len(), ids })))
     }
     /// All files in this folder, without those of repositories in it.
@@ -940,6 +945,53 @@ pub fn made_up(body: &Body) -> Seen {
     let hash = body.hash();
     let half = |i: usize| i64::from_be_bytes(hash.0[i..i + 8].try_into().unwrap());
     Seen { sig: Some(Sig { size: body.len(), modified: 0, changed: 0, file: half(0) as u64 ^ half(8) as u64 }), hash }
+}
+/// The same two names for a file that may be larger than the memory. `part`: what is there from this place on, nothing at the end.
+fn blobs(size: u64, part: impl Fn(u64) -> Result<Vec<u8>>) -> Result<[Oid; 2]> {
+    let start = |size: u64| { let mut sum = sha1_smol::Sha1::new(); sum.update(format!("blob {size}\0").as_bytes()); sum };
+    // Once more without the `\r` of every line, whose number git wants to know first.
+    let (mut sum, mut ends, mut at, mut last) = (start(size), 0, 0, 0);
+    loop {
+        let bytes = part(at)?;
+        if bytes.is_empty() {
+            break;
+        }
+        sum.update(&bytes);
+        ends += (last == b'\r' && bytes[0] == b'\n') as u64 + bytes.windows(2).filter(|w| w == b"\r\n").count() as u64;
+        (at, last) = (at + bytes.len() as u64, bytes[bytes.len() - 1])
+    }
+    let id = Oid(sum.digest().bytes());
+    if ends == 0 {
+        return Ok([id, id]);
+    }
+    let (mut sum, mut at, mut open) = (start(size.saturating_sub(ends)), 0, false);
+    loop {
+        let mut bytes = part(at)?;
+        at += bytes.len() as u64;
+        let end = bytes.is_empty();
+        if open {
+            bytes.insert(0, b'\r')
+        }
+        // The next part says whether this one ends a line.
+        open = !end && bytes.last() == Some(&b'\r');
+        if open {
+            bytes.pop();
+        }
+        sum.update(&unix_lines(&bytes));
+        if end {
+            return Ok([id, Oid(sum.digest().bytes())]);
+        }
+    }
+}
+#[cfg(test)]
+#[test]
+fn names_of_large_files() {
+    let text = b"a\r\nb\rc\n\r\r\n\r";
+    let whole = [Oid::of("blob", text), Oid::of("blob", &unix_lines(text))];
+    for n in 1..=text.len() {
+        assert_eq!(blobs(text.len() as u64, |at| Ok(text[at as usize..].iter().copied().take(n).collect())).unwrap(), whole, "{n}")
+    }
+    assert_eq!(blobs(2, |at| Ok(b"ab"[at as usize..].to_vec())).unwrap(), [Oid::of("blob", b"ab"); 2])
 }
 fn unix_lines(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());

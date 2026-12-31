@@ -694,6 +694,9 @@ fn trial(now: &Shared, all: &mut Laptops, trace: bool) -> Result<(), String> {
     let first = all.on[1].as_ref().and_then(|p| p.state().report).map_or(0, |r| r.time);
     days(all, 60);
     if now.borrow().endless { return Ok(()) }
+    // The last one may be on its way just now.
+    let reports: Vec<_> = all.on.iter().flatten().map(|p| p.state().report.map(|r| r.time)).collect();
+    if reports.windows(2).any(|r| r[0] != r[1]) { days(all, 1) }
     let f = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));
     let states: Vec<_> = all.on.iter().flatten().map(|p| p.state()).collect();
     if trace { println!("  real: {:?}\n  copy: {:?}\n  {states:?}", f[0], f[1]) }

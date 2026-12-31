@@ -95,6 +95,7 @@ ALL = [
     ("git-tree-open-twice", "simulator: a branch is moved that is open in another checkout", [(TREES, "        let repo = self.repos.get(main)?;\n        let tree =", "        let repo = self.repos.get(b\"/\".as_slice())?;\n        let tree =")]),
     ("git-tree-other-place", "simulator: another worktree came to its place", [(TREES, "matches!(self.dot(dir)?, Dot::Worktree(l) if l.main == main && own.strip_prefix(b\"worktrees/\") == Some(&l.name))", "!matches!(self.dot(dir)?, Dot::Nothing)")]),
     ("git-tree-again", "simulator: a worktree goes and another one comes at once, and its files are never looked at", [(STATE, "filter(|r| moved && (r.0 == path || below(path, r.0)))", "filter(|_| false)")]),
+    ("git-tree-made-last", "simulator: a worktree made in the moment in which its repository goes", [(LANDING, "Some(&k) == going.last() {\n                let git", "false {\n                let git")]),
     ("git-tree-made-meanwhile", "simulator: a branch made while the folder of its repository goes", [(LANDING, "                    if self.has_more(dir, &bytes)? {", "                    if false {")]),
 ]
 
