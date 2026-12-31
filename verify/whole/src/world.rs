@@ -1,5 +1,5 @@
 //! Two laptops, the network between them, and all that people, programs and the hardware do meanwhile.
-use crate::{net::{Network, News}, judge::{Files, Judge, LIST}, program::{Program, What, BESIDE, LARGE, ROOT}};
+use crate::{git::{self, Command, Do}, net::{Network, News}, judge::{Files, Judge, LIST}, program::{Program, What, BESIDE, LARGE, ROOT}};
 use sim_os::kernel::{self, computer, world, Code, Computer, Verdict, TOP};
 use std::{cell::RefCell, collections::{BTreeSet, VecDeque}, rc::Rc, time::Duration};
 use serde::{Deserialize, Serialize};
@@ -72,6 +72,8 @@ pub enum Op {
     Wipe { l: usize },
     Aside { l: usize, p: Name },
     Front { l: usize },
+    /// A person uses git. `slow`: Syncia does something between any two of its steps.
+    Git { l: usize, what: Do, slow: bool },
 }
 use Op::*;
 /// Each step happens so many calls of the programs after the one before, or as soon as all is quiet.
@@ -80,8 +82,8 @@ use Op::*;
 pub struct Case { pub windows: [bool; 2], pub steps: Vec<(u32, Op)>, pub seed: u64, /** Laptop 0 has the real folder, and the other one a copy. */ #[serde(default)] pub trial: bool }
 
 pub const START: i64 = 1_800_000_000_000_000_000;
-const AWAY: &str = "home/away";
-const OTHER: &str = "home/other";
+pub const AWAY: &str = "home/away";
+pub const OTHER: &str = "home/other";
 const ASIDE: &[u8] = b"/home/aside";
 
 struct Now {
@@ -124,19 +126,21 @@ struct Now {
     /// In a trial: how the real folder looked after people and programs did something last, and whether Syncia changed it.
     real: Option<u64>,
     touched: Option<String>,
+    /// Commands of git that are not at their end.
+    running: Vec<Command>,
 }
 type Shared = Rc<RefCell<Now>>;
 
-fn dir(c: &mut Computer, path: &str, now: i64) -> Result<u64, Code> {
+pub fn dir(c: &mut Computer, path: &str, now: i64) -> Result<u64, Code> {
     let mut at = TOP;
     for name in path.split('/').filter(|n| !n.is_empty()) { at = match c.child(at, name.as_bytes()) { Ok(n) if matches!(&c.node(n).what, kernel::What::Link(to) if to == ASIDE) => c.find(TOP, ASIDE, true)?, Ok(n) => n, Err(Code::NoEntry) => c.add(at, name.as_bytes(), kernel::What::Dir(Default::default()), 0o755, now)?, Err(e) => return Err(e) } }
     Ok(at)
 }
 fn split(p: &str) -> (&str, &str) { p.rsplit_once('/').unwrap_or(("", p)) }
 fn full(p: &str) -> String { format!("{ROOT}/{p}") }
-/// All files below a folder.
-fn files(c: &Computer, top: &str) -> Files { files_if(c, top, |p| !p.ends_with("~.swp")) }
-fn files_if(c: &Computer, top: &str, wanted: impl Fn(&str) -> bool) -> Files {
+/// All files below a folder. A repository is one of them, whatever is in it.
+fn files(c: &Computer, top: &str) -> Files { let mut out = files_if(c, top, |p| !p.ends_with("~.swp")); if out.keys().any(|p| git::covered(p) || p.contains("/.git/")) { out.retain(|p, _| !git::covered(p) && !p.contains("/.git/")); out.extend(git::versions(c, top)) } out }
+pub fn files_if(c: &Computer, top: &str, wanted: impl Fn(&str) -> bool) -> Files {
     let mut out = Files::new();
     let Ok(top) = c.find(TOP, top.as_bytes(), true) else { return out };
     // The link may have been moved into the folder that it points to.
@@ -175,18 +179,18 @@ fn known(l: usize, p: Name) -> Name {
     })
 }
 /// A large file is its text again and again.
-fn short(bytes: &[u8]) -> String { let s = String::from_utf8_lossy(bytes).into_owned(); match s.split_once('|') { Some((a, rest)) if rest.len() + a.len() + 1 >= LARGE && s == long(a) => a.into(), _ => s } }
+pub fn short(bytes: &[u8]) -> String { let s = String::from_utf8_lossy(bytes).into_owned(); match s.split_once('|') { Some((a, rest)) if rest.len() + a.len() + 1 >= LARGE && s == long(a) => a.into(), _ => s } }
 fn long(text: &str) -> String { let mut s = String::new(); while s.len() <= LARGE { s += text; s += "|" } s }
 /// The person's folder, also while it is somewhere else.
 fn own(c: &Computer) -> Files { files(c, if c.find(TOP, AWAY.as_bytes(), true).is_ok() { AWAY } else { ROOT }) }
 fn everywhere(c: &Computer) -> BTreeSet<String> {
     let own = files_if(c, BESIDE, |p| p.starts_with("history/") || p.starts_with("work/") || p.starts_with("large/")).into_values();
-    files(c, ROOT).into_values().chain(files(c, AWAY).into_values()).chain(files(c, OTHER).into_values()).chain(files(c, "home/aside").into_values()).chain(own).collect()
+    files(c, ROOT).into_values().chain(files(c, AWAY).into_values()).chain(files(c, OTHER).into_values()).chain(files(c, "home/aside").into_values()).chain(own).chain(git::whole(c)).collect()
 }
 
 /// Every version on laptop `l`, and every one on either.
 fn left_on(l: usize) -> (BTreeSet<String>, BTreeSet<String>) {
-    let left = (0..2).flat_map(|m| computer(m, |c, _| if m == l { everywhere(c) } else { files_if(c, BESIDE, |p| p.starts_with("history/") || p.ends_with(".old") || p.ends_with(".new")).into_values().chain([ROOT, AWAY, OTHER, "home/aside"].iter().flat_map(|t| files(c, t).into_values())).collect() })).collect();
+    let left = (0..2).flat_map(|m| computer(m, |c, _| if m == l { everywhere(c) } else { files_if(c, BESIDE, |p| p.starts_with("history/") || p.ends_with(".old") || p.ends_with(".new")).into_values().chain([ROOT, AWAY, OTHER, "home/aside"].iter().flat_map(|t| files(c, t).into_values())).chain(git::whole(c)).collect() })).collect();
     (computer(l, |c, _| everywhere(c)), left)
 }
 
@@ -196,7 +200,7 @@ impl Now {
     /// `Err`: later.
     fn act(&mut self, op: &Op) -> Result<(), Code> {
         // Nobody works on a laptop that sleeps, or in a folder that is not there.
-        if let Save { l, .. } | List { l, .. } | Delete { l, .. } | Move { l, .. } | DeleteDir { l, .. } | Open { l, .. } | Close { l } | Point { l, .. } | Runnable { l, .. } | Foreign { l, .. } = op { if self.asleep[*l].is_some() || computer(*l, |c, _| c.off) || !self.quiet && computer(*l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { return Err(Code::NoEntry) } }
+        if let Save { l, .. } | List { l, .. } | Delete { l, .. } | Move { l, .. } | DeleteDir { l, .. } | Open { l, .. } | Close { l } | Point { l, .. } | Runnable { l, .. } | Foreign { l, .. } | Git { l, .. } = op { if self.asleep[*l].is_some() || computer(*l, |c, _| c.off) || !self.quiet && computer(*l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { return Err(Code::NoEntry) } }
         let mut op = op.clone();
         if let Delete { l, p } | Move { l, p, .. } | Open { l, p, .. } | DeleteDir { l, p } = &mut op { *p = known(*l, p) }
         if let Move { l, to, .. } | Save { l, p: to, how: How::New } = &mut op { let (d, name) = split(to); let d = known(*l, Box::leak(d.to_string().into_boxed_str())); if d != split(to).0 { *to = Box::leak(format!("{d}/{name}").into_boxed_str()) } }
@@ -270,6 +274,22 @@ impl Now {
                 if link { self.links.push((p, to)); self.judge.excuse_all(p); let there = computer(1 - l, |c, _| files(c, ROOT)); for q in before.keys().chain(there.keys()) { if let Some(rest) = q.strip_prefix(&format!("{p}/")) { self.judge.excuse(&format!("{to}/{rest}")) } } }
                 let below = format!("{p}/");
                 for (path, text) in &before { let new = if path == p { to.to_string() } else if let Some(rest) = path.strip_prefix(&below) { format!("{to}/{rest}") } else { continue }; if new.contains("~.swp") { continue } if self.judge.racing(l, path) { self.judge.excuse(&new); self.judge.excuse(path) } self.judge.act(l, path, Some(text), None); self.judge.act(l, &new, None, Some(text)); for h in &mut self.held { /* unless Syncia had just taken that one out, and this was saved in the gap */ if h.0 == l && h.1 == *path && computer(l, |c, _| c.path(h.3)).is_some_and(|at| at == format!("/{}", full(&new)).as_bytes() || at.starts_with(ASIDE)) { self.judge.excuse(path); self.judge.excuse(&new); h.1 = new.clone() } } }
+            }
+            DeleteDir { l, p } if git::REPOS.contains(&p) => computer(l, |c, now| {
+                while let Some(d) = deepest(c, &full(p)) {
+                    let all: Vec<Vec<u8>> = c.dir(d)?.keys().cloned().collect();
+                    for name in all { c.remove(d, &name, false, now)? }
+                    let (a, name) = c.parent(d).unwrap();
+                    c.remove(a, &name, true, now)?
+                }
+                Ok(())
+            })?,
+            Git { l, what, slow } => {
+                if self.running.iter().any(|c| c.l == l) { return Err(Code::Exists) }
+                let text = self.text(l);
+                let repo = computer(l, |c, _| git::REPOS.into_iter().find(|r| c.find(TOP, format!("{ROOT}/{r}/.git/HEAD").as_bytes(), true).is_ok())).unwrap_or("r");
+                self.running.push(Command::new(l, repo, what, text)?);
+                if !slow { let i = self.running.len() - 1; while self.git(i) {} }
             }
             DeleteDir { l, p } => {
                 let below = format!("{p}/");
@@ -389,17 +409,47 @@ impl Now {
     }
     fn happens(&mut self, op: Op) {
         self.calm &= matches!(op, Power { .. });
+        // What a person does in a repository makes another version of all of it.
+        let inside = match &op { Save { l, p, .. } | Delete { l, p } | Open { l, p, .. } | DeleteDir { l, p } if git::covered(&format!("{p}/")) => Some(*l), Close { l } => Some(*l), Move { l, p, to } if git::covered(p) || git::covered(to) => Some(*l), _ => None };
+        let before = inside.map(|l| computer(l, |c, _| git::versions(c, ROOT)));
         let r = self.act(&op);
+        if let (Some(l), Some(before), Ok(())) = (inside, before, &r) { self.versions(l, before, matches!(op, DeleteDir { .. })) }
         if self.trace { println!("    @{} {op:?}{}", self.calls, match &r { Ok(()) => String::new(), Err(e) => format!(": {e:?}") }) }
         // Syncia reads the file: the program that saves tries again.
         if matches!(r, Err(Code::Sharing | Code::Again)) { self.waits.push(op) }
+    }
+    fn versions(&mut self, l: usize, before: Files, gone: bool) {
+        let after = computer(l, |c, _| git::versions(c, ROOT));
+        let all: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+        for p in all { if before.get(p) != after.get(p) {
+            if gone && self.judge.racing(l, p) { self.judge.excuse(p) }
+            self.judge.act(l, p, before.get(p).map(|t| &t[..]), after.get(p).map(|t| &t[..]))
+        } }
+    }
+    /// The next step of a command. `false`: it has ended.
+    fn git(&mut self, i: usize) -> bool {
+        self.untouched(true);
+        let l = self.running[i].l;
+        self.calm = false;
+        let before = computer(l, |c, _| git::versions(c, ROOT));
+        let r = self.running[i].step();
+        self.versions(l, before, false);
+        self.untouched(false);
+        if r == Ok(false) { return true }
+        let mut c = self.running.remove(i);
+        c.end(r.is_ok());
+        if self.trace { println!("    @{} git on {l} ends: {r:?}", self.calls) }
+        if r == Err("OVERWRITTEN".into()) && self.touched.is_none() { self.touched = Some(format!("OVERWRITTEN: git on laptop {l} read the index, Syncia put another one in place, and git replaced that")) }
+        if let (Some(commit), Ok(_)) = (c.merged, r) { self.judge.join(&commit) }
+        false
     }
     fn due(&mut self) {
         for op in std::mem::take(&mut self.waits) { self.happen(op) }
         while self.left == 0 { let Some((_, op)) = self.steps.pop_front() else { self.left = u32::MAX; return }; self.left = self.steps.front().map_or(u32::MAX, |s| s.0); self.begun.push(self.log.len()); self.happen(op) }
     }
 }
-fn deepest(c: &Computer, top: &str) -> Option<u64> { let mut at = c.find(TOP, top.as_bytes(), true).ok()?; loop { let d = c.dir(at).ok()?; match d.values().next() { None => return Some(at), Some(&n) => { c.dir(n).ok()?; at = n } } } }
+/// A folder with no other one in it.
+fn deepest(c: &Computer, top: &str) -> Option<u64> { let mut at = c.find(TOP, top.as_bytes(), true).ok()?; loop { match c.dir(at).ok()?.values().find(|n| c.dir(**n).is_ok()) { None => return Some(at), Some(&n) => at = n } } }
 
 pub struct Outcome { /** For each call, if asked for. */ pub marks: Vec<(Mark, [u64; 6])>, pub calls: u64, pub seconds: u64, pub log: Vec<(usize, &'static str)>, pub steps: Vec<usize> }
 /// Everything of one case. `Err`: what must never happen.
@@ -419,7 +469,7 @@ pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> { play(case, tra
 pub fn play(case: &Case, trace: bool, marks: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
     for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| { c.settle(); if marks { c.counted = c.find(TOP, ROOT.as_bytes(), true).ok() } }) }
-    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, left_at: 0, n: 0, held: vec![], aside: [""; 2], links: vec![], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], delete: [false; 2], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false, real: case.trial.then_some(0), touched: None }));
+    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, left_at: 0, n: 0, held: vec![], aside: [""; 2], links: vec![], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], delete: [false; 2], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false, real: case.trial.then_some(0), touched: None, running: vec![] }));
     shared.borrow_mut().untouched(false);
     let hooked = shared.clone();
     kernel::hook(Some(Rc::new(move |m, name| {
@@ -428,7 +478,7 @@ pub fn play(case: &Case, trace: bool, marks: bool) -> Result<Outcome, String> {
         if !n.quiet { let off = world(|w| w.all[m].off); n.log.push((m, if off { "off" } else { name })) }
         if n.trace && *sim_os::CALLS { println!("      {} {m} {name}", n.calls) }
         n.left = n.left.saturating_sub(if n.left == u32::MAX { 0 } else { 1 });
-        if !n.quiet { n.due() }
+        if !n.quiet { n.due(); for l in 0..2 { if n.asleep[l].is_none() && computer(l, |c, _| !c.off && c.find(TOP, AWAY.as_bytes(), true).is_err()) { if let Some(i) = n.running.iter().position(|c| c.l == l) { n.git(i); } } } }
         if marks && !n.quiet { let mark = Mark::new((n.turns, n.begun.len()), m); let cuts = if READS.contains(&name) { [0; 6] } else { CUTS.map(|(names, blocks)| after(m, names, blocks)) }; n.marks.push((mark, cuts)) }
         if n.calls > 200_000 { n.endless = true; return Verdict::Fail(Code::Broken) }
         if std::mem::take(&mut n.fail[m]) { Verdict::Fail(Code::Broken) } else { Verdict::Go }
@@ -449,7 +499,7 @@ fn cut(c: &mut Computer, names: u8, blocks: u8) {
     c.cut((c.states() - 1) * names.min(8) as usize / 8, || { i = i.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407 + blocks as u64); (i >> 40) % 8 < blocks as u64 });
 }
 /// These calls change nothing.
-pub const READS: &[&str] = &["off", "boot", "canonicalize", "clone", "exists", "info", "list", "lock", "metadata", "name", "open", "read", "stat", "watch"];
+pub const READS: &[&str] = &["off", "boot", "canonicalize", "clone", "exists", "git_commands", "info", "list", "lock", "metadata", "name", "open", "read", "stat", "watch"];
 /// The state before a call, as far as something that happens there can differ from the same before another call.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Mark {
@@ -500,6 +550,7 @@ impl Laptops {
                 let mut n = now.borrow_mut();
                 n.untouched(true);
                 n.held.retain(|h| h.0 != l);
+                n.running.retain(|c| c.l != l);
                 // Syncia cannot see what the cut did to a file that is shut to it.
                 let shut = || -> Vec<String> { computer(l, |c, _| own(c).into_keys().filter(|p| p.match_indices('/').map(|m| m.0).chain([p.len()]).any(|end| c.find(TOP, format!("{}/{}", if c.find(TOP, AWAY.as_bytes(), true).is_ok() { AWAY } else { ROOT }, &p[..end]).as_bytes(), true).is_ok_and(|x| c.node(x).mode == 0))).collect()) };
                 n.judge.unseen(l, shut());
@@ -515,6 +566,7 @@ impl Laptops {
                     c.off = false;
                     (was, before, own(c))
                 });
+                git::unlock(l);
                 n.untouched(false);
                 n.judge.unseen(l, behind());
                 n.judge.unseen(l, shut());
@@ -643,6 +695,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
         for l in 0..2 { if let Some(e) = &all.said[l] { if (if windows[l] { ["(os error 5)", "(os error 32)"] } else { ["(os error 13)", "(os error 11)"] }).iter().any(|c| e.contains(c)) { return Err(format!("STOPPED: one file cannot be read on laptop {l}, and nothing is synced: {e:?}")) } } }
         for l in 0..2 { if computer(l, |c, _| c.find(TOP, ROOT.as_bytes(), true).is_err()) { if let Some(e) = &all.said[l] { if !now.borrow().judge.wiped && !e.contains(" is not there") && ["(os error 2)", "(os error 3)"].iter().any(|c| e.contains(c)) { return Err(format!("UNCLEAR: the folder is gone, and Syncia says {e:?}")) } } } }
         let mut n = now.borrow_mut();
+        if !n.running.is_empty() && n.asleep == [None, None] { while !n.running.is_empty() { n.git(0); } continue }
         for l in 0..2 { let f = computer(l, |c, _| own(c)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f, done); n.judge.unsure[l] = all.said[l].is_some() } }
         if done { let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c))); n.judge.done([&left[0], &left[1]]) }
         if n.steps.is_empty() && n.kill.iter().all(|k| k.is_none()) { break }
@@ -658,6 +711,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
         n.quiet = true;
         n.fail = [false; 2];
         n.asleep = [None, None];
+        while !n.running.is_empty() { n.git(0); }
         late = !n.held.is_empty();
         n.untouched(true);
         for l in 0..2 { while n.held.iter().any(|h| h.0 == l) { n.happen(Close { l }) } n.happen(Room { l }); computer(l, |c, now| { let shut: Vec<u64> = c.nodes.iter().filter(|x| x.1.mode == 0).map(|x| *x.0).collect(); for s in shut { let m = if c.dir(s).is_ok() { 0o755 } else { 0o644 }; c.own(s, true, now); c.rights(s, m, now).unwrap() } }); n.untouched(false); n.happen(Front { l }); n.happen(Back { l }); n.happen(Tell { l }); }
@@ -683,6 +737,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
     let asked: BTreeSet<String> = states.iter().flat_map(|s| &s.questions).map(|q| String::from_utf8_lossy(q).into_owned()).collect();
     if trace && !asked.is_empty() { println!("  questions: {asked:?}") }
     if let Some(d) = states.iter().flat_map(|s| &s.denied).find(|d| !odd.contains(&*String::from_utf8_lossy(d)) && !asked.iter().any(|q| q.as_bytes().starts_with(d) || d.starts_with(q.as_bytes()))) { return Err(format!("STILL DENIED: {}", String::from_utf8_lossy(d))) }
+    for l in 0..2 { git::check(l)? }
     now.borrow().judge.check([&f[0], &f[1]], [&left[0], &left[1]], &asked, &odd)?;
     let programs = [0, 1].map(|l| computer(l, |c, _| f[l].keys().filter(|p| c.find(TOP, full(p).as_bytes(), false).is_ok_and(|n| matches!(c.node(n).what, kernel::What::File(_)) && c.node(n).mode & 0o100 != 0)).cloned().collect::<BTreeSet<_>>()));
     if (0..2).all(|l| computer(l, |c, _| !c.windows)) { if let Some(p) = programs[0].symmetric_difference(&programs[1]).find(|p| !asked.contains(*p)) { if !now.borrow().judge.hidden([&f[0], &f[1]], p, false) { return Err(format!("RIGHTS: {p} may be run on one laptop only")) } } }
@@ -717,6 +772,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
         let g = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));
         let shown = |l: usize| -> Files { g[l].iter().filter(|(p, _)| !now.borrow().judge.hidden([&g[0], &g[1]], p, false)).map(|(p, t)| (p.clone(), t.clone())).collect() };
         if shown(0) != shown(1) { return Err(format!("DIFFERENT after the answers: {:?} and {:?}", g[0], g[1])) }
+        for l in 0..2 { git::check(l)? }
         for p in &asked { if g[0].get(p) != f[0].get(p) { return Err(format!("WRONG ANSWER: {p} is {:?}, not {:?}", g[0].get(p), f[0].get(p))) } }
     }
     for p in all.on { p.unwrap().close().map_err(|e| format!("END: {e}"))? }

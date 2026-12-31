@@ -8,9 +8,11 @@ import os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
 TOP = pathlib.Path(__file__).resolve().parents[2]
 PLACE, FOLDER, LARGE, TRIAL, HISTORY = "local/src/place.rs", "app/src/folder.rs", "local/src/large.rs", "app/src/folder/trial.rs", "local/src/history.rs"
+REPOS, STATE, LANDING, HELD, OBJECTS, FETCH = "app/src/folder/repos.rs", *(f"local/src/git/{f}.rs" for f in ["state", "landing", "held", "objects", "fetch"])
 # Name, how it was found the first time, and in which file what stands instead of what.
 ALL = [
     ("folder-gone", "by accident: the deletion of the whole folder was sent", [(PLACE, "            Ok(id) if id == self.id => Ok(()),", "            _ => Ok(()),")]),
+    ("asked-of-one-that-failed", "simulator: a file waits for ever if the other laptop just failed when it was asked", [(REPOS, "self.out.extend(out.into_iter().map(Talk::Repo));", "if self.on.is_some() {\n            self.out.extend(out.into_iter().map(Talk::Repo))\n        }")]),
     ("one-shut-folder", "by accident: a file that cannot be read stops the whole folder", [(PLACE, "            (Err(e), At::Live(path)) if e.one_file => self", "            (Err(e), At::Live(path)) if false && e.one_file => self")]),
     ("packs-gone", "two real Windows machines: Syncia's own folder was deleted while it ran, and Windows let go of all but the records", [(PLACE, "|_| whole && !another", "|_| !another")]),
     ("elsewhere-is-gone", "by reading: a folder that is a link now, or on another disk", [("local/src/files/linux.rs", "_ if leaves(", "_ if false && leaves("), ("local/src/files/windows.rs", "!= 0 => return Err(Error::elsewhere()),", "!= 0 => return Ok(None),"), ("local/src/files/windows.rs", "        Err(Error::elsewhere())\n    }", "        Ok(None)\n    }")]),
@@ -18,7 +20,7 @@ ALL = [
     ("same-time", "by accident: two saves within one tick of the clock", [(PLACE, "(self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig)", "Some(sig)")]),
     ("future-date", "two real Windows machines after a wrong clock: a file with a date in the future is never done", [(PLACE, "(self.fine || self.clock.apart(sig.modified)? && self.clock.apart(sig.changed)?).then_some(sig)", "(self.fine || sig.modified.max(sig.changed) < self.clock.now()?).then_some(sig)")]),
     ("not-watched-again", "by accident: a folder that can be read again is not looked at", [(PLACE, "marks.names.extend(std::mem::take(&mut self.root.unread).into_iter().map(|name| (name, true)));", "")]),
-    ("list-too-early", "by accident: lines that leave the list while changes wait", [(PLACE, "self.stale || self.rules.len() > 1 && looked &&", "self.stale || self.rules.len() > 1 ||")]),
+    ("list-too-early", "by accident: lines that leave the list while changes wait", [(PLACE, "self.stale || self.mixed()? || self.rules.len() > 1 && looked &&", "self.stale || self.rules.len() > 1 ||")]),
     ("flush-nothing", "simulator", [("local/src/records.rs", "randomblob(16)", "1")]),
     ("one-bad-read", "simulator: one page that cannot be read just now, and a good database was thrown away", [("local/src/records.rs", 'if found.contains("get the page")', 'if false && found.contains("get the page")'), ("local/src/records.rs", '|| found.contains("failed to get")', "")]),
     ("busy-round", "simulator", [(FOLDER, "        if self.running {\n            return [t.reopen, t.walk]", "        if false {\n            return [t.reopen, t.walk]")]),
@@ -36,7 +38,7 @@ ALL = [
     ("question-for-shut-folder", "simulator", [("core/src/land.rs", "return Ok(if here == slot.base { Swap::Busy } else { Swap::Edited });", "let _ = here;\n                    return Ok(Swap::Edited);")]),
     # Not here: a large file that was received wrong is asked for again at once and not after 30 s. That ends by itself, because
     # the sender hears of every change of its file, so the second try is right.
-    ("other-folder-recorded", "simulator", [(PLACE, "self.still_there().and_then(|_| self.records.commit(change))", "self.records.commit(change)")]),
+    ("other-folder-recorded", "simulator", [(PLACE, "noted.and_then(|_| self.still_there()).and_then(|_| self.records.commit(change))", "noted.and_then(|_| self.records.commit(change))")]),
     ("rounds-while-in-use", "simulator", [(FOLDER, "!place.untold(None).is_empty() || place.open_rows() != self.left;", "news(place) || place.open_rows() != self.left;")]),
     ("unread-after-cut", "simulator", [(PLACE, "if let (true, At::Live(path), Err(e)) = (self.crashed, at, &r)", "if let (true, At::Live(path), Err(e)) = (false, at, &r)")]),
     ("closed-then-cut", "simulator", [(PLACE, "            self.root.also(path.bytes())\n", "            let _ = path;\n")]),

@@ -1,0 +1,493 @@
+//! A small git on the simulated laptops. It writes the same files as the real one, in the same order and with the same locks, and
+//! between any two of its steps Syncia may do something. It knows nothing of how Syncia reads them.
+use crate::{judge::Files, program::{BESIDE, ROOT}, world::{files_if, short, Name, AWAY, OTHER}};
+use serde::{Deserialize, Serialize};
+use sim_os::kernel::{self, computer, Code, Computer, What, TOP};
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet, HashMap}, io::{Read, Write}, rc::Rc};
+
+/// A repository can have one of these names. Files below them are not judged one by one: all of it together is one version.
+pub const REPOS: [&str; 2] = ["r", "s"];
+pub fn covered(path: &str) -> bool { REPOS.iter().any(|r| path.strip_prefix(r).is_some_and(|p| p.starts_with('/'))) && !path.contains("/.git") }
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(bound(deserialize = "'de: 'static"))]
+pub enum Do {
+    Init,
+    Add(Name),
+    /// What was added, or everything.
+    Commit { all: bool },
+    /// Opens this branch. If there is none, it begins here.
+    Switch(Name),
+    /// What Syncia shows of the other laptop, into the open branch. If both changed a file, ours stays.
+    Merge,
+    /// The branch is deleted.
+    Drop(Name),
+    /// The last commit of the open branch is given up.
+    Back,
+    /// All objects go into one pack, and all branches into one file.
+    Pack,
+}
+
+type Id = [u8; 20];
+fn hex(id: &Id) -> String { id.iter().map(|b| format!("{b:02x}")).collect() }
+fn parse(text: &str) -> Option<Id> { let t = text.trim(); (t.len() == 40).then(|| { let mut id = [0; 20]; for i in 0..20 { id[i] = u8::from_str_radix(t.get(2 * i..2 * i + 2)?, 16).ok()? } Some(id) }).flatten() }
+fn sha(bytes: &[u8]) -> Id { let mut s = sha1_smol::Sha1::new(); s.update(bytes); s.digest().bytes() }
+fn zip(bytes: &[u8]) -> Vec<u8> { let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::fast()); z.write_all(bytes).unwrap(); z.finish().unwrap() }
+fn unzip(bytes: &[u8]) -> Option<Vec<u8>> { let mut out = vec![]; flate2::read::ZlibDecoder::new(bytes).read_to_end(&mut out).ok()?; Some(out) }
+type Object = (&'static str, Vec<u8>);
+fn full(o: &Object) -> Vec<u8> { [format!("{} {}\0", o.0, o.1.len()).as_bytes(), &o.1].concat() }
+fn id_of(o: &Object) -> Id { sha(&full(o)) }
+fn kind(name: &str) -> Option<&'static str> { ["commit", "tree", "blob"].into_iter().find(|k| *k == name) }
+
+/// Path below the working directory: whether it may be run, and its content.
+type Entries = BTreeMap<String, (bool, Id)>;
+
+fn index_bytes(all: &Entries) -> Vec<u8> {
+    let mut out = [&b"DIRC"[..], &2u32.to_be_bytes(), &(all.len() as u32).to_be_bytes()].concat();
+    for (path, (run, id)) in all {
+        let mut e = vec![0; 24];
+        e.extend((if *run { 0o100755u32 } else { 0o100644 }).to_be_bytes());
+        e.extend([0; 12]);
+        e.extend(id);
+        e.extend((path.len() as u16).to_be_bytes());
+        e.extend(path.as_bytes());
+        e.extend(vec![0; 8 - e.len() % 8]);
+        out.extend(e)
+    }
+    let sum = sha(&out);
+    out.extend(sum);
+    out
+}
+fn read_index(bytes: &[u8]) -> Option<Entries> {
+    let (body, sum) = bytes.split_at_checked(bytes.len().checked_sub(20)?)?;
+    if sha(body) != sum || body.get(..8)? != b"DIRC\0\0\0\x02" { return None }
+    let mut out = Entries::new();
+    let mut at = 12;
+    for _ in 0..u32::from_be_bytes(body[8..12].try_into().unwrap()) {
+        let e = &body[at..];
+        let mode = u32::from_be_bytes(e.get(24..28)?.try_into().ok()?);
+        let len = (u16::from_be_bytes(e.get(60..62)?.try_into().ok()?) & 0xfff) as usize;
+        out.insert(String::from_utf8_lossy(e.get(62..62 + len)?).into_owned(), (mode & 0o100 != 0, e[40..60].try_into().unwrap()));
+        at += (62 + len) / 8 * 8 + 8
+    }
+    Some(out)
+}
+fn tree_of(all: &Entries, out: &mut Vec<Object>) -> Id {
+    let mut names: BTreeMap<String, (&str, Id)> = BTreeMap::new();
+    let mut dirs: BTreeMap<&str, Entries> = BTreeMap::new();
+    for (path, e) in all { match path.split_once('/') { Some((d, rest)) => { dirs.entry(d).or_default().insert(rest.into(), *e); } None => { names.insert(path.clone(), (if e.0 { "100755" } else { "100644" }, e.1)); } } }
+    for (d, below) in dirs { names.insert(format!("{d}/"), ("40000", tree_of(&below, out))); }
+    let body = names.iter().flat_map(|(n, (mode, id))| [format!("{mode} {}\0", n.trim_end_matches('/')).as_bytes(), id].concat()).collect();
+    out.push(("tree", body));
+    id_of(out.last().unwrap())
+}
+
+/// A repository as it is on a laptop now.
+struct Repo<'a> { c: &'a Computer, top: u64, git: u64, packs: Vec<BTreeMap<Id, Object>> }
+thread_local! {
+    /// Packs and loose objects that were read before, by all their bytes.
+    static READ: RefCell<HashMap<u64, Rc<BTreeMap<Id, Object>>>> = RefCell::default();
+    /// Every state of a repository that was seen, by the text that stands for it.
+    static STATES: RefCell<HashMap<String, Rc<State>>> = RefCell::default();
+}
+fn number(bytes: &[u8]) -> u64 { use std::hash::{DefaultHasher, Hasher}; let mut h = DefaultHasher::new(); h.write(bytes); h.finish() }
+/// Nothing if it is damaged.
+fn loose(bytes: &[u8]) -> Rc<BTreeMap<Id, Object>> {
+    remembered(bytes, || { let all = unzip(bytes)?; let end = all.iter().position(|b| *b == 0)?; let head = std::str::from_utf8(&all[..end]).ok()?; let (k, len) = head.split_once(' ')?; let o = (kind(k)?, all[end + 1..].to_vec()); (len.parse() == Ok(o.1.len())).then(|| [(sha(&all), o)].into()) })
+}
+fn remembered(bytes: &[u8], read: impl FnOnce() -> Option<BTreeMap<Id, Object>>) -> Rc<BTreeMap<Id, Object>> {
+    let n = number(bytes);
+    if let Some(known) = READ.with_borrow(|r| r.get(&n).cloned()) { return known }
+    let new = Rc::new(read().unwrap_or_default());
+    READ.with_borrow_mut(|r| { if r.len() > 5000 { r.clear() } r.insert(n, new.clone()) });
+    new
+}
+fn pack_bytes(all: &BTreeMap<Id, Object>) -> (Vec<u8>, Vec<u8>, String) {
+    let mut pack = [&b"PACK"[..], &2u32.to_be_bytes(), &(all.len() as u32).to_be_bytes()].concat();
+    let mut places = vec![];
+    for (id, (k, body)) in all {
+        let at = pack.len();
+        let mut n = body.len();
+        let mut byte = (match *k { "commit" => 1u8, "tree" => 2, _ => 3 }) << 4 | (n & 15) as u8;
+        n >>= 4;
+        while n > 0 { pack.push(byte | 128); byte = (n & 127) as u8; n >>= 7 }
+        pack.push(byte);
+        pack.extend(zip(body));
+        let mut crc = flate2::Crc::new();
+        crc.update(&pack[at..]);
+        places.push((id, at as u32, crc.sum()))
+    }
+    let sum = sha(&pack);
+    pack.extend(sum);
+    let mut idx = b"\xfftOc\0\0\0\x02".to_vec();
+    for first in 0..=255u8 { idx.extend((places.iter().filter(|p| p.0[0] <= first).count() as u32).to_be_bytes()) }
+    places.iter().for_each(|p| idx.extend(p.0));
+    places.iter().for_each(|p| idx.extend(p.2.to_be_bytes()));
+    places.iter().for_each(|p| idx.extend(p.1.to_be_bytes()));
+    idx.extend(sum);
+    let end = sha(&idx);
+    idx.extend(end);
+    (pack, idx, hex(&sum))
+}
+fn read_pack(pack: &[u8]) -> Rc<BTreeMap<Id, Object>> {
+    remembered(pack, || {
+        let (body, sum) = pack.split_at_checked(pack.len().checked_sub(20)?)?;
+        if sha(body) != sum { return None }
+        let (mut out, mut at) = (BTreeMap::new(), 12);
+        while at < body.len() {
+            let k = [None, Some("commit"), Some("tree"), Some("blob")].get((body[at] >> 4 & 7) as usize).copied().flatten()?;
+            while body[at] & 128 != 0 { at += 1 }
+            at += 1;
+            let mut z = flate2::bufread::ZlibDecoder::new(&body[at..]);
+            let mut o = vec![];
+            z.read_to_end(&mut o).ok()?;
+            at += z.total_in() as usize;
+            out.insert(id_of(&(k, o.clone())), (k, o));
+        }
+        Some(out)
+    })
+}
+impl<'a> Repo<'a> {
+    /// `top`: from the top of the disk.
+    fn new(c: &'a Computer, top: &str) -> Option<Repo<'a>> { let top = c.find(TOP, top.as_bytes(), true).ok()?; Repo::at(c, top, c.child(top, b".git").ok()?) }
+    fn at(c: &'a Computer, top: u64, git: u64) -> Option<Repo<'a>> {
+        c.dir(git).ok()?;
+        let mut r = Repo { c, top, git, packs: vec![] };
+        for name in r.names("objects/pack") { if let Some(idx) = name.strip_suffix(".pack").and_then(|n| r.file(&format!("objects/pack/{n}.idx"))) { if idx.len() < 1072 || sha(&idx[..idx.len() - 20]) != idx[idx.len() - 20..] { continue } let pack = r.file(&format!("objects/pack/{name}")).unwrap(); r.packs.push((*read_pack(&pack)).clone()) } }
+        Some(r)
+    }
+    fn names(&self, dir: &str) -> Vec<String> { self.c.find(self.git, dir.as_bytes(), true).ok().and_then(|d| self.c.dir(d).ok()).map_or(vec![], |d| d.keys().map(|n| String::from_utf8_lossy(n).into_owned()).collect()) }
+    fn file(&self, name: &str) -> Option<Vec<u8>> { let n = self.c.find(self.git, name.as_bytes(), true).ok()?; matches!(self.c.node(n).what, What::File(_)).then(|| self.c.bytes(n).to_vec()) }
+    fn text(&self, name: &str) -> Option<String> { Some(String::from_utf8_lossy(&self.file(name)?).trim().into()) }
+    fn head(&self) -> Option<String> { self.text("HEAD") }
+    fn branch(&self) -> Option<String> { self.head()?.strip_prefix("ref: ").map(String::from) }
+    fn refs(&self) -> BTreeMap<String, String> {
+        let mut out: BTreeMap<String, String> = self.text("packed-refs").iter().flat_map(|t| t.lines()).filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once(' ')).map(|(id, name)| (name.into(), id.into())).collect();
+        let mut left = vec!["refs".to_string()];
+        while let Some(d) = left.pop() { for n in self.names(&d) { let at = format!("{d}/{n}"); match self.text(&at) { Some(_) if n.ends_with(".lock") => {} Some(t) => { out.insert(at, t); } None => left.push(at) } } }
+        out
+    }
+    fn tip(&self) -> Option<Id> { match self.branch() { Some(b) => parse(self.refs().get(&b)?), None => parse(&self.head()?) } }
+    fn index(&self) -> Option<Entries> { self.file("index").map_or(Some(Entries::new()), |b| read_index(&b)) }
+    fn object(&self, id: &Id) -> Option<Object> {
+        let h = hex(id);
+        self.file(&format!("objects/{}/{}", &h[..2], &h[2..])).and_then(|b| loose(&b).get(id).cloned()).or_else(|| self.packs.iter().find_map(|p| p.get(id).cloned()))
+    }
+    fn commit(&self, id: &Id) -> Option<(Id, Vec<Id>)> {
+        let (k, body) = self.object(id)?;
+        let text = String::from_utf8_lossy(&body).into_owned();
+        (k == "commit").then_some(())?;
+        Some((parse(text.lines().next()?.strip_prefix("tree ")?)?, text.lines().filter_map(|l| parse(l.strip_prefix("parent ")?)).collect()))
+    }
+    fn files_of(&self, tree: &Id) -> Option<Entries> {
+        let (k, body) = self.object(tree)?;
+        (k == "tree").then_some(())?;
+        let (mut out, mut rest) = (Entries::new(), &body[..]);
+        while !rest.is_empty() {
+            let end = rest.iter().position(|b| *b == 0)?;
+            let (mode, name) = std::str::from_utf8(&rest[..end]).ok()?.split_once(' ')?;
+            let id: Id = rest.get(end + 1..end + 21)?.try_into().ok()?;
+            if mode == "40000" { for (p, e) in self.files_of(&id)? { out.insert(format!("{name}/{p}"), e); } } else { out.insert(name.into(), (mode == "100755", id)); }
+            rest = &rest[end + 21..]
+        }
+        Some(out)
+    }
+    fn committed(&self, id: Option<Id>) -> Option<Entries> { id.map_or(Some(Entries::new()), |id| self.files_of(&self.commit(&id)?.0)) }
+    /// The commit, and all before it.
+    fn before(&self, from: Id) -> BTreeSet<Id> { let (mut out, mut left) = (BTreeSet::new(), vec![from]); while let Some(id) = left.pop() { if out.insert(id) { left.extend(self.commit(&id).into_iter().flat_map(|c| c.1)) } } out }
+    /// Every file of the person's, as git would add it.
+    fn work(&self) -> BTreeMap<String, (bool, Vec<u8>)> {
+        let (mut out, mut left) = (BTreeMap::new(), vec![(String::new(), self.top)]);
+        while let Some((at, d)) = left.pop() { for (name, &n) in self.c.dir(d).into_iter().flatten() {
+            let path = format!("{at}{}", String::from_utf8_lossy(name));
+            if path == ".git" || path.ends_with("~.swp") { continue }
+            match &self.c.node(n).what { What::Dir(_) => left.push((path + "/", n)), What::File(_) => { out.insert(path, (!self.c.windows && self.c.node(n).mode & 0o100 != 0, self.c.bytes(n).to_vec())); } What::Link(_) => {} }
+        } }
+        out
+    }
+    /// Why git could not work with it.
+    fn trouble(&self) -> Option<String> {
+        if self.index().is_none() { return Some("its index is damaged".into()) }
+        for (_, (_, id)) in self.index().unwrap() { if self.object(&id).is_none() { return Some(format!("its index has {}, which is not there", hex(&id))) } }
+        for (name, id) in self.refs() {
+            let Some(id) = parse(&id) else { return Some(format!("{name} is {id:?}")) };
+            for id in self.before(id) { let Some((tree, _)) = self.commit(&id) else { return Some(format!("{name} needs the commit {}, which is not there", hex(&id))) }; let Some(files) = self.files_of(&tree) else { return Some(format!("a folder of the commit {} is not there", hex(&id))) }; for (path, (_, blob)) in files { if self.object(&blob).is_none() { return Some(format!("{path} of the commit {} is not there", hex(&id))) } } }
+        }
+        None
+    }
+}
+
+/// What one state of a repository consists of.
+struct State { tip: Option<Id>, staged: BTreeSet<Id>, files: BTreeSet<String>, clean: bool }
+/// The folder has a repository. `top`: the synced folder.
+fn repos(c: &Computer, top: &str) -> Vec<&'static str> { REPOS.into_iter().filter(|r| c.find(TOP, format!("{top}/{r}/.git/HEAD").as_bytes(), true).is_ok()).collect() }
+/// Each repository as one version, and each branch that is not open.
+pub fn versions(c: &Computer, top: &str) -> Files {
+    let mut out = Files::new();
+    for name in repos(c, top) {
+        let Some(r) = Repo::new(c, &format!("{top}/{name}")) else { continue };
+        let (branch, tip, index, work) = (r.branch(), r.tip(), r.index().unwrap_or_default(), r.work());
+        for (b, id) in r.refs() { if b.starts_with("refs/heads/") && Some(&b) != branch.as_ref() { out.insert(format!("{name}/.git/{b}"), id); } }
+        let texts: Vec<(&String, bool, String)> = work.iter().map(|(p, (run, b))| (p, *run, short(b))).collect();
+        let print = format!("{:?} {:?} {index:?} {texts:?}", r.head(), tip.map(|t| hex(&t)));
+        let print = format!("repo-{:016x}", number(print.as_bytes()));
+        STATES.with_borrow_mut(|s| { s.entry(print.clone()).or_insert_with(|| {
+            let now: Entries = work.iter().map(|(p, (run, b))| (p.clone(), (*run, id_of(&("blob", b.clone()))))).collect();
+            let clean = r.committed(tip).is_some_and(|c| c == index) && now == index;
+            Rc::new(State { tip, staged: index.values().map(|e| e.1).collect(), files: texts.iter().map(|t| t.2.clone()).collect(), clean })
+        }); });
+        out.insert(format!("{name}/.git"), print);
+    }
+    out
+}
+/// Every state that could be made again from what this laptop has, and every commit that a branch or the like still leads to.
+pub fn whole(c: &Computer) -> BTreeSet<String> {
+    if REPOS.iter().all(|r| STATES.with_borrow(|s| s.is_empty()) || c.find(TOP, format!("{ROOT}/{r}").as_bytes(), true).is_err()) && c.nodes.values().all(|n| !matches!(&n.what, What::Dir(d) if d.contains_key(&b".git"[..]))) { return BTreeSet::new() }
+    let mut texts: BTreeSet<String> = [ROOT, AWAY, OTHER].iter().flat_map(|t| files_if(c, t, |_| true)).chain(files_if(c, BESIDE, |p| ["history/", "work/", "large/"].iter().any(|d| p.starts_with(d)))).filter(|f| !f.0.contains("/.git/")).map(|f| f.1).collect();
+    let (mut commits, mut blobs) = (BTreeSet::new(), BTreeSet::new());
+    // Also in the history.
+    for n in c.nodes.values() { let What::Dir(d) = &n.what else { continue }; let Some(r) = d.get(&b".git"[..]).and_then(|&git| Repo::at(c, git, git)) else { continue };
+        for id in r.refs().values().filter_map(|t| parse(t)).chain(r.tip()) { for id in r.before(id) { if r.commit(&id).is_some_and(|x| r.files_of(&x.0).is_some_and(|f| f.values().all(|e| { let o = r.object(&e.1); if let Some(o) = &o { texts.insert(short(&o.1)); } o.is_some() }))) { commits.insert(id); } } }
+        for top in r.names("objects") { for name in r.names(&format!("objects/{top}")) { if let Some(id) = parse(&format!("{top}{name}")) { if let Some(o) = r.object(&id).filter(|o| o.0 == "blob") { texts.insert(short(&o.1)); blobs.insert(id); } } } }
+        for p in &r.packs { for (id, o) in p { if o.0 == "blob" { texts.insert(short(&o.1)); blobs.insert(*id); } } }
+    }
+    let mut out: BTreeSet<String> = STATES.with_borrow(|s| s.iter().filter(|(_, s)| s.tip.is_none_or(|t| commits.contains(&t)) && s.staged.is_subset(&blobs) && s.files.is_subset(&texts)).map(|x| x.0.clone()).collect());
+    out.extend(commits.iter().map(hex));
+    out
+}
+/// A state without anything that is not committed, on this commit.
+pub fn has(text: &str, commit: &str) -> bool { STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.clean && s.tip.is_some_and(|t| hex(&t) == commit))) }
+/// Git works with every repository, and no lock is left.
+pub fn check(l: usize) -> Result<(), String> {
+    computer(l, |c, _| {
+        for name in repos(c, ROOT) {
+            let r = Repo::new(c, &format!("{ROOT}/{name}")).unwrap();
+            if let Some(why) = r.trouble() { return Err(format!("TORN: the repository {name} on laptop {l}: {why}")) }
+            let mut left = vec![(String::new(), r.git)];
+            while let Some((at, d)) = left.pop() { for (n, &id) in c.dir(d).unwrap() { let path = format!("{at}/{}", String::from_utf8_lossy(n)); if path.ends_with(".lock") { return Err(format!("LOCKED: {name}/.git{path} on laptop {l} is {:?}", String::from_utf8_lossy(c.bytes(id)))) } if c.dir(id).is_ok() { left.push((path, id)) } } }
+        }
+        Ok(())
+    })
+}
+
+/// One command that runs. The laptop, and how far it is.
+pub struct Command { pub l: usize, pub repo: &'static str, what: Do, text: String, id: u32, at: Vec<Step>, begun: bool, tries: u32, index: Option<Entries>, new_index: Option<Entries>, /** The commit that was merged. */ pub merged: Option<String> }
+enum Step {
+    Lock,
+    /// What there is now, and what has to be done.
+    Plan,
+    Put(String, Vec<u8>),
+    Work(String, Option<(bool, Vec<u8>)>),
+    IndexLock,
+    /// Under its lock: only if it still is the first.
+    Point(String, Option<String>, Option<String>),
+    PointNow(String, Option<String>),
+    Index,
+    Remove(String),
+    /// It is in `packed-refs` now.
+    Prune(String, String),
+}
+/// A file of git's, on the disk when this returns.
+fn put(l: usize, path: &str, bytes: &[u8], over: bool, run: bool) -> Result<(), Code> {
+    let id = kernel::handle();
+    computer(l, |c, now| {
+        let (d, name) = path.rsplit_once('/').unwrap();
+        let d = crate::world::dir(c, d, now)?;
+        let node = match c.child(d, name.as_bytes()) { Ok(_) if !over => return Err(Code::Exists), Ok(n) => n, Err(Code::NoEntry) => c.add(d, name.as_bytes(), What::File(0), if run { 0o755 } else { 0o644 }, now)?, Err(e) => return Err(e) };
+        c.open(id, node, kernel::READ | kernel::WRITE, 7, false)?;
+        let r = c.set_len(id, 0, now).and_then(|_| c.write_at(id, 0, bytes, now));
+        c.flush(node, true, now);
+        c.close(id);
+        r
+    })
+}
+fn remove(l: usize, path: &str) -> Result<(), Code> { computer(l, |c, now| { let (d, name) = path.rsplit_once('/').unwrap(); let d = match c.find(TOP, d.as_bytes(), true) { Err(Code::NoEntry | Code::NoPath) => return Ok(()), d => d? }; match c.remove(d, name.as_bytes(), false, now) { Err(Code::NoEntry) => Ok(()), r => r } }) }
+fn rename(l: usize, from: &str, to: &str) -> Result<(), Code> { computer(l, |c, now| { let place = |c: &Computer, p: &str| -> Result<(u64, String), Code> { let (d, n) = p.rsplit_once('/').unwrap(); Ok((c.find(TOP, d.as_bytes(), true)?, n.into())) }; let (a, b) = (place(c, from)?, place(c, to)?); c.rename((a.0, a.1.as_bytes()), (b.0, b.1.as_bytes()), true, now)?; let n = c.find(TOP, to.as_bytes(), true)?; c.flush(n, true, now); Ok(()) }) }
+
+impl Command {
+    pub fn new(l: usize, repo: &'static str, what: Do, text: String) -> Result<Command, Code> {
+        let is = computer(l, |c, _| repos(c, ROOT).contains(&repo));
+        if is == (what == Do::Init) || what == Do::Init && computer(l, |c, _| REPOS.iter().any(|r| c.find(TOP, format!("{ROOT}/{r}").as_bytes(), true).is_ok()) && !repos(c, ROOT).is_empty()) { return Err(Code::Invalid) }
+        let at = match what { Do::Init | Do::Drop(_) | Do::Pack => vec![Step::Plan], _ => vec![Step::Plan, Step::Lock] };
+        let id = kernel::handle();
+        computer(l, |c, _| c.commands.push(id));
+        Ok(Command { l, repo, what, text, id, at, begun: false, tries: 0, index: None, new_index: None, merged: None })
+    }
+    fn git(&self, name: &str) -> String { format!("{ROOT}/{}/.git/{name}", self.repo) }
+    /// `Ok(false)`: it goes on. `Err`: git gives up and says why.
+    pub fn step(&mut self) -> Result<bool, String> {
+        // `git commit` reads the index before it takes the lock.
+        if !std::mem::replace(&mut self.begun, true) { if let Do::Commit { .. } = self.what { self.index = self.read(|r| r.index()).flatten() } return Ok(false) }
+        let Some(step) = self.at.pop() else { return Ok(true) };
+        // `at` is in reverse order: the last one comes first.
+        match self.take(&step) {
+            Ok(()) => Ok(self.at.is_empty()),
+            // On Windows somebody has the file open.
+            Err(Ok(Code::Sharing | Code::Again | Code::Access)) if self.tries < 200 => { self.tries += 1; self.at.push(step); Ok(false) }
+            Err(why) => Err(why.map_or_else(|e| e, |c| format!("{c:?}"))),
+        }
+    }
+    fn read<T>(&self, f: impl FnOnce(&Repo) -> T) -> Option<T> { computer(self.l, |c, _| Repo::new(c, &format!("{ROOT}/{}", self.repo)).map(|r| f(&r))) }
+    fn take(&mut self, step: &Step) -> Result<(), Result<Code, String>> {
+        let l = self.l;
+        let no = |why: &str| Err(Err(why.to_string()));
+        match step {
+            Step::Lock => put(l, &self.git("index.lock"), b"", false, false).map_err(|e| if e == Code::Exists { Err("index.lock is there".into()) } else { Ok(e) })?,
+            Step::Plan => return self.plan(),
+            Step::Put(name, bytes) => put(l, &self.git(name), bytes, true, false).map_err(Ok)?,
+            Step::Work(path, new) => { let at = format!("{ROOT}/{}/{path}", self.repo); remove(l, &at).map_err(Ok)?; if let Some((run, bytes)) = new { put(l, &at, bytes, true, *run).map_err(Ok)? } }
+            Step::IndexLock => put(l, &self.git("index.lock"), &index_bytes(self.new_index.as_ref().unwrap()), true, false).map_err(Ok)?,
+            Step::Point(name, old, new) => {
+                put(l, &self.git(&format!("{name}.lock")), new.as_deref().unwrap_or("").as_bytes(), false, false).map_err(|e| if e == Code::Exists { Err(format!("{name}.lock is there")) } else { Ok(e) })?;
+                let now = self.read(|r| if name == "HEAD" { r.head() } else { r.refs().remove(name) }).flatten();
+                if now != *old { let _ = remove(l, &self.git(&format!("{name}.lock"))); return no("the branch is not where it was") }
+                self.at.push(Step::PointNow(name.clone(), new.clone()))
+            }
+            Step::PointNow(name, new) => match new {
+                Some(_) => rename(l, &self.git(&format!("{name}.lock")), &self.git(name)).map_err(Ok)?,
+                None => {
+                    if let Some(t) = self.read(|r| r.text("packed-refs")).flatten() { let left: String = t.lines().filter(|l| l.split_once(' ').is_none_or(|x| x.1 != name)).map(|l| format!("{l}\n")).collect(); put(l, &self.git("packed-refs.lock"), left.as_bytes(), true, false).map_err(Ok)?; rename(l, &self.git("packed-refs.lock"), &self.git("packed-refs")).map_err(Ok)? }
+                    remove(l, &self.git(name)).map_err(Ok)?;
+                    remove(l, &self.git(&format!("{name}.lock"))).map_err(Ok)?
+                }
+            },
+            Step::Index => {
+                let now = self.read(|r| r.index()).flatten();
+                if now != self.index { return no("OVERWRITTEN") }
+                rename(l, &self.git("index.lock"), &self.git("index")).map_err(Ok)?
+            }
+            Step::Remove(name) => remove(l, &self.git(name)).map_err(Ok)?,
+            Step::Prune(name, id) => if self.read(|r| r.text(name)).flatten().as_ref() == Some(id) && self.read(|r| r.file(&format!("{name}.lock"))).flatten().is_none() { remove(l, &self.git(name)).map_err(Ok)? },
+        }
+        Ok(())
+    }
+    fn plan(&mut self) -> Result<(), Result<Code, String>> {
+        let no = |why: &str| Err(Err(why.to_string()));
+        if self.what == Do::Init {
+            self.at = vec![Step::Point("HEAD".into(), None, Some("ref: refs/heads/main".into())), Step::Put("config".into(), b"[core]\n\trepositoryformatversion = 0\n\tbare = false\n".to_vec()), Step::Remove("objects/info/x".into()), Step::Put("objects/info/x".into(), vec![]), Step::Remove("refs/heads/x".into()), Step::Put("refs/heads/x".into(), vec![])];
+            return Ok(());
+        }
+        let early = matches!(self.what, Do::Commit { .. });
+        let (l, what, text, repo) = (self.l, self.what.clone(), self.text.clone(), self.repo);
+        let index = self.index.clone();
+        let r = computer(l, |c, _| -> Result<_, String> {
+            let r = Repo::new(c, &format!("{ROOT}/{repo}")).ok_or("no repository")?;
+            let index = if early { index } else { r.index() }.ok_or("the index is damaged")?;
+            let work = r.work();
+            let now: Entries = work.iter().map(|(p, (run, b))| (p.clone(), (*run, id_of(&("blob", b.clone()))))).collect();
+            let (branch, tip, refs) = (r.branch(), r.tip(), r.refs());
+            let last = r.committed(tip).ok_or("a commit is damaged")?;
+            let clean = last == index && now == index;
+            let show = |id: Id| Some(hex(&id));
+            let commit = |tree: Id, parents: &[Id]| -> Object { ("commit", format!("tree {}\n{}author {l} <x> 1800000000 +0000\ncommitter {l} <x> 1800000000 +0000\n\n{text}\n", hex(&tree), parents.iter().map(|p| format!("parent {}\n", hex(p))).collect::<String>()).into_bytes()) };
+            let object = |o: &Object| { let h = hex(&id_of(o)); Step::Put(format!("objects/{}/{}", &h[..2], &h[2..]), zip(&full(o))) };
+            // From what is open now to another state: objects, files, the index, and what points to a commit.
+            let go = |to: &Entries, new: &[Object]| -> Result<Vec<Step>, String> {
+                let mut steps: Vec<Step> = new.iter().map(object).collect();
+                let blob = |id: &Id| new.iter().find(|o| id_of(o) == *id).cloned().or_else(|| r.object(id)).ok_or("a file is damaged");
+                for p in now.keys().filter(|p| !to.contains_key(*p)) { steps.push(Step::Work(p.clone(), None)) }
+                for (p, e) in to { if now.get(p) != Some(e) { steps.push(Step::Work(p.clone(), Some((e.0, blob(&e.1)?.1)))) } }
+                Ok(steps)
+            };
+            let (mut steps, mut merged, mut to) = (vec![], None, None);
+            match &what {
+                Do::Init => unreachable!(),
+                Do::Add(p) => { let mut new = index.clone(); match work.get(*p) { Some((run, b)) => { let o = ("blob", b.clone()); new.insert(p.to_string(), (*run, id_of(&o))); steps.push(object(&o)) } None if index.contains_key(*p) => { new.remove(*p); } None => return Err("no such file".into()) } to = Some(new) }
+                Do::Commit { all } => {
+                    let new = if *all { now.clone() } else { index.clone() };
+                    if new == last { return Err("nothing to commit".into()) }
+                    if *all { steps.extend(work.values().map(|w| object(&("blob", w.1.clone())))) }
+                    let mut objects = vec![];
+                    let tree = tree_of(&new, &mut objects);
+                    objects.push(commit(tree, &tip.into_iter().collect::<Vec<_>>()));
+                    let id = id_of(objects.last().unwrap());
+                    steps.extend(objects.iter().map(object));
+                    steps.push(Step::IndexLock);
+                    steps.push(match &branch { Some(b) => Step::Point(b.clone(), tip.and_then(show), show(id)), None => Step::Point("HEAD".into(), r.head(), show(id)) });
+                    steps.push(Step::Index);
+                    return Ok((steps, index, new, None));
+                }
+                Do::Switch(b) => {
+                    let name = format!("refs/heads/{b}");
+                    let from = r.head();
+                    if Some(&name) == branch.as_ref() { return Err("it is open".into()) }
+                    match refs.get(&name).and_then(|t| parse(t)) {
+                        Some(id) => { if !clean { return Err("something is not committed".into()) } let new = r.committed(Some(id)).ok_or("a commit is damaged")?; steps = go(&new, &[])?; to = Some(new) }
+                        None => if let Some(t) = tip { steps.push(Step::Point(name.clone(), None, show(t))) },
+                    }
+                    let head = Step::Point("HEAD".into(), from, Some(format!("ref: {name}")));
+                    if to.is_some() { steps.extend([Step::IndexLock, Step::Index]) }
+                    steps.push(head);
+                    if to.is_none() { steps.push(Step::Remove("index.lock".into())); to = Some(index.clone()) }
+                    return Ok((steps, index, to.unwrap(), None));
+                }
+                Do::Merge => {
+                    let theirs = refs.iter().filter(|x| x.0.starts_with("refs/remotes/")).find_map(|x| parse(x.1)).ok_or("nothing to merge")?;
+                    if !clean { return Err("something is not committed".into()) }
+                    let (Some(tip), Some(branch)) = (tip, &branch) else { return Err("no branch, or no commit yet".into()) };
+                    if r.before(tip).contains(&theirs) { return Err("already up to date".into()) }
+                    let other = r.committed(Some(theirs)).ok_or("a commit is damaged")?;
+                    let ours = r.before(tip);
+                    let (new, id, mut objects) = if r.before(theirs).contains(&tip) { (other, theirs, vec![]) } else {
+                        // The newest one that both have. Any will do.
+                        let base = r.before(theirs).into_iter().filter(|b| ours.contains(b)).max_by_key(|b| r.before(*b).len());
+                        let base = r.committed(base).ok_or("a commit is damaged")?;
+                        let mut new = index.clone();
+                        for p in other.keys().chain(base.keys()) { if index.get(p) == base.get(p) { match other.get(p) { Some(e) => new.insert(p.clone(), *e), None => new.remove(p) }; } }
+                        let mut objects = vec![];
+                        let tree = tree_of(&new, &mut objects);
+                        objects.push(commit(tree, &[tip, theirs]));
+                        (new, id_of(objects.last().unwrap()), objects)
+                    };
+                    let work = go(&new, &[])?;
+                    steps = objects.drain(..).map(|o| object(&o)).collect();
+                    steps.extend(work);
+                    steps.extend([Step::IndexLock, Step::Index, Step::Point(branch.clone(), show(tip), show(id))]);
+                    merged = show(theirs);
+                    return Ok((steps, index, new, merged));
+                }
+                Do::Back => {
+                    let (Some(t), Some(b)) = (tip, &branch) else { return Err("no commit".into()) };
+                    let before = *r.commit(&t).ok_or("a commit is damaged")?.1.first().ok_or("it is the first")?;
+                    let new = r.committed(Some(before)).ok_or("a commit is damaged")?;
+                    steps = go(&new, &[])?;
+                    steps.extend([Step::IndexLock, Step::Index, Step::Point(b.clone(), show(t), show(before))]);
+                    to = Some(new);
+                    return Ok((steps, index, to.unwrap(), None));
+                }
+                Do::Drop(b) => { let name = format!("refs/heads/{b}"); if Some(&name) == branch.as_ref() { return Err("it is open".into()) } let old = refs.get(&name).ok_or("no such branch")?; steps.push(Step::Point(name, Some(old.clone()), None)); return Ok((steps, index.clone(), index, None)) }
+                Do::Pack => {
+                    let mut all = BTreeMap::new();
+                    for id in refs.values().filter_map(|t| parse(t)).chain(tip).flat_map(|t| r.before(t)) { let o = r.object(&id).ok_or("a commit is damaged")?; all.insert(id, o); fn trees(r: &Repo, id: Id, all: &mut BTreeMap<Id, Object>) -> Option<()> { let o = r.object(&id)?; let mut rest = &o.1[..]; if o.0 == "tree" { while !rest.is_empty() { let end = rest.iter().position(|b| *b == 0)?; trees(r, rest[end + 1..end + 21].try_into().unwrap(), all)?; rest = &rest[end + 21..] } } all.insert(id, o); Some(()) } trees(&r, r.commit(&id).unwrap().0, &mut all).ok_or("an object is damaged")? }
+                    for e in index.values() { all.insert(e.1, r.object(&e.1).ok_or("a file is damaged")?); }
+                    if all.is_empty() { return Err("nothing to pack".into()) }
+                    let (pack, idx, name) = pack_bytes(&all);
+                    steps.extend([Step::Put(format!("objects/pack/pack-{name}.pack"), pack), Step::Put(format!("objects/pack/pack-{name}.idx"), idx)]);
+                    for id in all.keys() { let h = hex(id); steps.push(Step::Remove(format!("objects/{}/{}", &h[..2], &h[2..]))) }
+                    let lines: String = refs.iter().map(|(n, id)| format!("{id} {n}\n")).collect();
+                    steps.extend([Step::Point("packed-refs".into(), refs.get("packed-refs").cloned(), Some(format!("# pack-refs with: peeled fully-peeled sorted \n{lines}")))]);
+                    for (n, id) in &refs { steps.push(Step::Prune(n.clone(), id.clone())) }
+                    return Ok((steps, index.clone(), index, None));
+                }
+            }
+            steps.extend([Step::IndexLock, Step::Index]);
+            Ok((steps, index, to.unwrap(), merged))
+        });
+        match r {
+            Ok((mut steps, index, new, merged)) => { steps.reverse(); (self.at, self.index, self.new_index, self.merged) = (steps, Some(index), Some(new), merged); Ok(()) }
+            Err(e) => no(&e),
+        }
+    }
+    /// It ends, or gives up.
+    pub fn end(&mut self, well: bool) {
+        computer(self.l, |c, _| c.commands.retain(|x| *x != self.id));
+        if !well { let mine = computer(self.l, |c, _| c.find(TOP, self.git("index.lock").as_bytes(), true).is_ok_and(|n| c.bytes(n) != b"syncia\n")); if mine { let _ = remove(self.l, &self.git("index.lock")); } }
+    }
+}
+/// The power went while git was at work, and a person removes its locks, as git tells them to.
+pub fn unlock(l: usize) {
+    for name in computer(l, |c, _| repos(c, ROOT)) {
+        let locks: Vec<String> = computer(l, |c, _| { let (mut out, mut left) = (vec![], vec![(format!("{ROOT}/{name}/.git"), c.find(TOP, format!("{ROOT}/{name}/.git").as_bytes(), true).unwrap())]); while let Some((at, d)) = left.pop() { for (n, &id) in c.dir(d).unwrap() { let p = format!("{at}/{}", String::from_utf8_lossy(n)); if c.dir(id).is_ok() { left.push((p, id)) } else if p.ends_with(".lock") && c.bytes(id) != b"syncia\n" { out.push(p) } } } out });
+        for p in locks { let _ = remove(l, &p); }
+    }
+}

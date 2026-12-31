@@ -59,27 +59,34 @@ impl Folder {
             }
         }
     }
-    /// The other laptop asks. It always gets an answer.
-    pub(super) fn tell_repo(&mut self, talk: Repo) -> Res<()> {
-        let Some((place, _)) = &mut self.on else { return Ok(()) };
-        match talk {
+    /// The other laptop asks. It always gets an answer, or it would wait for ever.
+    pub(super) fn tell_repo(&mut self, ask: Repo) -> Res<()> {
+        let mut failed = Ok(());
+        let mut look = |f: &mut dyn FnMut(&mut Place) -> Result<(), syncia_local::Error>| match &mut self.on {
+            Some((place, _)) if failed.is_ok() => failed = check(f(place), &mut self.error),
+            _ => {}
+        };
+        let mut out = vec![];
+        match ask {
             Repo::AskObjects(repo) => {
-                let files = check(place.object_files(&repo), &mut self.error)?;
-                self.out.push(Talk::Repo(Repo::Objects(repo, files)))
+                let mut files = ObjectFiles::default();
+                look(&mut |place| Ok(files = place.object_files(&repo)?));
+                out.push(Repo::Objects(repo, files))
             }
-            Repo::AskWhole(wants) => {
-                for want in wants {
-                    let bytes = check(place.whole(&want), &mut self.error)?;
-                    self.out.push(Talk::Repo(Repo::Whole(want, bytes)))
-                }
-            }
+            Repo::AskWhole(wants) => for want in wants {
+                let mut bytes = None;
+                look(&mut |place| Ok(bytes = place.whole(&want)?));
+                out.push(Repo::Whole(want, bytes))
+            },
             Repo::AskState(path, version) => {
-                let state = check(place.state(&path, version), &mut self.error)?;
-                self.out.push(Talk::Repo(Repo::State(path, version, state)))
+                let mut state = None;
+                look(&mut |place| Ok(state = place.state(&path, version)?));
+                out.push(Repo::State(path, version, state))
             }
             _ => {}
         }
-        Ok(())
+        self.out.extend(out.into_iter().map(Talk::Repo));
+        failed
     }
     /// After a round. The other laptop's side of a question is fetched, so that git can merge it; and once that has been done,
     /// the question is over.

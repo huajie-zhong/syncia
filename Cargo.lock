@@ -6072,10 +6072,12 @@ dependencies = [
 name = "whole"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "mimalloc",
  "postcard",
  "ron",
  "serde",
+ "sha1_smol",
  "sim-folder-linux",
  "sim-folder-windows",
  "sim-local-linux",
