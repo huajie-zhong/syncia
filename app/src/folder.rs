@@ -199,6 +199,9 @@ impl Folder {
     /// When `Tick` is due.
     pub fn next(&self) -> Option<Time> {
         let t = &self.timers;
+        if self.on.is_none() {
+            return t.reopen // nothing else can be done, and what is due would be due for ever
+        }
         if self.running {
             return [t.reopen, t.walk].into_iter().flatten().min(); // `tick` leaves the others until the round has ended
         }

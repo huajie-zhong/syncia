@@ -24,7 +24,7 @@ struct World {
     lie: Option<Option<syncia_core::Version>>,
 }
 fn folder(root: &File, l: usize, large: u64) -> Folder {
-    let options = Options { packs: 1 << 20, large, patience: Duration::from_millis(100), pads: 2, log: 1 << 16, ..Options::default() };
+    let options = Options { packs: 1 << 20, large, patience: Duration::from_millis(100), pads: 2, log: 1 << 16, coarse: std::env::var("COARSE").is_ok(), ..Options::default() };
     Folder::new(root.into(), root.with_extension("side"), [Side::Leader, Side::Follower][l], options, || Box::new(|| ()))
 }
 impl World {
@@ -70,7 +70,12 @@ impl World {
     }
     fn wait(&mut self, time: Time) {
         let end = self.now + time;
+        let (mut turns, mut last) = (0, self.now);
         loop {
+            turns = if self.now == last { turns + 1 } else { 0 };
+            last = self.now;
+            let say = |f: &Folder| format!("{:?} {:?} {:?} next {:?}", f.state(), f.error, f.questions(), f.next());
+            assert!(turns < 20_000, "it does not end at {:?}: {} and {}", self.now, say(&self.folders[0]), say(&self.folders[1]));
             self.deliver(u64::MAX);
             let Some((at, l)) = (0..2).filter_map(|l| Some((self.folders[l].next()?, l))).min().filter(|x| x.0 <= end) else { break };
             self.now = self.now.max(at);

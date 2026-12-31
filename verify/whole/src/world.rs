@@ -428,7 +428,8 @@ impl Now {
         let after = computer(l, |c, _| git::versions(c, own_top(c)));
         let all: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
         for p in all { if before.get(p) != after.get(p) {
-            if gone && self.judge.racing(l, p) { self.judge.excuse(p) }
+            // Or Syncia just had it in pieces.
+            if gone && self.judge.racing(l, p) || !before.contains_key(p) && git::moving(l) { self.judge.excuse(p) }
             self.judge.act(l, p, before.get(p).map(|t| &t[..]), after.get(p).map(|t| &t[..]));
             if p.ends_with("/.git") && !after.contains_key(p) { self.judge.end(l, p) }
         } }

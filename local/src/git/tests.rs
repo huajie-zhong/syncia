@@ -123,7 +123,7 @@ fn ignored() {
         std::fs::write(x.join(at).join(".gitignore"), text).unwrap()
     }
     std::fs::write(x.join(".git/info/exclude"), "excluded\n!top\n").unwrap();
-    let mut mine = Ignored::new(b"excluded\n!top\n", false);
+    let mut mine = Ignored::new(b"excluded\n!top\n", cfg!(windows));
     for (at, text) in lists {
         mine.add(at.as_bytes(), text.as_bytes())
     }

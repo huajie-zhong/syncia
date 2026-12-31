@@ -79,7 +79,7 @@ impl Judge {
     pub fn act(&mut self, l: usize, path: &str, saw: Option<&str>, text: Option<&str>) {
         if crate::git::covered(path) {
             // Perhaps an ordinary file by now: the repository was deleted on the other laptop.
-            if let Some(saw) = saw { for (i, v) in self.all.iter_mut().enumerate() { if v.by == l && v.text.as_ref().is_some_and(|t| crate::git::with_file(t, saw)) { v.over = true; self.replaced[l].insert(i); } } }
+            if let Some(saw) = saw { for (i, v) in self.all.iter_mut().enumerate() { if v.by == l && v.text.as_ref().is_some_and(|t| crate::git::with_file(t, saw)) { v.over = true; self.replaced[l].insert(i); if crate::git::moving(l) { self.vague.insert(v.path.clone()); } } } }
             return
         }
         if self.unsure[l] { self.vague.insert(path.into()); }

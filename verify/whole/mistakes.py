@@ -76,6 +76,22 @@ ALL = [
     ("deletes-newer-ones", "planted: more old versions go than the person was told", [(HISTORY, "if *name <= *last_day && name != now {", "if true {")]),
     ("today-measured-once", "planted: Syncia does not see how much the old versions take", [(HISTORY, "_ if name == now => out.today = bytes(&at),\n                Some(&n) => drop(measured.insert(name, n)),", "Some(&n) => drop(measured.insert(name, n)),")]),
     ("named-but-dropped", "simulator, long run on GitHub", [("core/src/recover.rs", '!planted("unkept")', "false")]),
+    # Repositories. Their names begin with `git-`, and they are searched for with `repos`.
+    ("git-not-waited-for", "planted: `git commit` read the old index, and writes it after Syncia put the new one in place", [(LANDING, "        if landed {\n            wait_for_git(&self.path_of(dir))\n        }\n", "")]),
+    ("git-not-compared", "planted: what a person did since the last look is overwritten", [(LANDING, "if self.repos.get(dir).is_none_or(|r| r.bytes != was || r.trouble.is_some()) {", "let _ = was;\n            if false {")]),
+    ("git-lost-tip", "planted: commits that no branch has any more are not kept", [(LANDING, "                self.save_tip(dir, name, id)?\n            }\n        }\n        // First out", "            }\n        }\n        // First out")]),
+    ("git-packed-tip", "simulator: two commits of one day get the same name, if git packed the first one", [(LANDING, "match self.there(&at)?.or(there) {", "let _ = there;\n            match self.there(&at)? {")]),
+    ("git-gives-way", "simulator: a branch with a question vanishes", [(LANDING, "if row.open() && name.starts_with(b\"refs/heads/\")", "if false && row.open()")]),
+    ("git-more-branches", "simulator: a deletion takes branches that the other laptop never had", [(LANDING, "if what == Item::Checkout && self.has_more(dir, &bytes)? {", "if false {")]),
+    ("git-not-journaled", "planted: a landing that was interrupted stays half done", [(LANDING, "self.redo(slot, &journal)?", "{ let _ = &journal; }")]),
+    ("git-split", "simulator: branches are deleted before the question about their repository is answered", [(STATE, "if what != Item::Checkout && self.splits.contains_key(dir) {", "if false {")]),
+    ("git-before-watched", "simulator: a change between the first look and the start of the watch", [(PLACE, "        self.all = true;\n        self.touch_repos();", "        self.all = true;")]),
+    ("git-cut-then-merged", "simulator: what a power cut damaged ends a question by itself", [(PLACE, "let r = self.note_cut();", "let r = Ok(());")]),
+    ("git-chosen-for-ever", "simulator: both laptops chose their own, again and again", [(HELD, "if held.chosen == Some((here, there)) {", "if false {")]),
+    ("git-moot-question", "simulator: a question about a branch that the other laptop has open", [(HELD, "            if open {\n", "            if false && open {\n")]),
+    ("git-torn-after-cut", "simulator: a file that came whole is zeros after a power cut", [(PLACE, "crate::large::forget_torn(&place.beside)?", "")]),
+    ("git-old-lock", "simulator: a lock of Syncia stays, and git refuses to work", [(STATE, "let mine = self.is_mine(lock)?;", "let mine = false && self.is_mine(lock)?;")]),
+    ("git-had-it-before", "simulator: going back on purpose looks like a merge", [(HELD, "        if held.had_it {\n", "        if false {\n")]),
 ]
 
 def main():
@@ -121,15 +137,15 @@ def main():
                 continue
             start = time.time()
             for old in pathlib.Path(tempfile.gettempdir()).glob("whole-*.ron"):
-                if re.match(r"whole-(near|7|every|others)-", old.name):
+                if re.match(r"whole-(near|7|every|others|repos)-", old.name):
                     old.unlink()
-            for how in [["near", "1"], ["find", seconds]]:
+            for how in [["repos", seconds, "7"]] if name.startswith("git-") else [["near", "1"], ["find", seconds]]:
                 run = subprocess.run([copy / "target/release/whole", *how], cwd=copy, capture_output=True, text=True)
                 if run.returncode:
                     break
             here = False
             for new in pathlib.Path(tempfile.gettempdir()).glob("whole-*-*.ron"):
-                if run.returncode and re.match(r"whole-(near|7|every|others)-", new.name):
+                if run.returncode and re.match(r"whole-(near|7|every|others|repos)-", new.name):
                     shutil.copy2(new, copy / f"{name}.ron")
                     if subprocess.run([correct, "case", new], capture_output=True).returncode:
                         print(f"NOT THIS MISTAKE: {new.name} goes wrong without it too", flush=True)

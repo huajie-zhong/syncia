@@ -1,10 +1,10 @@
 //! Names that are never synced. They hold what programs make again by themselves, or belong to one laptop only.
-//! And the person's own list, `.synciaignore`. Not yet: what git tracks in spite of its name.
+//! And the person's own list, `.synciaignore`. What git tracks is synced in spite of its name (`git/state.rs`).
 
 const NAMES: &[&str] = &[
     "node_modules", "target", ".venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".nox", ".gradle", ".next", ".turbo",
     ".parcel-cache", ".DS_Store", "Thumbs.db", "desktop.ini", ".syncia", ".stfolder", ".stversions",
-    // Copying this file by file would mix two states of a repository.
+    // Copying this file by file would mix two states of a repository. `git/` takes care of it.
     ".git",
 ];
 
