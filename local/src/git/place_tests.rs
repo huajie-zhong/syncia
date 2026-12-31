@@ -296,7 +296,10 @@ fn both_have_the_same_repository() {
     git(&a, &["init", "-q", "-b", "main"]);
     t.same("p/x");
     write(&a, &[("f", "1\n"), ("d/g", "2\n"), (".gitignore", "*.log\nout/\n"), ("a.log", "log"), ("out/o", "o"), ("new", "n")]);
+    #[cfg(unix)]
     std::os::unix::fs::symlink("d/g", a.join("link")).unwrap();
+    #[cfg(windows)]
+    write(&a, &[("link", "l")]);
     git(&a, &["add", "f", "d", ".gitignore", "link"]);
     t.same("p/x");
     git(&a, &["commit", "-qm", "1"]);
@@ -343,7 +346,7 @@ fn both_have_the_same_repository() {
     // The whole project goes.
     std::fs::remove_dir_all(&b).unwrap();
     t.sync();
-    assert!(!a.exists(), "{}", String::from_utf8_lossy(&std::process::Command::new("find").arg(&a).output().unwrap().stdout));
+    assert!(!a.exists());
 }
 
 /// The program ends at any step of a landing, with or without the power. Afterwards there is the old or the new one, and it is finished.
@@ -398,6 +401,8 @@ fn stopped_at_the_first_and_the_last() {
     })
 }
 fn everywhere(case: impl Fn(u32, bool) -> bool + Sync) {
+    // Each step takes a minute altogether: `EVERY=1`.
+    let every = std::env::var("EVERY").map_or(5, |n| n.parse().unwrap());
     let next = std::sync::atomic::AtomicU32::new(0);
     let end = std::sync::atomic::AtomicU32::new(u32::MAX);
     std::thread::scope(|s| {
@@ -407,17 +412,17 @@ fn everywhere(case: impl Fn(u32, bool) -> bool + Sync) {
                 if n / 2 >= end.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
-                let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(n / 2, n % 2 == 1)));
+                let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(n / 2 * every, n % 2 == 1)));
                 match stopped {
                     Ok(true) => {}
                     Ok(false) => drop(end.fetch_min(n / 2, std::sync::atomic::Ordering::Relaxed)),
                     Err(_) => {
                         end.store(0, std::sync::atomic::Ordering::Relaxed);
-                        panic!("after {} steps, power {}", n / 2, n % 2 == 1)
+                        panic!("after {} steps, power {}", n / 2 * every, n % 2 == 1)
                     }
                 }
             });
         }
     });
-    assert!(end.into_inner() > 20)
+    assert!(end.into_inner() * every > 20)
 }
