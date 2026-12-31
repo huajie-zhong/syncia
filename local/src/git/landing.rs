@@ -755,6 +755,11 @@ impl Place {
             self.step()?;
             self.set_point(&p.path, p.new.as_deref())?
         }
+        // To git, such a folder alone is a rebase that goes on. It stays if something is in it.
+        let ended: std::collections::BTreeSet<&[u8]> = journal.points.iter().filter(|p| p.new.is_none()).filter_map(|p| Some(&p.path[..p.path.iter().rposition(|&b| b == b'/')?])).collect();
+        for dir in ended.into_iter().filter(|d| [&b"/rebase-merge"[..], b"/rebase-apply", b"/sequencer"].iter().any(|n| d.ends_with(n))) {
+            self.root.remove_dir(dir)?
+        }
         Ok(())
     }
     fn set_point(&mut self, at: &[u8], new: Option<&[u8]>) -> Result<()> {

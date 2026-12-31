@@ -164,10 +164,9 @@ impl Place {
         }
         Ok(out)
     }
-    /// Files in this folder are synced, as far as names say.
+    /// The checkout in this folder is synced, as far as names say.
     fn lists(&self, dir: &[u8]) -> bool {
-        let file = join(dir, b"x");
-        !crate::ignore::ignored_path(&file) && !self.rules_hide(&file)
+        !crate::ignore::ignored_path(dir) && !self.rules_hide(&join(dir, b".git"))
     }
     /// Another checkout here has this branch open. Then it is never moved: the next commit there would undo what came.
     pub(crate) fn elsewhere(&self, main: &[u8], dir: &[u8], branch: &[u8]) -> Option<String> {

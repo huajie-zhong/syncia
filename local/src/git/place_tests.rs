@@ -685,6 +685,8 @@ fn unusual_repositories() {
     git(&b, &["rebase", "--abort"]);
     assert_eq!(std::fs::read_to_string(b.join("other")).unwrap().trim_end(), "not committed");
     t.same("x");
+    // Git takes the folder alone for a rebase that goes on.
+    assert!(!a.join(".git/rebase-merge").exists());
     // Several commits that no branch has are picked, and the first one waits for a person.
     git(&a, &["reset", "-q", "--hard"]);
     git(&a, &["checkout", "-q", "--detach", "side"]);
@@ -728,6 +730,7 @@ fn unusual_repositories() {
     t.sync();
     assert_eq!(git(&c, &["rev-parse", "HEAD"]), git(&d, &["rev-parse", "HEAD"]));
     assert!(git(&c, &["for-each-ref", "refs/rewritten"]).is_empty());
+    assert!(!a.join(".git/worktrees/y/rebase-merge").exists());
     git(&c, &["bisect", "start", "HEAD", "HEAD~3"]);
     t.sync();
     assert!(git(&d, &["bisect", "log"]).contains("good:"));
@@ -736,6 +739,26 @@ fn unusual_repositories() {
     git(&c, &["bisect", "reset"]);
     t.sync();
     assert!(git(&d, &["for-each-ref", "refs/bisect"]).is_empty());
+}
+
+/// A line for one file says nothing about the checkouts that have such a file.
+#[test]
+fn a_list_and_a_worktree() {
+    let mut t = Two::new();
+    let [a, b] = [t.at(0, "x"), t.at(1, "x")];
+    std::fs::create_dir_all(&a).unwrap();
+    git(&a, &["init", "-q", "-b", "main"]);
+    write(&a, &[("f", "1\n")]);
+    git(&a, &["add", "."]);
+    git(&a, &["commit", "-qm", "1"]);
+    write(&t.at(0, ""), &[(".synciaignore", "x/x\ny/x\n")]);
+    git(&a, &["worktree", "add", "-q", "-b", "other", "../y"]);
+    t.sync();
+    t.sync();
+    write(&t.at(0, "y"), &[("f", "2\n")]);
+    t.sync();
+    assert_eq!(std::fs::read_to_string(t.at(1, "y/f")).unwrap().trim_end(), "2");
+    assert_eq!(git(&b, &["worktree", "list"]).lines().count(), 2);
 }
 
 /// The person's list hides what git does not track. That is not a deletion on the other laptop.
