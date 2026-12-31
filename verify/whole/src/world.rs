@@ -128,6 +128,7 @@ struct Now {
     touched: Option<String>,
     /// Commands of git that are not at their end.
     running: Vec<Command>,
+    pause: u32,
 }
 type Shared = Rc<RefCell<Now>>;
 
@@ -294,7 +295,7 @@ impl Now {
                 let repo = computer(l, |c, _| git::REPOS.into_iter().find(|r| c.find(TOP, format!("{ROOT}/{r}/.git/HEAD").as_bytes(), true).is_ok())).unwrap_or("r");
                 // The other laptop has it open, or had it when it heard last. It may come again from there.
                 if let Do::Drop(b) = &what { self.judge.excuse(&format!("{repo}/.git/refs/heads/{b}")) }
-                self.running.push(Command::new(l, repo, what, text)?);
+                self.running.push(Command::new(l, repo, what, text, if slow { self.pause } else { 0 })?);
                 if !slow { let i = self.running.len() - 1; while self.git(i) {} }
             }
             DeleteDir { l, p } => {
@@ -478,7 +479,7 @@ pub fn play(case: &Case, trace: bool, marks: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
     git::start();
     for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| { c.settle(); if marks { c.counted = c.find(TOP, ROOT.as_bytes(), true).ok() } }) }
-    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, left_at: 0, n: 0, held: vec![], aside: [""; 2], links: vec![], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], delete: [false; 2], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false, real: case.trial.then_some(0), touched: None, running: vec![] }));
+    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, left_at: 0, n: 0, held: vec![], aside: [""; 2], links: vec![], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], delete: [false; 2], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false, real: case.trial.then_some(0), touched: None, running: vec![], pause: [0, 0, 30, 150][case.seed as usize % 4] }));
     shared.borrow_mut().untouched(false);
     let hooked = shared.clone();
     kernel::hook(Some(Rc::new(move |m, name| {

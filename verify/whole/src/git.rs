@@ -296,7 +296,7 @@ pub fn check(l: usize) -> Result<(), String> {
 }
 
 /// One command that runs. The laptop, and how far it is.
-pub struct Command { pub l: usize, pub repo: &'static str, what: Do, text: String, id: u32, at: Vec<Step>, begun: bool, tries: u32, /** Its locks. */ locks: Vec<String>, index: Option<Entries>, new_index: Option<Entries>, /** The commit that was merged, and into which branch. */ pub merged: Option<(String, String)> }
+pub struct Command { pub l: usize, pub repo: &'static str, what: Do, text: String, id: u32, at: Vec<Step>, /** For so many calls of Syncia it does nothing after its first look. */ wait: u32, begun: bool, tries: u32, /** Its locks. */ locks: Vec<String>, index: Option<Entries>, new_index: Option<Entries>, /** The commit that was merged, and into which branch. */ pub merged: Option<(String, String)> }
 enum Step {
     Lock,
     /// What there is now, and what has to be done.
@@ -330,19 +330,20 @@ fn remove(l: usize, path: &str) -> Result<(), Code> { computer(l, |c, now| { let
 fn rename(l: usize, from: &str, to: &str) -> Result<(), Code> { computer(l, |c, now| { let place = |c: &Computer, p: &str| -> Result<(u64, String), Code> { let (d, n) = p.rsplit_once('/').unwrap(); Ok((c.find(TOP, d.as_bytes(), true)?, n.into())) }; let (a, b) = (place(c, from)?, place(c, to)?); c.rename((a.0, a.1.as_bytes()), (b.0, b.1.as_bytes()), true, now)?; let n = c.find(TOP, to.as_bytes(), true)?; c.flush(n, true, now); Ok(()) }) }
 
 impl Command {
-    pub fn new(l: usize, repo: &'static str, what: Do, text: String) -> Result<Command, Code> {
+    pub fn new(l: usize, repo: &'static str, what: Do, text: String, wait: u32) -> Result<Command, Code> {
         let is = computer(l, |c, _| repos(c, ROOT).contains(&repo));
         if is == (what == Do::Init) || what == Do::Init && computer(l, |c, _| REPOS.iter().any(|r| c.find(TOP, format!("{ROOT}/{r}").as_bytes(), true).is_ok()) && !repos(c, ROOT).is_empty()) { return Err(Code::Invalid) }
         let at = match what { Do::Init | Do::Drop(_) | Do::Pack => vec![Step::Plan], _ => vec![Step::Plan, Step::Lock] };
         let id = kernel::handle();
         computer(l, |c, _| c.commands.push(id));
-        Ok(Command { l, repo, what, text, id, at, begun: false, tries: 0, locks: vec![], index: None, new_index: None, merged: None })
+        Ok(Command { l, repo, what, text, id, at, wait, begun: false, tries: 0, locks: vec![], index: None, new_index: None, merged: None })
     }
     fn git(&self, name: &str) -> String { format!("{ROOT}/{}/.git/{name}", self.repo) }
     /// `Ok(false)`: it goes on. `Err`: git gives up and says why.
     pub fn step(&mut self) -> Result<bool, String> {
         // `git commit` reads the index before it takes the lock.
         if !std::mem::replace(&mut self.begun, true) { if let Do::Commit { .. } = self.what { self.index = self.read(|r| r.index()).flatten() } return Ok(false) }
+        if self.wait > 0 { self.wait -= 1; return Ok(false) }
         let Some(step) = self.at.pop() else { return Ok(true) };
         // `at` is in reverse order: the last one comes first.
         match self.take(&step) {
