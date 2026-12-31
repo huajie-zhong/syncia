@@ -201,6 +201,12 @@ impl Records {
         t.commit()?;
         self.flush()
     }
+    /// Of every file, and of every past version.
+    pub fn all_paths(&self) -> Result<Vec<Vec<u8>>> {
+        let mut s = self.0.prepare("SELECT path FROM files UNION SELECT path FROM log WHERE path IS NOT NULL")?;
+        let rows = s.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
     pub fn commit(&mut self, change: Change) -> Result<()> {
         let head = postcard::to_stdvec(&change.head)?;
         let t = self.0.transaction()?;

@@ -3,5 +3,8 @@
 pub mod format;
 pub mod ignored;
 pub mod objects;
+pub mod state;
+#[cfg(test)]
+mod place_tests;
 #[cfg(test)]
 mod tests;

@@ -16,6 +16,20 @@ pub fn ignored_path(path: &[u8]) -> bool {
     path.split(|&b| b == b'/').any(ignored)
 }
 
+/// Changes of it are not even looked at. Git's own folder is watched, though not its objects.
+pub fn unwatched(path: &[u8]) -> bool {
+    let mut names = path.split(|&b| b == b'/');
+    if names.by_ref().take_while(|n| *n != b".git").any(ignored) {
+        return true;
+    }
+    match names.next() {
+        Some(b"objects" | b"hooks" | b"lfs" | b"modules" | b"worktrees" | b"fsmonitor--daemon") => true,
+        Some(b"logs") => path.ends_with(b"/logs/refs/stash") == false && !matches!(names.next(), None | Some(b"refs")),
+        Some(_) => path.ends_with(b".lock"),
+        None => false,
+    }
+}
+
 /// The person's list, in the top folder, and synced like any other file.
 pub const LIST: &[u8] = b".synciaignore";
 

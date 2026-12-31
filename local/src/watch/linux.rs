@@ -1,5 +1,5 @@
 use super::Marks;
-use crate::{ignore::ignored, os::{fs, rustix::{self, 
+use crate::{ignore::unwatched, os::{fs, rustix::{self, 
     event::{eventfd, poll, EventfdFlags, PollFd, PollFlags},
     fd::OwnedFd,
     fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags},
@@ -81,7 +81,7 @@ impl Source {
             for entry in entries {
                 let entry = entry?;
                 let name = entry.file_name().into_vec();
-                if entry.file_type().is_ok_and(|t| t.is_dir()) && !ignored(&name) {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) && !unwatched(&join(&dir, &name)) {
                     left.push(join(&dir, &name))
                 }
             }
@@ -135,10 +135,10 @@ impl Source {
                 continue;
             }
             let (Some(dir), Some(name)) = (self.names.get(&event.wd()), event.file_name()) else { continue };
-            if ignored(name.to_bytes()) {
+            let path = join(dir, name.to_bytes());
+            if unwatched(&path) {
                 continue;
             }
-            let path = join(dir, name.to_bytes());
             let mut moved = kind.intersects(ReadFlags::MOVED_FROM | ReadFlags::MOVED_TO | ReadFlags::CREATE | ReadFlags::DELETE);
             if kind.contains(ReadFlags::ISDIR) {
                 if kind.intersects(ReadFlags::MOVED_FROM | ReadFlags::DELETE) {

@@ -1,5 +1,6 @@
 //! One laptop: the synced folder and what Syncia keeps beside it.
 use crate::{
+    git::state::{item, Item, Repo},
     ignore::{Rules, LIST},
     files::{self, absolute, boot, flush_dir, prepare_program, Body, Clock, Kind, Lease, Renamed, Tree},
     os::{self, fs, thread, time::{Instant, SystemTime, UNIX_EPOCH}},
@@ -8,7 +9,7 @@ use crate::{
     watch::{Marks, Watch},
     Error, Result, WINDOWS,
 };
-use std::{cell::{Cell, RefCell}, collections::{BTreeSet, HashMap}, path::Path as File, time::Duration};
+use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet, HashMap}, path::Path as File, time::Duration};
 use syncia_core::{At, Body as _, Change, Changes, Disk, Engine, Env, Hash, Head, Id, LogOp, Moved, Pack, Past, Path, Put, Res, Row, Seen, Side, Sig, Stop, Store};
 
 #[derive(Clone, Copy, Debug)]
@@ -38,9 +39,9 @@ pub struct Place {
     pub(crate) side: Tree,
     watch: Option<Watch>,
     /// The next look is at everything.
-    all: bool,
+    pub(crate) all: bool,
     /// Files that differ from the records and were not looked at yet.
-    pending: BTreeSet<Path>,
+    pub(crate) pending: BTreeSet<Path>,
     /// The person's own list. What an earlier one ignored stays ignored until nothing else is open: `take_rules`.
     rules: Vec<Rules>,
     /// The list is another one now, so nothing is looked at until `take_rules`.
@@ -55,7 +56,7 @@ pub struct Place {
     packs: Packs,
     pub(crate) records: Records,
     pub(crate) options: Options,
-    crashed: bool,
+    pub(crate) crashed: bool,
     clock: Clock,
     /// The time of day when a file was last found settled.
     wall: Cell<SystemTime>,
@@ -70,6 +71,14 @@ pub struct Place {
     pub(crate) measured: crate::history::Measured,
     /// Files that could not be read or moved when Syncia last tried.
     pub(crate) denied: BTreeSet<Path>,
+    /// Every repository, by its folder.
+    pub(crate) repos: BTreeMap<Vec<u8>, Repo>,
+    /// Folders with a file `.git`: a worktree, or a submodule.
+    pub(crate) apart: BTreeSet<Vec<u8>>,
+    /// A repository is being looked into, so nothing else begins that.
+    pub(crate) gathering: bool,
+    /// Some files may belong to a repository now, or no longer.
+    pub(crate) mixed: Cell<bool>,
     /// Files of the other laptop that this system cannot have.
     pub(crate) impossible: BTreeSet<Path>,
     /// Large files in the slots of their batches.
@@ -173,7 +182,7 @@ impl Place {
         }
         let rules: Vec<Vec<u8>> = records.meta("rules")?.map_or(Ok(vec![]), |b| postcard::from_bytes(&b))?;
         let rules = rules.into_iter().map(Rules::new).collect();
-        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, error: RefCell::new(None), _alone: alone })
+        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), repos: BTreeMap::new(), apart: BTreeSet::new(), gathering: false, mixed: Cell::new(false), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, error: RefCell::new(None), _alone: alone })
     }
     /// From now on only what changes is looked at. `told` is called after every change, from another thread.
     pub fn watch(&mut self, told: impl Fn() + Send + 'static) -> Result<()> {
@@ -182,12 +191,26 @@ impl Place {
         Ok(())
     }
     /// This file is not synced, because the person's list says so.
-    pub(crate) fn hidden(&self, path: &[u8]) -> bool {
+    pub(crate) fn rules_hide(&self, path: &[u8]) -> bool {
         path != LIST && self.rules.iter().any(|r| r.ignored(path))
     }
+    /// The same, or it belongs to a repository.
+    pub(crate) fn hidden(&self, path: &[u8]) -> bool {
+        self.rules_hide(path) || self.covered(path)
+    }
+    /// Every file that is synced by itself, and what stands for repositories.
     pub(crate) fn list(&mut self, path: &[u8]) -> Result<Vec<Path>> {
-        let rules = &self.rules;
-        let mut all = self.root.list(path, |dir| rules.iter().any(|r| r.skipped(dir)))?;
+        let (rules, dirs) = (&self.rules, RefCell::new(vec![path.to_vec()]));
+        let mut all = self.root.list(path, |dir| {
+            let skip = rules.iter().any(|r| r.skipped(dir));
+            if !skip {
+                dirs.borrow_mut().push(dir.to_vec())
+            }
+            skip
+        })?;
+        self.find_repos(path, dirs.into_inner())?;
+        let items = self.repo_items(path)?;
+        all.extend(items);
         all.retain(|p| !self.hidden(p));
         Ok(all.iter().map(|p| Path::new(p)).collect())
     }
@@ -204,28 +227,35 @@ impl Place {
     /// that one may wait for this.
     pub fn new_rules(&self, left: &[(Path, Row)]) -> Result<bool> {
         let looked = !self.all && self.pending.is_empty();
-        Ok(self.stale || self.rules.len() > 1 && looked && left.iter().all(|r| r.0.bytes() != LIST) && self.records.open_rows()? == left)
+        Ok(self.stale || self.mixed()? || self.rules.len() > 1 && looked && left.iter().all(|r| r.0.bytes() != LIST) && self.records.open_rows()? == left)
+    }
+    /// A file with records of its own belongs to a repository now.
+    fn mixed(&self) -> Result<bool> {
+        let mixed = self.mixed.take() && self.records.rows()?.iter().any(|r| self.covered_now(r.0.bytes()));
+        self.mixed.set(mixed);
+        Ok(mixed)
     }
     /// Only between two rounds, when nothing is unfinished on disk. Files that are ignored from now on leave the
     /// records on this laptop, and nothing happens to them. Those that no longer are count as new on both laptops. As the
     /// other one may not know the last list, everything is compared then. That waits until every change that can be synced
     /// is synced, because such a comparison cannot tell a change from an old version.
     pub fn take_rules(&mut self) -> Result<()> {
+        let only_mixed = self.mixed.take() && !self.stale;
         let now = Rules::new(self.list_now()?.unwrap_or_else(|| self.rules.last().map_or(vec![], |r| r.text.clone())));
         let mut whole = false;
         let last = self.rules.last().map_or(&b""[..], |r| &r.text);
         if now.text != last {
             self.rules.retain(|old| !now.only_adds_to(old));
             self.rules.push(now)
-        } else if !self.stale {
+        } else if !self.stale && !only_mixed {
             self.rules.drain(..self.rules.len() - 1);
             whole = true
         }
         (self.stale, self.all) = (false, true);
         let texts: Vec<&[u8]> = self.rules.iter().map(|r| &r.text[..]).collect();
         let texts = postcard::to_stdvec(&texts)?;
-        let rules = &self.rules;
-        self.records.forget(|p| p != LIST && rules.iter().any(|r| r.ignored(p)), whole, &texts)
+        let gone: BTreeSet<Vec<u8>> = self.records.all_paths()?.into_iter().filter(|p| self.rules_hide(p) || self.covered_now(p)).collect();
+        self.records.forget(|p| gone.contains(p), whole, &texts)
     }
     /// Some files may have changed without a word so far. Worth another look in a while.
     pub fn unsure(&self) -> bool {
@@ -273,6 +303,9 @@ impl Place {
         }
         self.flush_files()?;
         self.still_there()?; // or nothing of it was flushed
+        if !self.options.read_only {
+            self.save_repos()?
+        }
         self.packs.flush()?;
         self.records.flush()?;
         self.records.forget_meta("running")?;
@@ -339,7 +372,7 @@ impl Place {
         files::flush(&mut self.root, &mut self.side)
     }
     /// The signature, if any later write would give another one.
-    fn settled(&self, sig: Sig) -> Result<Option<Sig>> {
+    pub(crate) fn settled(&self, sig: Sig) -> Result<Option<Sig>> {
         // If the clock was set back, what the file system said before is worth nothing.
         let wall = SystemTime::now();
         let late = (self.opened.1 + self.opened.0.elapsed()).duration_since(wall).unwrap_or_default();
@@ -365,6 +398,10 @@ impl Place {
         })
     }
 
+    /// It stands for a repository, and is no file.
+    pub(crate) fn is_virtual(&self, path: &Path) -> bool {
+        item(path.bytes()).is_some_and(|i| i.1 != Item::File)
+    }
     /// On Windows nobody can open the file for writing while Syncia reads it alone, so that is only done with files
     /// that were taken out already.
     fn alone(at: &At) -> bool {
@@ -383,7 +420,7 @@ impl Place {
         Ok(kind.filter(|k| *k != Kind::Link).map(|kind| Body::large(kind, hash, sig.size)))
     }
     /// One state of the file that really existed. The flag is false if it changed all the time.
-    fn steady(&mut self, at: &At) -> Result<Option<(Option<Sig>, Body, bool)>> {
+    pub(crate) fn steady(&mut self, at: &At) -> Result<Option<(Option<Sig>, Body, bool)>> {
         let start = Instant::now();
         loop {
             let (tree, path) = self.find(at)?;
@@ -420,7 +457,7 @@ impl Place {
 
     /// Takes what the system named since the last time, for a folder all files that are in it or were, and keeps what
     /// really differs from the records. Most events are about files that Syncia just put there itself.
-    fn gather(&mut self) -> Result<()> {
+    pub(crate) fn gather(&mut self) -> Result<()> {
         let mut marks = match &self.watch {
             Some(watch) => watch.take(),
             None => Marks { lost: true, ..Marks::default() },
@@ -432,8 +469,20 @@ impl Place {
             return Err(Error::new("the system stopped telling about changes"));
         }
         self.all |= marks.lost;
+        if marks.lost && self.watch.is_some() {
+            self.touch_repos()
+        }
         // Nor that one is free again.
         for path in std::mem::take(&mut self.denied) {
+            if let Some(repo) = item(path.bytes()).and_then(|(dir, _)| self.repos.get_mut(dir)) {
+                if repo.trouble.is_none() || repo.stale {
+                    repo.stale = true;
+                    self.pending.insert(path);
+                } else {
+                    self.denied.insert(path); // nothing changed in it
+                }
+                continue;
+            }
             let row = self.records.row(&path)?;
             match self.root.stat(path.bytes()) {
                 Ok(None) if row.seen.is_none() => {}
@@ -460,6 +509,9 @@ impl Place {
         }
         let mut paths = BTreeSet::new();
         for (name, moved) in marks.names {
+            if self.mark_repo(&name, moved) {
+                continue;
+            }
             let path = Path::new(&name);
             let there = match self.root.stat(&name) {
                 Err(e) if !e.one_file => return Err(e),
@@ -547,6 +599,10 @@ impl Place {
         }
     }
     fn try_changes(&mut self) -> Result<Changes> {
+        if self.watch.is_none() {
+            self.touch_repos()
+        }
+        self.touch_unseen();
         self.gather()?;
         // The list changed, and `take_rules` comes first. After a crash everything is compared with the records in any case,
         // or what the power cut damaged would look like an edit later.
@@ -810,7 +866,10 @@ impl Disk for Place {
         self.keep_error(r)
     }
     fn stat(&mut self, at: &At) -> Res<Option<Sig>> {
-        let mut r = self.find(at).and_then(|(tree, path)| tree.stat(&path));
+        let mut r = match at {
+            At::Live(path) if self.is_virtual(path) => self.virtual_file(path.bytes()).map(|x| x.and_then(|x| x.0.sig)),
+            _ => self.find(at).and_then(|(tree, path)| tree.stat(&path)),
+        };
         if let (At::Live(_), Ok(None)) = (at, &r) {
             r = self.still_there().map(|_| None)
         }
@@ -818,7 +877,10 @@ impl Disk for Place {
         self.answer(at, r, |seen| seen.map(|s| s.sig.unwrap_or(unlike)))
     }
     fn look(&mut self, at: &At) -> Res<Option<Seen>> {
-        let mut r = self.steady(at).map(|x| x.map(|(sig, body, _)| Seen { sig, hash: body.hash() }));
+        let mut r = match at {
+            At::Live(path) if self.is_virtual(path) => self.virtual_file(path.bytes()).map(|x| x.map(|x| x.0)),
+            _ => self.steady(at).map(|x| x.map(|(sig, body, _)| Seen { sig, hash: body.hash() })),
+        };
         if let (At::Live(_), Ok(None)) = (at, &r) {
             r = self.still_there().map(|_| None)
         }
@@ -836,9 +898,12 @@ impl Disk for Place {
         self.answer(at, r, |seen| seen)
     }
     fn read(&mut self, at: &At) -> Res<Option<Body>> {
-        let r = match self.unchanged(at) {
-            Ok(None) => self.steady(at).map(|x| x.filter(|x| x.2).map(|x| x.1)),
-            known => known,
+        let r = match at {
+            At::Live(path) if self.is_virtual(path) => self.virtual_file(path.bytes()).map(|x| x.map(|x| x.1)),
+            _ => match self.unchanged(at) {
+                Ok(None) => self.steady(at).map(|x| x.filter(|x| x.2).map(|x| x.1)),
+                known => known,
+            },
         };
         self.readable(at, &r);
         if let (At::Live(path), Ok(body)) = (at, &r) {
