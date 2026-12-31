@@ -250,7 +250,9 @@ impl Place {
         // other laptop may not have opened it at all.
         if matches!(item(path), Some((_, Item::Ref(_)))) {
             let row = self.records.row(&Path::new(path))?;
-            return Ok(row.open() || row.here().is_none());
+            // A deletion may have arrived there already, so that is told to the end: until both have this branch open.
+            let both = || Ok::<_, Error>(!self.records.row(&Path::new(&join(item(path).unwrap().0, b".git")))?.open());
+            return Ok(row.odd() || row.changed() && (row.here().is_some() || both()?));
         }
         Ok(true)
     }

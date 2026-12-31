@@ -201,6 +201,7 @@ impl Place {
     pub fn watch(&mut self, told: impl Fn() + Send + 'static) -> Result<()> {
         self.watch = Some(Watch::new(&self.at, told)?);
         self.all = true;
+        self.touch_repos();
         Ok(())
     }
     /// This file is not synced, because the person's list says so.
@@ -280,7 +281,8 @@ impl Place {
         }
         let mut settled = vec![];
         for path in gone.iter().map(|p| Path::new(p)) {
-            if let (Some((_, Item::Ref(_))), Some(Some(hash))) = (item(path.bytes()), self.records.row(&path)?.agreed) {
+            let row = self.records.row(&path)?;
+            if let (Some((_, Item::Ref(_))), Some(_), Some(Some(hash))) = (item(path.bytes()), row.seen, row.agreed) {
                 settled.push((path, Row { seen: Some(Seen { sig: None, hash }), agreed: Some(Some(hash)), ..Row::default() }))
             }
         }

@@ -92,7 +92,7 @@ impl Folder {
     /// the question is over.
     pub(super) fn hold(&mut self) -> Res<()> {
         let Some((place, _)) = &mut self.on else { return Ok(()) };
-        check(place.release(), &mut self.error)?;
+        check(place.release().and_then(|_| place.end_moot()), &mut self.error)?;
         let held = check(place.held(), &mut self.error)?;
         self.held.retain(|path, h| held.iter().any(|(p, there)| p == path && h.0 == *there));
         let mut asks = vec![];
@@ -108,7 +108,7 @@ impl Folder {
                     Held::Ask => {}
                     Held::Mine => {
                         let row = place.row(&path);
-                        if row.choice.is_none() {
+                        if row.choice.is_none() && check(place.choose_once(&path, there), &mut self.error)? {
                             self.answers.push((vec![Question { here: row.here(), there: Some(there), lost: 0, answered: false, path }], Keep::Mine))
                         }
                     }

@@ -263,7 +263,7 @@ impl Judge {
             let less: Vec<_> = heads.iter().copied().filter(|a| heads.iter().any(|b| a != b && matches!((a, b), (Some(a), Some(b)) if crate::git::within(a, b) || crate::git::after(b, a)))).collect();
             if less.len() < heads.len() { heads.retain(|h| !less.contains(h)) }
             // A branch that had to give way got another name.
-            if p.contains("/.git/refs/heads/") { heads.retain(|h| !h.is_some_and(|h| *h != *now[0].unwrap_or(h) && files[0].iter().any(|(q, t)| q != p && q.starts_with(&p[..p.rfind("/refs/").unwrap()]) && (t == h || crate::git::after(t, h))))) }
+            if p.contains("/.git/refs/heads/") { heads.retain(|h| !h.is_some_and(|h| now[0] != Some(h) && files[0].iter().any(|(q, t)| q != p && q.starts_with(&p[..p.rfind("/refs/").unwrap()]) && (t == h || crate::git::after(t, h))))) }
             if self.wiped && heads.iter().all(Option::is_none) { continue } // Syncia started anew, perhaps while the file could not be read: a deleted one may come back
             if !heads.contains(&now[0]) && !(heads.is_empty() && now[0].is_none()) { return Err(format!("WRONG: {p} is {:?}, the person's last versions are {heads:?}", now[0])) }
             if heads.len() > 1 && heads.iter().filter(|h| h.is_some()).count() > 1 { return Err(format!("NOT TOLD: {p}: {heads:?}")) }

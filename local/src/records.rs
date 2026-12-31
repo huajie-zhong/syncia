@@ -210,6 +210,9 @@ impl Records {
         t.commit()?;
         self.flush()
     }
+    pub fn put(&mut self, path: &Path, row: &Row) -> Result<()> {
+        write(&self.0, path, row)
+    }
     /// Of every file, and of every past version.
     pub fn all_paths(&self) -> Result<Vec<Vec<u8>>> {
         let mut s = self.0.prepare("SELECT path FROM files UNION SELECT path FROM log WHERE path IS NOT NULL")?;

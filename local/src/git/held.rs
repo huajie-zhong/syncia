@@ -25,6 +25,8 @@ struct Note {
     had_it: bool,
     /// Where theirs is shown.
     shown: Vec<u8>,
+    /// Our version and theirs, when ours was chosen for this. If the question came back, the other laptop had chosen its own.
+    chosen: Option<(Hash, Hash)>,
 }
 fn note(path: &Path) -> String {
     format!("held {}", String::from_utf8_lossy(path.bytes()))
@@ -48,6 +50,22 @@ impl Place {
             if let Some((dir, Item::Checkout)) = item(path.bytes()) {
                 let tip = self.repos.get(dir).and_then(|r| r.now.commit());
                 self.records.set_meta(&cut(&path), tip.map_or(String::new(), |t| t.to_string()).as_bytes())?
+            }
+        }
+        Ok(())
+    }
+    /// Questions about a branch that the other laptop only seems to have deleted: it is open there now, and so a part of the question about
+    /// the repository.
+    pub fn end_moot(&mut self) -> Result<()> {
+        for (path, row) in self.records.open_rows()? {
+            let Some((dir, Item::Ref(name))) = item(path.bytes()) else { continue };
+            if row.card != Some(None) || row.here().is_none() {
+                continue;
+            }
+            let there: Option<Note> = self.records.meta(&note(&Path::new(&join(dir, b".git"))))?.and_then(|b| postcard::from_bytes(&b).ok());
+            let open = there.is_some_and(|n| n.shown.splitn(4, |&b| b == b'/').nth(3).is_some_and(|short| name == [b"refs/heads/", short].concat()));
+            if open {
+                self.records.put(&path, &Row { card: None, choice: None, ..row })?
             }
         }
         Ok(())
@@ -90,10 +108,12 @@ impl Place {
         };
         let known = self.records.meta(&note(path))?;
         let mut held: Note = known.as_deref().and_then(|b| postcard::from_bytes(b).ok()).unwrap_or_default();
-        let has_theirs = match mine {
-            Some(mine) => self.has_commit(&objects, mine, tip)?,
-            None => false,
-        };
+        // They may have merged it into this branch and opened another one since.
+        let same = branch.as_ref().and_then(|b| raw.refs().get(b).copied());
+        let mut has_theirs = false;
+        for ours in mine.into_iter().chain(same) {
+            has_theirs = has_theirs || self.has_commit(&objects, ours, tip)?
+        }
         if held.theirs != Some(tip) {
             (held.theirs, held.on, held.had_it) = (Some(tip), on.clone(), has_theirs)
         }
@@ -171,6 +191,17 @@ impl Place {
         self.contained.insert((new, old), has);
         Ok(has)
     }
+    /// `false`: ours was chosen before, and that did not end the question. A person decides.
+    pub fn choose_once(&mut self, path: &Path, there: Hash) -> Result<bool> {
+        let Some(here) = self.records.row(path)?.here() else { return Ok(false) };
+        let mut held: Note = self.records.meta(&note(path))?.and_then(|b| postcard::from_bytes(&b).ok()).unwrap_or_default();
+        if held.chosen == Some((here, there)) {
+            return Ok(false);
+        }
+        held.chosen = Some((here, there));
+        self.records.set_meta(&note(path), &postcard::to_stdvec(&held)?)?;
+        Ok(true)
+    }
     /// The questions that are over leave nothing behind.
     pub fn release(&mut self) -> Result<()> {
         for name in self.records.metas("cut ")? {
@@ -214,6 +245,7 @@ impl Place {
             all.retain(|head, _| head.strip_prefix(b"ref: ").is_some_and(|b| refs.contains_key(b)));
             all.extend(repo.now.commit().map(|tip| (repo.now.head.clone(), tip)));
             let new = postcard::to_stdvec(&all)?;
+            self.mixed.set(true);
             if known != Some(new.clone()) {
                 self.records.set_meta(&agreed(dir), &new)?
             }

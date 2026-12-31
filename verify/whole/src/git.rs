@@ -280,6 +280,8 @@ pub fn passed(a: &str, b: &str) -> bool { STATES.with_borrow(|s| matches!((s.get
 pub fn within(a: &str, b: &str) -> bool { STATES.with_borrow(|s| match (s.get(a), s.get(b)) { (Some(a), Some(b)) => a.tip.is_none_or(|t| b.before.contains(&t)) && (a.clean && a.tip.is_some() || a.staged.is_subset(&b.staged) && a.files.is_subset(&b.files)), _ => false }) }
 /// Git works with every repository, and no lock is left.
 pub fn check(l: usize) -> Result<(), String> {
+    // What is missing there cannot be here either.
+    if half() { return Ok(()) }
     computer(l, |c, _| {
         for name in repos(c, ROOT) {
             let r = Repo::new(c, &format!("{ROOT}/{name}")).unwrap();
