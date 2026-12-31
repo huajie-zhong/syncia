@@ -255,16 +255,17 @@ impl Judge {
             if now[0] != now[1] { return Err(format!("DIFFERENT: {p}: {:?} and {:?}", now[0], now[1])) }
             // What a power cut left of a file may stay on one laptop with a question, but never goes to the other one as if a person had saved it.
             // Unless the list hid it at any time: then nothing is known of what it was.
-            if now[0].is_some_and(|t| !self.lists.iter().any(|line| hides(line, p)) && !self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) && !self.forgotten.contains(&(p.clone(), t.clone())) && !self.ruins.iter().all(|r| r.contains(&(p.clone(), t.clone()))) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
+            if now[0].is_some_and(|t| !self.lists.iter().any(|line| hides(line, p)) && !self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) && !crate::git::mixed(t, self.all.iter().filter(|v| v.path == *p).filter_map(|v| v.text.as_deref())) && !self.forgotten.contains(&(p.clone(), t.clone())) && !self.ruins.iter().all(|r| r.contains(&(p.clone(), t.clone()))) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
             if p.ends_with("-syncia") && now[0].is_some() { continue }
             if vague || self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) { continue }
             let mut heads: BTreeSet<Option<&String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| v.text.as_ref()).collect();
+            // A branch that had to give way got another name.
+            if p.contains("/.git/refs/heads/") { heads.retain(|h| !h.is_some_and(|h| now[0] != Some(h) && files[0].iter().any(|(q, t)| q != p && q.starts_with(&p[..p.rfind("/refs/").unwrap()]) && (t == h || crate::git::after(t, h))))) }
             // Of two states of a repository, one can have all of the other. Then nobody is asked.
             let less: Vec<_> = heads.iter().copied().filter(|a| heads.iter().any(|b| a != b && matches!((a, b), (Some(a), Some(b)) if crate::git::within(a, b) || crate::git::after(b, a)))).collect();
             if less.len() < heads.len() { heads.retain(|h| !less.contains(h)) }
-            // A branch that had to give way got another name.
-            if p.contains("/.git/refs/heads/") { heads.retain(|h| !h.is_some_and(|h| now[0] != Some(h) && files[0].iter().any(|(q, t)| q != p && q.starts_with(&p[..p.rfind("/refs/").unwrap()]) && (t == h || crate::git::after(t, h))))) }
             if self.wiped && heads.iter().all(Option::is_none) { continue } // Syncia started anew, perhaps while the file could not be read: a deleted one may come back
+            if now[0].is_some_and(|t| crate::git::mixed(t, heads.iter().flatten().map(|h| &h[..]))) { continue }
             if !heads.contains(&now[0]) && !(heads.is_empty() && now[0].is_none()) { return Err(format!("WRONG: {p} is {:?}, the person's last versions are {heads:?}", now[0])) }
             if heads.len() > 1 && heads.iter().filter(|h| h.is_some()).count() > 1 { return Err(format!("NOT TOLD: {p}: {heads:?}")) }
         }

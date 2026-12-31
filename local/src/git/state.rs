@@ -19,6 +19,20 @@ pub struct Checkout {
     /// decides.
     pub more: Vec<Vec<u8>>,
 }
+/// Only one laptop has the repository now, and that is not settled yet. Its branches and settings go or come with it: what happened to each of
+/// them alone says nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Split {
+    /// It is not here.
+    Gone,
+    /// It was not, and Syncia has just brought it back.
+    Back,
+    /// It is not on the other laptop.
+    Here,
+}
+fn split(dir: &[u8]) -> String {
+    format!("split {}", String::from_utf8_lossy(dir))
+}
 /// Where `more` is written down.
 pub(super) fn more(dir: &[u8]) -> String {
     format!("more {}", String::from_utf8_lossy(dir))
@@ -222,6 +236,9 @@ impl Place {
     /// It is not synced by itself, because it is a part of a checkout, or git's own.
     pub(crate) fn covered(&self, path: &[u8]) -> bool {
         if let Some((dir, what)) = item(path) {
+            if what != Item::Checkout && self.splits.contains_key(dir) {
+                return true;
+            }
             return match (what, self.repos.get(dir)) {
                 (Item::Own, _) => true,
                 (_, Some(repo)) if repo.trouble.is_some() => true,
@@ -246,6 +263,12 @@ impl Place {
         if !dir.and_then(|d| self.repos.get(d)).is_some_and(|r| r.trouble.is_none() && r.seen.is_some()) || !self.covered(path) {
             return Ok(false);
         }
+        if self.together(path)? {
+            return Ok(true);
+        }
+        if item(path).is_some_and(|(dir, _)| self.splits.contains_key(dir)) {
+            return Ok(false);
+        }
         // What both had of the open branch stays known. Once another one is open here, that tells what happened to it meanwhile, and the
         // other laptop may not have opened it at all.
         if matches!(item(path), Some((_, Item::Ref(_)))) {
@@ -255,6 +278,61 @@ impl Place {
             return Ok(row.odd() || row.changed() && (row.here().is_some() || both()?));
         }
         Ok(true)
+    }
+    /// It belongs to a repository that both have again. Then it counts as new, and the laptop that has it sends it.
+    pub(crate) fn together(&self, path: &[u8]) -> Result<bool> {
+        let Some((dir, what)) = item(path) else { return Ok(false) };
+        let split = self.splits.get(dir).is_some_and(|s| *s != Split::Gone);
+        Ok(split && what != Item::Checkout && self.repos.contains_key(dir) && !self.records.row(&Path::new(&join(dir, b".git")))?.open())
+    }
+    pub(crate) fn load_splits(&mut self) -> Result<()> {
+        for name in self.records.metas("split ")? {
+            if let Some(how) = self.records.meta(&name)?.and_then(|b| postcard::from_bytes(&b).ok()) {
+                self.splits.insert(name.as_bytes()[6..].to_vec(), how);
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn set_split(&mut self, dir: &[u8], how: Option<Split>) -> Result<()> {
+        if self.splits.get(dir).copied() == how {
+            return Ok(());
+        }
+        match how {
+            Some(how) => {
+                self.splits.insert(dir.into(), how);
+                self.records.set_meta(&split(dir), &postcard::to_stdvec(&how)?)
+            }
+            None => {
+                self.splits.remove(dir);
+                self.records.forget_meta(&split(dir))
+            }
+        }
+    }
+    /// After a look, and before the core reads what that found. What else is to be looked at now is returned.
+    pub(crate) fn note_splits(&mut self, changed: &[Path]) -> Result<Vec<Path>> {
+        let open: Vec<Path> = self.records.open_rows()?.into_iter().map(|r| r.0).collect();
+        let dirs: BTreeSet<Vec<u8>> = changed.iter().chain(&open).filter_map(|p| Some(item(p.bytes())?.0.to_vec())).chain(self.splits.keys().cloned()).collect();
+        let mut again = vec![];
+        for dir in dirs {
+            let git = join(&dir, b".git");
+            let row = self.records.row(&Path::new(&git))?;
+            let was = self.splits.get(&dir).copied();
+            let how = if !self.repos.contains_key(&dir) {
+                (row.open() || row.here().is_some()).then_some(Split::Gone)
+            } else if row.card == Some(None) {
+                Some(was.filter(|w| *w == Split::Back).unwrap_or(Split::Here))
+            } else if !row.open() {
+                was.filter(|w| *w != Split::Gone)
+            } else {
+                // Another one is there now, or here: a person made it.
+                was.filter(|w| *w == Split::Back || *w == Split::Here && row.card.is_none())
+            };
+            if was.is_some() && how.is_none() {
+                again.extend(self.records.below(&git)?.into_iter().filter(|p| p.bytes() != git))
+            }
+            self.set_split(&dir, how)?
+        }
+        Ok(again)
     }
     pub(crate) fn is_repo(&mut self, dir: &[u8]) -> Result<bool> {
         let git = join(dir, b".git");
@@ -341,7 +419,7 @@ impl Place {
     fn items_of(&self, dir: &[u8]) -> Vec<Vec<u8>> {
         let git = join(dir, b".git");
         let Some(repo) = self.repos.get(dir).filter(|r| r.trouble.is_none() && r.seen.is_some()) else { return vec![] };
-        let files = [&b"config"[..]].into_iter().chain([&b"info/exclude"[..], b"info/attributes"].into_iter().filter(|f| repo.raw.get(f).is_some()));
+        let files = [&b"config"[..], b"info/exclude", b"info/attributes"].into_iter().filter(|f| repo.raw.get(f).is_some());
         [git.clone()].into_iter().chain(files.chain(repo.refs.keys().map(|k| &k[..])).map(|n| join(&git, n))).collect()
     }
     /// Content and signature of an item that is no file. `None`: it is not there.
@@ -381,7 +459,7 @@ impl Place {
         match what {
             Item::Checkout => Some(repo.bytes.clone()),
             Item::Ref(name) => repo.refs.get(&name).cloned(),
-            Item::Config => Some(shared_config(repo.raw.get(b"config").unwrap_or_default())),
+            Item::Config => Some(shared_config(repo.raw.get(b"config").unwrap_or_default())).filter(|c| !c.is_empty()),
             Item::File | Item::Own => None,
         }
     }

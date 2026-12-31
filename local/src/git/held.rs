@@ -126,7 +126,7 @@ impl Place {
         let shown = [format!("refs/remotes/{peer}{}/", if taken { "-syncia" } else { "" }).as_bytes(), short].concat();
         if !self.options.read_only && good_ref(&shown) {
             if !held.shown.is_empty() && held.shown != shown {
-                self.root.remove(&join(&join(dir, b".git"), &held.shown))?
+                self.unshow(dir, &held.shown.clone())?;
             }
             let (at, text) = (join(&join(dir, b".git"), &shown), format!("{tip}\n"));
             if self.root.read(&at)?.map(|f| f.read()).transpose()?.as_deref() != Some(text.as_bytes()) {
@@ -217,8 +217,9 @@ impl Place {
             let held: Option<Note> = self.records.meta(&name)?.and_then(|b| postcard::from_bytes(&b).ok());
             if let (Some(held), Some((dir, _)), false) = (held, item(path.bytes()), self.options.read_only) {
                 if good_ref(&held.shown) {
-                    match self.root.remove(&join(&join(dir, b".git"), &held.shown)) {
+                    match self.unshow(dir, &held.shown) {
                         Err(e) if !e.one_file => return Err(e),
+                        Ok(false) => continue, // at the next time
                         _ => {}
                     }
                 }

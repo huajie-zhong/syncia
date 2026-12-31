@@ -274,6 +274,8 @@ pub fn after(new: &str, old: &str) -> bool { let (Some(new), Some(old)) = (parse
 pub fn needs(text: &str, commit: &str) -> bool { let Some(id) = parse(commit) else { return false }; STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.before.contains(&id))) }
 /// One of its files has this content.
 pub fn with_file(text: &str, file: &str) -> bool { STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.files.contains(file))) }
+/// The commit and the index of one of those, and files that are in one of those: a person saved a file just when the rest came.
+pub fn mixed<'a>(text: &str, all: impl Iterator<Item = &'a str>) -> bool { STATES.with_borrow(|s| { let (Some(t), all) = (s.get(text), all.filter_map(|a| s.get(a)).collect::<Vec<_>>()) else { return false }; all.iter().any(|a| a.tip == t.tip && a.staged == t.staged) && t.files.iter().all(|f| all.iter().any(|a| a.files.contains(f))) }) }
 /// Everything in the first one is committed, and the second one goes on from there.
 pub fn passed(a: &str, b: &str) -> bool { STATES.with_borrow(|s| matches!((s.get(a), s.get(b)), (Some(a), Some(b)) if a.clean && a.tip != b.tip && a.tip.is_some_and(|t| b.before.contains(&t)))) }
 /// All that is in the first one is in the second one too, which came later.

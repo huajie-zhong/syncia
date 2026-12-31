@@ -55,6 +55,23 @@ pub fn forget_old(side: &FsPath) -> Result<()> {
     }
     Ok(())
 }
+/// After a power cut. What came in blocks was flushed before it got its name; what came whole was not, and may be zeros.
+pub fn forget_torn(side: &FsPath) -> Result<()> {
+    for entry in fs::read_dir(side.join("large"))? {
+        let at = entry?.path();
+        let Some(name) = at.file_name().and_then(|n| n.to_str()).filter(|n| !n.ends_with(".part")) else { continue };
+        let meta = fs::symlink_metadata(&at)?;
+        if meta.is_symlink() || meta.len() > BLOCK as u64 {
+            continue;
+        }
+        let content = blake3::hash(&fs::read(&at)?);
+        let whole = [Kind::File, Kind::Program, Kind::Link].iter().any(|k| name.ends_with(&*blake3::Hash::from(k.version(content).0).to_hex()));
+        if !whole {
+            fs::remove_file(at)?
+        }
+    }
+    Ok(())
+}
 
 impl Place {
     /// Takes the large files out of a batch whose content is not here. They are to be fetched.
@@ -126,6 +143,7 @@ impl Place {
     /// Before the batch is written down, its large files are where it will look for them.
     pub(crate) fn place_large(&mut self, pack: &Pack<Body>) -> Result<()> {
         for (i, item) in pack.items.iter().enumerate() {
+            self.placed |= self.is_virtual(&item.path); // what it needs is beside the folder already
             let Some(body) = item.new.as_ref().filter(|b| b.bytes().is_none() && !item.refused) else { continue };
             let want = Want { path: item.path.clone(), kind: body.kind(), hash: body.hash(), len: body.len() };
             let to = format!("work/{}/{i}.new", pack.no);

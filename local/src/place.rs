@@ -74,6 +74,7 @@ pub struct Place {
     /// Every repository, by its folder.
     pub(crate) repos: BTreeMap<Vec<u8>, Repo>,
     /// Folders with a file `.git`: a worktree, or a submodule.
+    pub(crate) splits: BTreeMap<Vec<u8>, crate::git::state::Split>,
     pub(crate) apart: BTreeSet<Vec<u8>>,
     /// Repositories of which objects are missing, and what the other laptop has of them.
     pub(crate) asks: BTreeSet<Path>,
@@ -92,7 +93,7 @@ pub struct Place {
     pub(crate) impossible: BTreeSet<Path>,
     /// Large files in the slots of their batches.
     pub(crate) brought: HashMap<Vec<u8>, crate::large::Want>,
-    /// The next batch has large files.
+    /// The next batch needs files that came before it.
     pub(crate) placed: bool,
     #[cfg(test)]
     pub(crate) steps: Option<u32>,
@@ -193,8 +194,12 @@ impl Place {
         }
         let rules: Vec<Vec<u8>> = records.meta("rules")?.map_or(Ok(vec![]), |b| postcard::from_bytes(&b))?;
         let rules = rules.into_iter().map(Rules::new).collect();
-        let mut place = Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), repos: BTreeMap::new(), apart: BTreeSet::new(), asks: BTreeSet::new(), told: HashMap::new(), contained: HashMap::new(), git_errors: HashMap::new(), gathering: false, locked: false, mixed: Cell::new(false), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, #[cfg(test)] steps: None, error: RefCell::new(None), _alone: alone };
+        let mut place = Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), repos: BTreeMap::new(), splits: BTreeMap::new(), apart: BTreeSet::new(), asks: BTreeSet::new(), told: HashMap::new(), contained: HashMap::new(), git_errors: HashMap::new(), gathering: false, locked: false, mixed: Cell::new(false), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, #[cfg(test)] steps: None, error: RefCell::new(None), _alone: alone };
+        place.load_splits()?;
         place.finish_landings()?;
+        if place.crashed {
+            crate::large::forget_torn(&place.beside)?
+        }
         Ok(place)
     }
     /// From now on only what changes is looked at. `told` is called after every change, from another thread.
@@ -251,6 +256,9 @@ impl Place {
                 mixed = mixed || self.covered_now(path.bytes())?
             }
         }
+        for dir in self.splits.keys() {
+            mixed = mixed || !self.records.row(&Path::new(&crate::git::state::join(dir, b".git")))?.open()
+        }
         self.mixed.set(mixed);
         Ok(mixed)
     }
@@ -282,11 +290,24 @@ impl Place {
         let mut settled = vec![];
         for path in gone.iter().map(|p| Path::new(p)) {
             let row = self.records.row(&path)?;
+            if self.together(path.bytes())? {
+                continue;
+            }
             if let (Some((_, Item::Ref(_))), Some(_), Some(Some(hash))) = (item(path.bytes()), row.seen, row.agreed) {
                 settled.push((path, Row { seen: Some(Seen { sig: None, hash }), agreed: Some(Some(hash)), ..Row::default() }))
             }
         }
-        self.records.forget(|p| gone.contains(p), &settled, whole, &texts)
+        let mut both = vec![];
+        for (dir, _) in &self.splits {
+            if self.together(&crate::git::state::join(dir, b".git/config"))? {
+                both.push(dir.clone())
+            }
+        }
+        self.records.forget(|p| gone.contains(p), &settled, whole, &texts)?;
+        for dir in both {
+            self.set_split(&dir, None)?
+        }
+        Ok(())
     }
     /// Some files may have changed without a word so far. Worth another look in a while.
     pub fn unsure(&self) -> bool {
@@ -678,12 +699,21 @@ impl Place {
         let pending = std::mem::take(&mut self.pending);
         if std::mem::take(&mut self.all) {
             self.recent.clear();
-            let all = self.list(b"")?;
+            let mut all = self.list(b"")?;
             self.still_there()?;
+            let known: Vec<Path> = self.records.rows()?.into_iter().map(|r| r.0).collect();
+            if !self.note_splits(&known)?.is_empty() {
+                all = self.list(b"")?
+            }
             return Ok(Changes::All(all));
         }
         self.still_there()?;
-        Ok(Changes::Some(pending.into_iter().collect()))
+        let mut pending: Vec<Path> = pending.into_iter().collect();
+        let more = self.note_splits(&pending)?;
+        pending.extend(more);
+        pending.sort();
+        pending.dedup();
+        Ok(Changes::Some(pending))
     }
 
     fn try_rename(&mut self, from: &At, to: &At) -> Result<Moved> {

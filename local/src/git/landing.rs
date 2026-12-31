@@ -265,6 +265,9 @@ impl Place {
             }
         }
         let Some((journal, sigs)) = self.plan(dir, old, new)? else { return Ok(false) };
+        if was.is_none() && self.splits.contains_key(dir) {
+            self.set_split(dir, Some(Split::Back))?
+        }
         self.side.write(&slot.file("journal"), &sealed(&journal)?, Kind::File)?;
         files::flush_hard(&mut self.side, self.options.pads)?;
         self.step()?;
@@ -530,9 +533,13 @@ impl Place {
         let short = name.strip_prefix(b"refs/heads/").or(name.strip_prefix(b"refs/")).unwrap_or(name);
         let base = join(&join(dir, b".git"), &[b"refs/syncia/", date().as_bytes(), b"/", short].concat());
         let text = format!("{id}\n").into_bytes();
+        // `git gc` may have moved the ones of before.
+        let git = join(dir, b".git");
+        let packed = packed(&self.there(&join(&git, b"packed-refs"))?.unwrap_or_default());
         for n in 1.. {
             let at = if n == 1 { base.clone() } else { [&base[..], format!("-{n}").as_bytes()].concat() };
-            match self.there(&at)? {
+            let there = packed.get(rest(&git, &at)).map(|id| format!("{id}\n").into_bytes());
+            match self.there(&at)?.or(there) {
                 Some(there) if there == text => return Ok(()),
                 Some(_) => {}
                 None => {
@@ -569,6 +576,25 @@ impl Place {
             Renamed::Yes(..) => Ok(()),
             _ => Err(Error { what: "somebody else uses the name of a branch".into(), one_file: true, elsewhere: false }),
         }
+    }
+    /// `false`: git is at work.
+    pub(super) fn unshow(&mut self, dir: &[u8], name: &[u8]) -> Result<bool> {
+        let git = join(dir, b".git");
+        let (at, locks) = (join(&git, b"packed-refs"), [b"packed-refs.lock".to_vec()]);
+        let has = |text: Option<Vec<u8>>| text.filter(|t| packed(t).contains_key(name));
+        if has(self.there(&at)?).is_some() {
+            if !self.lock(dir, &locks)? {
+                return Ok(false);
+            }
+            let r = match has(self.there(&at)?) {
+                Some(text) => self.set_point(&at, Some(&without_packed(&text, name))),
+                None => Ok(()),
+            };
+            self.unlock(dir, &locks)?;
+            r?
+        }
+        self.root.remove(&join(&git, name))?;
+        Ok(true)
     }
     /// So that `git reflog` says what happened.
     fn reflog(&mut self, dir: &[u8], old: &Checkout, new: &Checkout) -> Result<()> {
