@@ -117,7 +117,7 @@ struct Now {
     /// Which laptop called what, and after how many calls each step came.
     log: Vec<(usize, &'static str)>,
     begun: Vec<usize>,
-    marks: Vec<(Mark, [u64; 6])>,
+    marks: Vec<(Mark, [u64; 8])>,
     turns: usize,
     trace: bool,
     quiet: bool,
@@ -464,7 +464,7 @@ impl Now {
 /// A folder with no other one in it.
 fn deepest(c: &Computer, top: &str) -> Option<u64> { let mut at = c.find(TOP, top.as_bytes(), true).ok()?; loop { match c.dir(at).ok()?.values().find(|n| c.dir(**n).is_ok()) { None => return Some(at), Some(&n) => at = n } } }
 
-pub struct Outcome { /** For each call, if asked for. */ pub marks: Vec<(Mark, [u64; 6])>, pub calls: u64, pub seconds: u64, pub log: Vec<(usize, &'static str)>, pub steps: Vec<usize> }
+pub struct Outcome { /** For each call, if asked for. */ pub marks: Vec<(Mark, [u64; 8])>, pub calls: u64, pub seconds: u64, pub log: Vec<(usize, &'static str)>, pub steps: Vec<usize> }
 /// Everything of one case. `Err`: what must never happen.
 /// Everything about the files in the person's folder, and about their folders.
 fn print(c: &Computer) -> u64 {
@@ -493,7 +493,7 @@ pub fn play(case: &Case, trace: bool, marks: bool) -> Result<Outcome, String> {
         if n.trace && *sim_os::CALLS { println!("      {} {m} {name}", n.calls) }
         n.left = n.left.saturating_sub(if n.left == u32::MAX { 0 } else { 1 });
         if !n.quiet { n.due(); for l in 0..2 { if n.asleep[l].is_none() && computer(l, |c, _| !c.off && c.find(TOP, AWAY.as_bytes(), true).is_err()) { if let Some(i) = n.running.iter().position(|c| c.l == l) { n.git(i); } } } }
-        if marks && !n.quiet { let mark = Mark::new((n.turns, n.begun.len()), m); let cuts = if READS.contains(&name) { [0; 6] } else { CUTS.map(|(names, blocks)| after(m, names, blocks)) }; n.marks.push((mark, cuts)) }
+        if marks && !n.quiet { let mark = Mark::new((n.turns, n.begun.len()), m); let cuts = if READS.contains(&name) { [0; 8] } else { std::array::from_fn(|i| CUTS.get(i).map_or_else(|| after(m, [CUTS[4], CUTS[1]][i - 6], true), |c| after(m, *c, false))) }; n.marks.push((mark, cuts)) }
         if n.calls > 200_000 { n.endless = true; return Verdict::Fail(Code::Broken) }
         if std::mem::take(&mut n.fail[m]) { Verdict::Fail(Code::Broken) } else { Verdict::Go }
     })));
@@ -535,8 +535,8 @@ impl Mark {
         world(|w| { let c = &mut w.all[l]; let was = c.counted.take(); let mut h = DefaultHasher::new(); (own(c), everywhere(c)).hash(&mut h); let m = Mark { turn, folder, asked, disk: c.looks(), seen: h.finish() }; c.counted = was; m })
     }
 }
-/// What the disk of laptop `l` would be after a power cut now.
-fn after(l: usize, names: u8, blocks: u8) -> u64 { let mut c = world(|w| w.all[l].clone()); c.counted = None; cut(&mut c, names, blocks); c.looks() }
+/// What the disk of laptop `l` would be after a power cut now. `emptied`: and after somebody made the disk write its cache.
+fn after(l: usize, (names, blocks): (u8, u8), emptied: bool) -> u64 { let mut c = world(|w| w.all[l].clone()); c.counted = None; if emptied && c.windows { c.empty_cache() } cut(&mut c, names, blocks); c.looks() }
 /// The ways in which the power goes in the systematic search.
 pub const CUTS: [(u8, u8); 6] = [(0, 0), (0, 8), (4, 0), (4, 8), (8, 0), (8, 8)];
 

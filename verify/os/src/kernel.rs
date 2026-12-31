@@ -531,10 +531,12 @@ impl Computer {
         // What is two minutes old the system wrote by itself. Whether the disk still has it in its cache is another matter.
         for c in self.content.values_mut() { if now - c.wrote > 120_000_000_000 { c.handed = c.pending.len(); if !self.windows { let n = c.handed; c.settle(n) } } }
         if let What::File(c) = self.node(id).what { let c = self.content.get_mut(&c).unwrap(); c.handed = c.pending.len(); if through || !self.windows { let n = c.handed; c.settle(n) } }
-        if through && self.windows { for c in self.content.values_mut() { let n = c.handed; c.settle(n) } }
+        if through && self.windows { self.empty_cache() }
         if !through && self.windows { return }
         self.flush_names()
     }
+    /// The disk writes what it has in its cache.
+    pub fn empty_cache(&mut self) { for c in self.content.values_mut() { let n = c.handed; c.settle(n) } }
     pub fn flush_all(&mut self) { for c in self.content.values_mut() { let n = c.pending.len(); c.settle(n) } self.flush_names() }
     fn flush_names(&mut self) {
         self.flushed = self.journal.len() - 1;

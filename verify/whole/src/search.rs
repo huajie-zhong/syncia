@@ -182,10 +182,11 @@ pub fn every(others: bool, seed: u64) -> (Vec<Case>, Vec<(usize, Case)>) {
                     if CUTS[i] == (names, blocks) { add([cuts[i], mark.seen, 0, ends], Power { l, names, blocks }, None) }
                 }
                 // The next run does not know what this one wrote, and says that all is done. Then the power fails.
-                add([disk[0], disk[1], cuts[4], ends], Restart { l }, Some(Power { l, names: 8, blocks: 0 }));
+                add([disk[0], disk[1], cuts[4], cuts[6] ^ ends], Restart { l }, Some(Power { l, names: 8, blocks: 0 }));
                 for (names, blocks, i) in [(8, 0, 4), (0, 8, 1)] {
+                    // The next run may make the disk write its cache, and does not know what was not even there.
                     add([at64, 0, 0, 0], Fail { l }, Some(Power { l, names, blocks }));
-                    add([disk[0], disk[1], cuts[i], ends], Kill { l }, Some(Power { l, names, blocks }))
+                    add([disk[0], disk[1], cuts[i], cuts[if i == 4 { 6 } else { 7 }] ^ ends], Kill { l }, Some(Power { l, names, blocks }))
                 }
             }
         }
