@@ -766,7 +766,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
     // The space that the old versions take is known, also after some were deleted.
     for l in 0..2 { let Some(p) = &all.on[l] else { continue }; let says = p.state().old; let says = says.1 + says.0.iter().map(|d| d.1).sum::<u64>(); let is = computer(l, |c, _| space(c)); if says != is { return Err(format!("MEASURED: the old versions of laptop {l} take {is} bytes, and Syncia says {says}")) } }
     // A person answers, and then both are the same.
-    if !asked.is_empty() && odd.is_empty() {
+    if !asked.is_empty() && odd.is_empty() && !git::half() {
         // An answer about the list can bring up other questions.
         let end = real() + Duration::from_secs(9000);
         let finished = |all: &Laptops| all.on.iter().flatten().all(|p| p.state().done);

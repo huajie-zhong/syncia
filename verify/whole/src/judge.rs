@@ -94,7 +94,7 @@ impl Judge {
         // Both did the same in their repositories. If one of them then does more, that looks like two changes.
         if path.contains("/.git") && text.is_some() && self.all.iter().enumerate().any(|(i, v)| v.path == path && v.text.as_deref() == text && v.by != l && !self.shown[l].contains(&i)) { self.vague.insert(path.into()); }
         // All of these is in what they saw.
-        if let Some(old) = saw.filter(|_| path.ends_with("/.git")) { for v in &mut self.all { if v.path == path && v.text.as_ref().is_some_and(|t| crate::git::clean(t) && crate::git::within(t, old)) { v.over = true } } }
+        if let Some(old) = saw.filter(|_| path.ends_with("/.git")) { for (i, v) in self.all.iter_mut().enumerate() { if (v.by == l || self.shown[l].contains(&i)) && v.path == path && v.text.as_ref().is_some_and(|t| crate::git::passed(t, old)) { v.over = true } } }
         match saw {
             Some(old) => match self.find(path, old) { Some(v) => { for i in 0..self.all.len() { if self.all[i].path == path && self.all[i].text == self.all[v].text { self.all[i].over = true; self.replaced[l].insert(i); } } } None => { self.vague.insert(path.into()); } },
             None => {
@@ -115,7 +115,7 @@ impl Judge {
     /// All is quiet, and laptop `l` shows this. If Syncia is not `done`, what comes next still meets what is on its way.
     pub fn quiet(&mut self, l: usize, files: &Files, done: bool) {
         // What nobody replaced or deleted is still there, also if it would come back later.
-        for &i in &self.shown[l] { let v = &self.all[i]; if !v.over && !v.gone && !self.replaced[l].contains(&i) && !self.vague.contains(&v.path) && !self.cut && files.get(&v.path) != v.text.as_ref() && !(v.path.contains("/.git/refs/heads/") && files.iter().any(|(p, new)| p.contains("/.git/refs/heads/") && (new == v.text.as_ref().unwrap() || crate::git::after(new, v.text.as_ref().unwrap())))) && self.broken.is_none() {
+        for &i in &self.shown[l] { let v = &self.all[i]; if !v.over && !v.gone && !self.replaced[l].contains(&i) && !self.vague.contains(&v.path) && !self.cut && files.get(&v.path) != v.text.as_ref() && !matches!((&v.text, files.get(&v.path)), (Some(a), Some(b)) if crate::git::within(a, b)) && !(v.path.contains("/.git/refs/heads/") && files.iter().any(|(p, new)| p.contains("/.git/refs/heads/") && (new == v.text.as_ref().unwrap() || crate::git::after(new, v.text.as_ref().unwrap())))) && self.broken.is_none() {
             self.broken = Some(format!("VANISHED: {:?} of {} on laptop {l}, and nobody did that", v.text.as_ref().unwrap(), v.path))
         } }
         if done { self.old = self.all.len(); self.kinds = Default::default() } self.seen(l, files) }

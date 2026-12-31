@@ -266,16 +266,18 @@ pub fn has(text: &str, commit: &str) -> bool { STATES.with_borrow(|s| s.get(text
 /// A repository is on its way into the history there, or out of it, and in pieces for now. Syncia finishes that first.
 pub fn moving(l: usize) -> bool { computer(l, |c, _| files_if(c, BESIDE, |p| p.starts_with("work/")).iter().any(|f| f.0.ends_with(".journal"))) }
 pub fn known(text: &str) -> bool { STATES.with_borrow(|s| s.contains_key(text) || parse(text).is_some_and(|id| s.values().any(|s| s.before.contains(&id)))) }
+/// Some of this one is not there any more: it cannot be sent.
+pub fn half() -> bool { HALF.with_borrow(|h| h.iter().any(|h| h.2 && computer(h.0, |c, _| Repo::new(c, &format!("{ROOT}/{}", h.1)).is_some_and(|r| r.trouble().is_some())))) }
 /// This commit comes after the other one.
 pub fn after(new: &str, old: &str) -> bool { let (Some(new), Some(old)) = (parse(new), parse(old)) else { return false }; STATES.with_borrow(|s| s.values().any(|s| s.tip == Some(new) && s.before.contains(&old))) }
 /// This state of a repository needs that commit.
 pub fn needs(text: &str, commit: &str) -> bool { let Some(id) = parse(commit) else { return false }; STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.before.contains(&id))) }
 /// One of its files has this content.
 pub fn with_file(text: &str, file: &str) -> bool { STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.files.contains(file))) }
-/// Everything in it is committed.
-pub fn clean(text: &str) -> bool { STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.clean && s.tip.is_some())) }
+/// Everything in the first one is committed, and the second one goes on from there.
+pub fn passed(a: &str, b: &str) -> bool { STATES.with_borrow(|s| matches!((s.get(a), s.get(b)), (Some(a), Some(b)) if a.clean && a.tip != b.tip && a.tip.is_some_and(|t| b.before.contains(&t)))) }
 /// All that is in the first one is in the second one too, which came later.
-pub fn within(a: &str, b: &str) -> bool { STATES.with_borrow(|s| match (s.get(a), s.get(b)) { (Some(a), Some(b)) => a.tip.is_none_or(|t| b.before.contains(&t)) && a.staged.is_subset(&b.staged) && a.files.is_subset(&b.files), _ => false }) }
+pub fn within(a: &str, b: &str) -> bool { STATES.with_borrow(|s| match (s.get(a), s.get(b)) { (Some(a), Some(b)) => a.tip.is_none_or(|t| b.before.contains(&t)) && (a.clean && a.tip.is_some() || a.staged.is_subset(&b.staged) && a.files.is_subset(&b.files)), _ => false }) }
 /// Git works with every repository, and no lock is left.
 pub fn check(l: usize) -> Result<(), String> {
     computer(l, |c, _| {
