@@ -29,6 +29,10 @@ struct Note {
 fn note(path: &Path) -> String {
     format!("held {}", String::from_utf8_lossy(path.bytes()))
 }
+/// Since a power cut: the commit that was open then.
+fn cut(path: &Path) -> String {
+    format!("cut {}", String::from_utf8_lossy(path.bytes()))
+}
 fn agreed(dir: &[u8]) -> String {
     format!("tip {}", String::from_utf8_lossy(dir))
 }
@@ -37,6 +41,16 @@ impl Place {
     /// Questions about repositories, and the other laptop's version of each.
     pub fn held(&self) -> Result<Vec<(Path, Hash)>> {
         Ok(self.records.open_rows()?.into_iter().filter(|r| self.is_virtual(&r.0)).filter_map(|(path, row)| Some((path, row.card??))).collect())
+    }
+    /// The power went. What is not committed may be damaged, and must not win without a person who says so, or who commits it.
+    pub(crate) fn note_cut(&mut self) -> Result<()> {
+        for (path, _) in self.records.open_rows()? {
+            if let Some((dir, Item::Checkout)) = item(path.bytes()) {
+                let tip = self.repos.get(dir).and_then(|r| r.now.commit());
+                self.records.set_meta(&cut(&path), tip.map_or(String::new(), |t| t.to_string()).as_bytes())?
+            }
+        }
+        Ok(())
     }
     /// The content of an item, if it still is this version.
     pub fn state(&mut self, path: &Path, version: Hash) -> Result<Option<Vec<u8>>> {
@@ -96,7 +110,7 @@ impl Place {
             }
             let (at, text) = (join(&join(dir, b".git"), &shown), format!("{tip}\n"));
             if self.root.read(&at)?.map(|f| f.read()).transpose()?.as_deref() != Some(text.as_bytes()) {
-                match self.root.replace(&at, text.as_bytes()) {
+                match self.show(&at, text.as_bytes()) {
                     Err(e) if !e.one_file => return Err(e),
                     _ => held.shown = shown,
                 }
@@ -122,6 +136,11 @@ impl Place {
         }
         if what != Item::Checkout {
             return Ok(if held.had_it && !fresh { Held::Ask } else { Held::Mine });
+        }
+        if let (Some(then), Some(mine)) = (self.records.meta(&cut(path))?, mine) {
+            if then == mine.to_string().as_bytes() {
+                return Ok(Held::Ask);
+            }
         }
         if held.had_it {
             let went_on = match self.agreed_tip(dir, &ours.head)? {
@@ -154,6 +173,11 @@ impl Place {
     }
     /// The questions that are over leave nothing behind.
     pub fn release(&mut self) -> Result<()> {
+        for name in self.records.metas("cut ")? {
+            if !self.records.row(&Path::new(&name.as_bytes()[4..]))?.open() {
+                self.records.forget_meta(&name)?
+            }
+        }
         for name in self.records.metas("held ")? {
             let path = Path::new(&name.as_bytes()[5..]);
             if self.records.row(&path)?.card.is_some() {

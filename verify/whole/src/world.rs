@@ -283,6 +283,7 @@ impl Now {
                     let (a, name) = c.parent(d).unwrap();
                     c.remove(a, &name, true, now)?
                 }
+                git::deleted(l, p);
                 Ok(())
             })?,
             Git { l, what, slow } => {
@@ -427,7 +428,7 @@ impl Now {
         for p in all { if before.get(p) != after.get(p) {
             if gone && self.judge.racing(l, p) { self.judge.excuse(p) }
             self.judge.act(l, p, before.get(p).map(|t| &t[..]), after.get(p).map(|t| &t[..]));
-            if p.ends_with("/.git") && !after.contains_key(p) { self.judge.end(p) }
+            if p.ends_with("/.git") && !after.contains_key(p) { self.judge.end(l, p) }
         } }
     }
     /// The next step of a command. `false`: it has ended.
@@ -572,6 +573,7 @@ impl Laptops {
                     (was, before, own(c))
                 });
                 git::unlock(l);
+                git::cut(l);
                 n.untouched(false);
                 n.judge.unseen(l, behind());
                 n.judge.unseen(l, shut());
@@ -757,7 +759,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
     let calls = now.borrow().calls - calls;
     if let Some(n @ 3..) = all.parts.take() { return Err(format!("BUSY: {n} parts of large files sent in {hours} hours without any change")) }
     // Unless something waits for a file that is in use or cannot be read, or for an answer about the list.
-    let most = if !odd.is_empty() { 20_000 } else if states.iter().all(|s| s.waits == 0 && s.denied.is_empty() && s.error.is_none()) { 100 } else { 5000 };
+    let most = if !odd.is_empty() { 20_000 } else if states.iter().all(|s| s.waits == 0 && s.denied.is_empty() && s.error.is_none()) { 100 } else if f.iter().any(|f| f.keys().any(|p| p.ends_with("/.git"))) { 10_000 } else { 5000 };
     if calls > most * hours { return Err(format!("BUSY: {calls} calls in {hours} hours without any change")) }
     // The space that the old versions take is known, also after some were deleted.
     for l in 0..2 { let Some(p) = &all.on[l] else { continue }; let says = p.state().old; let says = says.1 + says.0.iter().map(|d| d.1).sum::<u64>(); let is = computer(l, |c, _| space(c)); if says != is { return Err(format!("MEASURED: the old versions of laptop {l} take {is} bytes, and Syncia says {says}")) } }

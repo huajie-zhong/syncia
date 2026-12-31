@@ -234,11 +234,18 @@ impl Place {
         }
     }
     /// Its records can go: it is covered for good, and not only while nobody can look into the repository.
-    pub(crate) fn covered_now(&self, path: &[u8]) -> bool {
+    pub(crate) fn covered_now(&self, path: &[u8]) -> Result<bool> {
         let dir = item(path).map(|i| i.0).or_else(|| self.repo_of(path).map(|r| r.0));
-        // The open branch may have been deleted before, and has no commit yet: once another one is open, that still has to be told.
-        let unborn = |r: &Repo| r.now.tip.is_none() && matches!(item(path), Some((_, Item::Ref(_))));
-        dir.and_then(|d| self.repos.get(d)).is_some_and(|r| r.trouble.is_none() && r.seen.is_some() && !unborn(r)) && self.covered(path)
+        if !dir.and_then(|d| self.repos.get(d)).is_some_and(|r| r.trouble.is_none() && r.seen.is_some()) || !self.covered(path) {
+            return Ok(false);
+        }
+        // What both had of the open branch stays known. Once another one is open here, that tells what happened to it meanwhile, and the
+        // other laptop may not have opened it at all.
+        if matches!(item(path), Some((_, Item::Ref(_)))) {
+            let row = self.records.row(&Path::new(path))?;
+            return Ok(row.open() || row.here().is_none());
+        }
+        Ok(true)
     }
     pub(crate) fn is_repo(&mut self, dir: &[u8]) -> Result<bool> {
         let git = join(dir, b".git");

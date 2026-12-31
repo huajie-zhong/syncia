@@ -174,6 +174,11 @@ impl Place {
                 if let Renamed::Yes(..) = self.side.rename(b"repos/lock", Some(&mut self.root), &to)? {
                     break;
                 }
+                // One of ours that stayed there when the folder was away for a moment.
+                if self.is_mine(&to)? {
+                    self.root.remove(&to)?;
+                    continue;
+                }
                 if start.elapsed() > PATIENCE {
                     self.unlock(dir, &names[..n])?;
                     return Ok(false);
@@ -350,7 +355,14 @@ impl Place {
                 Some(tip) => objects.contains(&mut self.root, &tip, &id)?,
                 None => false,
             };
-            if !safe {
+            if safe {
+                continue;
+            }
+            // There is a question about this branch, or the other laptop never had these commits: that must stay in sight.
+            let row = self.records.row(&Path::new(&join(&git, &name)))?;
+            if row.open() && name.starts_with(b"refs/heads/") && old.branch() != Some(&name) {
+                self.keep_branch(&git, &refs, &name, &id)?
+            } else {
                 self.save_tip(dir, &name, &id)?
             }
         }
@@ -502,13 +514,39 @@ impl Place {
                 Some(there) if there == text => return Ok(()),
                 Some(_) => {}
                 None => {
-                    self.root.replace(&at, &text)?;
+                    self.show(&at, &text)?;
                     // Only then may the branch go on.
                     return files::flush(&mut self.root, &mut self.side);
                 }
             }
         }
         Ok(())
+    }
+    /// The branch goes on without this commit, so it gets one of its own beside it.
+    fn keep_branch(&mut self, git: &[u8], refs: &std::collections::BTreeMap<Vec<u8>, Oid>, name: &[u8], id: &Oid) -> Result<()> {
+        for n in 1.. {
+            let name = [name, b"-syncia", if n == 1 { String::new() } else { format!("-{n}") }.as_bytes()].concat();
+            match refs.get(&name) {
+                Some(there) if there == id => break,
+                Some(_) => {}
+                None => {
+                    self.show(&join(git, &name), format!("{id}\n").as_bytes())?;
+                    return files::flush(&mut self.root, &mut self.side);
+                }
+            }
+        }
+        Ok(())
+    }
+    /// A name of ours for a commit. After a power cut it is there with this content or not at all, or git would not work any more.
+    pub(super) fn show(&mut self, at: &[u8], text: &[u8]) -> Result<()> {
+        let part = b"repos/name";
+        self.side.write(part, text, Kind::File)?;
+        files::flush(&mut self.root, &mut self.side)?;
+        self.root.remove(at)?;
+        match self.side.rename(part, Some(&mut self.root), at)? {
+            Renamed::Yes(..) => Ok(()),
+            _ => Err(Error { what: "somebody else uses the name of a branch".into(), one_file: true, elsewhere: false }),
+        }
     }
     /// So that `git reflog` says what happened.
     fn reflog(&mut self, dir: &[u8], old: &Checkout, new: &Checkout) -> Result<()> {

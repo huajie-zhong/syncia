@@ -88,6 +88,7 @@ thread_local! {
     /// Packs and loose objects that were read before, by all their bytes.
     static READ: RefCell<HashMap<u64, Rc<BTreeMap<Id, Object>>>> = RefCell::default();
     /// Every state of a repository that was seen, by the text that stands for it.
+    static HALF: RefCell<Vec<(usize, &'static str, bool)>> = RefCell::default();
     static STATES: RefCell<HashMap<String, Rc<State>>> = RefCell::default();
 }
 fn number(bytes: &[u8]) -> u64 { use std::hash::{DefaultHasher, Hasher}; let mut h = DefaultHasher::new(); h.write(bytes); h.finish() }
@@ -256,7 +257,10 @@ pub fn whole(c: &Computer) -> BTreeSet<String> {
     out
 }
 /// A new case begins.
-pub fn start() { STATES.with_borrow_mut(|s| s.clear()) }
+pub fn start() { STATES.with_borrow_mut(|s| s.clear()); HALF.with_borrow_mut(|h| h.clear()) }
+/// A person deleted this one, and then the power went: some of it is back, and what git cannot work with then is nobody's fault.
+pub fn deleted(l: usize, name: &str) { HALF.with_borrow_mut(|h| h.extend(REPOS.iter().find(|r| **r == name).map(|r| (l, *r, false)))) }
+pub fn cut(l: usize) { HALF.with_borrow_mut(|h| h.iter_mut().for_each(|h| h.2 |= h.0 == l)) }
 /// A state without anything that is not committed, on this commit.
 pub fn has(text: &str, commit: &str) -> bool { STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.clean && s.tip.is_some_and(|t| hex(&t) == commit))) }
 /// A repository is on its way into the history there, or out of it, and in pieces for now. Syncia finishes that first.
@@ -264,6 +268,10 @@ pub fn moving(l: usize) -> bool { computer(l, |c, _| files_if(c, BESIDE, |p| p.s
 pub fn known(text: &str) -> bool { STATES.with_borrow(|s| s.contains_key(text) || parse(text).is_some_and(|id| s.values().any(|s| s.before.contains(&id)))) }
 /// This commit comes after the other one.
 pub fn after(new: &str, old: &str) -> bool { let (Some(new), Some(old)) = (parse(new), parse(old)) else { return false }; STATES.with_borrow(|s| s.values().any(|s| s.tip == Some(new) && s.before.contains(&old))) }
+/// This state of a repository needs that commit.
+pub fn needs(text: &str, commit: &str) -> bool { let Some(id) = parse(commit) else { return false }; STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.before.contains(&id))) }
+/// Everything in it is committed.
+pub fn clean(text: &str) -> bool { STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.clean)) }
 /// All that is in the first one is in the second one too, which came later.
 pub fn within(a: &str, b: &str) -> bool { STATES.with_borrow(|s| match (s.get(a), s.get(b)) { (Some(a), Some(b)) => a.tip.is_none_or(|t| b.before.contains(&t)) && a.staged.is_subset(&b.staged) && a.files.is_subset(&b.files), _ => false }) }
 /// Git works with every repository, and no lock is left.
@@ -271,7 +279,7 @@ pub fn check(l: usize) -> Result<(), String> {
     computer(l, |c, _| {
         for name in repos(c, ROOT) {
             let r = Repo::new(c, &format!("{ROOT}/{name}")).unwrap();
-            if let Some(why) = r.trouble() { return Err(format!("TORN: the repository {name} on laptop {l}: {why}")) }
+            if let Some(why) = r.trouble().filter(|_| !HALF.with_borrow(|h| h.contains(&(l, name, true)))) { return Err(format!("TORN: the repository {name} on laptop {l}: {why}")) }
             let mut left = vec![(String::new(), r.git)];
             while let Some((at, d)) = left.pop() { for (n, &id) in c.dir(d).unwrap() { let path = format!("{at}/{}", String::from_utf8_lossy(n)); if path.ends_with(".lock") { return Err(format!("LOCKED: {name}/.git{path} on laptop {l} is {:?}", String::from_utf8_lossy(c.bytes(id)))) } if c.dir(id).is_ok() { left.push((path, id)) } } }
         }

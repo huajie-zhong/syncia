@@ -85,8 +85,12 @@ impl Judge {
         for (i, v) in self.all.iter().enumerate() { if v.path == path && v.text.is_some() && (self.down[l] || v.text.as_deref() == saw) { self.own_over[l].insert(i); } }
         // What a person deletes in a repository may have been a part of earlier states too.
         if path.contains("/.git") { for (i, v) in self.all.iter().enumerate() { if v.path == path { self.replaced[l].insert(i); self.own_over[l].insert(i); } } }
+        // Nobody can go back to a state whose branch they deleted here themselves.
+        if let (Some(commit), None, true) = (saw, text, path.contains("/.git/refs/heads/")) { for (i, v) in self.all.iter().enumerate() { if v.text.as_ref().is_some_and(|t| crate::git::needs(t, commit)) { self.replaced[l].insert(i); self.own_over[l].insert(i); } } }
         // Both did the same in their repositories. If one of them then does more, that looks like two changes.
         if path.contains("/.git") && text.is_some() && self.all.iter().enumerate().any(|(i, v)| v.path == path && v.text.as_deref() == text && v.by != l && !self.shown[l].contains(&i)) { self.vague.insert(path.into()); }
+        // All of these is in what they saw.
+        if let Some(old) = saw.filter(|_| path.ends_with("/.git")) { for v in &mut self.all { if v.path == path && v.text.as_ref().is_some_and(|t| crate::git::clean(t) && crate::git::within(t, old)) { v.over = true } } }
         match saw {
             Some(old) => match self.find(path, old) { Some(v) => { for i in 0..self.all.len() { if self.all[i].path == path && self.all[i].text == self.all[v].text { self.all[i].over = true; self.replaced[l].insert(i); } } } None => { self.vague.insert(path.into()); } },
             None => {
@@ -101,13 +105,13 @@ impl Judge {
         self.all.push(Version { path: path.into(), text: text.map(String::from), by: l, over: false, gone: false })
     }
     /// A person deleted this repository, and with it branches that were still on their way.
-    pub fn end(&mut self, repo: &str) { for v in &mut self.all { if v.path.strip_prefix(repo).is_some_and(|p| p.starts_with('/')) { v.over = true; self.vague.insert(v.path.clone()); } } }
+    pub fn end(&mut self, l: usize, repo: &str) { for (i, v) in self.all.iter_mut().enumerate() { if v.path.strip_prefix(repo).is_some_and(|p| p.starts_with('/')) { self.replaced[l].insert(i); v.over = true; self.vague.insert(v.path.clone()); } } }
     /// A person merged this commit of the other laptop.
     pub fn join(&mut self, l: usize, (commit, branch): &(String, String)) { for v in &mut self.all { if v.by != l && v.text.as_ref().is_some_and(|t| t == commit && v.path == *branch || crate::git::has(t, commit)) { v.over = true } } }
     /// All is quiet, and laptop `l` shows this. If Syncia is not `done`, what comes next still meets what is on its way.
     pub fn quiet(&mut self, l: usize, files: &Files, done: bool) {
         // What nobody replaced or deleted is still there, also if it would come back later.
-        for &i in &self.shown[l] { let v = &self.all[i]; if !v.over && !v.gone && !self.replaced[l].contains(&i) && !self.vague.contains(&v.path) && !self.cut && files.get(&v.path) != v.text.as_ref() && !matches!((files.get(&v.path), &v.text), (Some(new), Some(old)) if crate::git::after(new, old)) && self.broken.is_none() {
+        for &i in &self.shown[l] { let v = &self.all[i]; if !v.over && !v.gone && !self.replaced[l].contains(&i) && !self.vague.contains(&v.path) && !self.cut && files.get(&v.path) != v.text.as_ref() && !(v.path.contains("/.git/refs/heads/") && files.iter().any(|(p, new)| p.contains("/.git/refs/heads/") && (new == v.text.as_ref().unwrap() || crate::git::after(new, v.text.as_ref().unwrap())))) && self.broken.is_none() {
             self.broken = Some(format!("VANISHED: {:?} of {} on laptop {l}, and nobody did that", v.text.as_ref().unwrap(), v.path))
         } }
         if done { self.old = self.all.len(); self.kinds = Default::default() } self.seen(l, files) }
@@ -248,11 +252,14 @@ impl Judge {
             // What a power cut left of a file may stay on one laptop with a question, but never goes to the other one as if a person had saved it.
             // Unless the list hid it at any time: then nothing is known of what it was.
             if now[0].is_some_and(|t| !self.lists.iter().any(|line| hides(line, p)) && !self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) && !self.forgotten.contains(&(p.clone(), t.clone())) && !self.ruins.iter().all(|r| r.contains(&(p.clone(), t.clone()))) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
+            if p.ends_with("-syncia") && now[0].is_some() { continue }
             if vague || self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) { continue }
             let mut heads: BTreeSet<Option<&String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| v.text.as_ref()).collect();
             // Of two states of a repository, one can have all of the other. Then nobody is asked.
             let less: Vec<_> = heads.iter().copied().filter(|a| heads.iter().any(|b| a != b && matches!((a, b), (Some(a), Some(b)) if crate::git::within(a, b) || crate::git::after(b, a)))).collect();
             if less.len() < heads.len() { heads.retain(|h| !less.contains(h)) }
+            // A branch that had to give way got another name.
+            if p.contains("/.git/refs/heads/") { heads.retain(|h| !h.is_some_and(|h| *h != *now[0].unwrap_or(h) && files[0].iter().any(|(q, t)| q != p && q.starts_with(&p[..p.rfind("/refs/").unwrap()]) && (t == h || crate::git::after(t, h))))) }
             if self.wiped && heads.iter().all(Option::is_none) { continue } // Syncia started anew, perhaps while the file could not be read: a deleted one may come back
             if !heads.contains(&now[0]) && !(heads.is_empty() && now[0].is_none()) { return Err(format!("WRONG: {p} is {:?}, the person's last versions are {heads:?}", now[0])) }
             if heads.len() > 1 && heads.iter().filter(|h| h.is_some()).count() > 1 { return Err(format!("NOT TOLD: {p}: {heads:?}")) }

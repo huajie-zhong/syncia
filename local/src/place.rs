@@ -244,7 +244,12 @@ impl Place {
     }
     /// A file with records of its own belongs to a repository now.
     fn mixed(&self) -> Result<bool> {
-        let mixed = self.mixed.take() && self.records.rows()?.iter().any(|r| self.covered_now(r.0.bytes()));
+        let mut mixed = false;
+        if self.mixed.take() {
+            for (path, _) in self.records.rows()? {
+                mixed = mixed || self.covered_now(path.bytes())?
+            }
+        }
         self.mixed.set(mixed);
         Ok(mixed)
     }
@@ -267,12 +272,23 @@ impl Place {
         (self.stale, self.all) = (false, true);
         let texts: Vec<&[u8]> = self.rules.iter().map(|r| &r.text[..]).collect();
         let texts = postcard::to_stdvec(&texts)?;
-        let gone: BTreeSet<Vec<u8>> = self.records.all_paths()?.into_iter().filter(|p| self.rules_hide(p) || self.covered_now(p)).collect();
-        self.records.forget(|p| gone.contains(p), whole, &texts)
+        let mut gone = BTreeSet::new();
+        for path in self.records.all_paths()? {
+            if self.rules_hide(&path) || self.covered_now(&path)? {
+                gone.insert(path);
+            }
+        }
+        let mut settled = vec![];
+        for path in gone.iter().map(|p| Path::new(p)) {
+            if let (Some((_, Item::Ref(_))), Some(Some(hash))) = (item(path.bytes()), self.records.row(&path)?.agreed) {
+                settled.push((path, Row { seen: Some(Seen { sig: None, hash }), agreed: Some(Some(hash)), ..Row::default() }))
+            }
+        }
+        self.records.forget(|p| gone.contains(p), &settled, whole, &texts)
     }
     /// Some files may have changed without a word so far. Worth another look in a while.
     pub fn unsure(&self) -> bool {
-        !self.recent.is_empty() || !self.root.unread.is_empty() || self.denied.iter().any(|p| self.row(p).open())
+        !self.recent.is_empty() || !self.pending.is_empty() || !self.root.unread.is_empty() || self.denied.iter().any(|p| self.row(p).open())
     }
     /// The next round looks at every file: once a day, and after sleep.
     pub fn look_at_all(&mut self) {
@@ -282,6 +298,8 @@ impl Place {
     pub fn start(&mut self, me: Side) -> Res<Engine> {
         let engine = Engine::start(self, me)?;
         if self.crashed {
+            let r = self.note_cut();
+            self.keep_error(r)?;
             self.keep_error(boot().and_then(|boot| self.records.set_meta("running", &boot)).and_then(|_| self.records.flush()))?;
             self.crashed = false
         }
@@ -646,6 +664,14 @@ impl Place {
         if self.stale && !self.crashed {
             self.still_there()?;
             return Ok(Changes::Some(vec![]));
+        }
+        // Only a look into a repository tells which of its branches changed.
+        for path in self.pending.clone() {
+            if let Some((dir, Item::Checkout)) = item(path.bytes()) {
+                if self.repos.contains_key(dir) {
+                    self.look_into(dir).or_else(|e| if e.one_file { Ok(()) } else { Err(e) })?
+                }
+            }
         }
         let pending = std::mem::take(&mut self.pending);
         if std::mem::take(&mut self.all) {

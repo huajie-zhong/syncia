@@ -189,8 +189,8 @@ impl Records {
         Ok(s.query_row([], |r| r.get(0).map(id)).optional()?)
     }
 
-    /// As if there had never been such files. The next round compares everything if `whole`.
-    pub fn forget(&mut self, hidden: impl Fn(&[u8]) -> bool, whole: bool, rules: &[u8]) -> Result<()> {
+    /// As if there had never been such files, or only these rows. The next round compares everything if `whole`.
+    pub fn forget(&mut self, hidden: impl Fn(&[u8]) -> bool, instead: &[(Path, Row)], whole: bool, rules: &[u8]) -> Result<()> {
         let mut head = self.head()?;
         let t = self.0.transaction()?;
         for table in ["files", "log"] {
@@ -198,6 +198,9 @@ impl Records {
             for path in paths.into_iter().filter(|p| hidden(p)) {
                 t.execute(&format!("DELETE FROM {table} WHERE path = ?"), [path])?;
             }
+        }
+        for (path, row) in instead {
+            write(&t, path, row)?
         }
         if whole {
             (head.point, head.offer) = (None, None);
