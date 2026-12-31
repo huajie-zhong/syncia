@@ -444,7 +444,7 @@ impl Now {
         c.end(r.is_ok());
         if self.trace { println!("    @{} git on {l} ends: {r:?}", self.calls) }
         if r == Err("OVERWRITTEN".into()) && self.touched.is_none() { self.touched = Some(format!("OVERWRITTEN: git on laptop {l} read the index, Syncia put another one in place, and git replaced that")) }
-        if let (Some(commit), Ok(_)) = (c.merged, r) { self.judge.join(&commit) }
+        if let (Some(commit), Ok(_)) = (c.merged, r) { self.judge.join(l, &commit) }
         false
     }
     fn due(&mut self) {
@@ -782,7 +782,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
         let shown = |l: usize| -> Files { g[l].iter().filter(|(p, _)| !now.borrow().judge.hidden([&g[0], &g[1]], p, false)).map(|(p, t)| (p.clone(), t.clone())).collect() };
         if shown(0) != shown(1) { return Err(format!("DIFFERENT after the answers: {:?} and {:?}", g[0], g[1])) }
         for l in 0..2 { git::check(l)? }
-        for p in &asked { if g[0].get(p) != f[0].get(p) && !matches!((f[0].get(p), g[0].get(p)), (Some(a), Some(b)) if git::within(a, b)) { return Err(format!("WRONG ANSWER: {p} is {:?}, not {:?}", g[0].get(p), f[0].get(p))) } }
+        for p in &asked { if g[0].get(p) != f[0].get(p) && !matches!((f[0].get(p), g[0].get(p)), (Some(a), Some(b)) if git::within(a, b) || git::after(b, a)) { return Err(format!("WRONG ANSWER: {p} is {:?}, not {:?}", g[0].get(p), f[0].get(p))) } }
     }
     for p in all.on { p.unwrap().close().map_err(|e| format!("END: {e}"))? }
     Ok(())

@@ -80,15 +80,11 @@ impl Place {
             Some(mine) => self.has_commit(&objects, mine, tip)?,
             None => false,
         };
-        if held.theirs != Some(tip) || held.on != on && !on.is_empty() {
-            // They may have merged it there, and then opened this branch.
-            let merged = match raw.refs().get(&held.on) {
-                Some(before) if held.theirs == Some(tip) && !held.had_it => self.has_commit(&objects, *before, tip)?,
-                _ => false,
-            };
-            (held.theirs, held.on, held.had_it) = (Some(tip), on.clone(), has_theirs && !merged)
+        if held.theirs != Some(tip) {
+            (held.theirs, held.on, held.had_it) = (Some(tip), on.clone(), has_theirs)
         }
-        held.had_it &= has_theirs;
+        // Another branch that is open now says nothing about that.
+        held.had_it &= has_theirs || held.on != on;
 
         // `aria/main`, also for the branch that is open here.
         let taken = String::from_utf8_lossy(raw.get(b"config").unwrap_or_default()).contains(&format!("[remote \"{peer}\"]"));

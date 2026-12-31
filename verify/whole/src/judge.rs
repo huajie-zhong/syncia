@@ -103,7 +103,7 @@ impl Judge {
     /// A person deleted this repository, and with it branches that were still on their way.
     pub fn end(&mut self, repo: &str) { for v in &mut self.all { if v.path.strip_prefix(repo).is_some_and(|p| p.starts_with('/')) { v.over = true; self.vague.insert(v.path.clone()); } } }
     /// A person merged this commit of the other laptop.
-    pub fn join(&mut self, (commit, branch): &(String, String)) { for v in &mut self.all { if v.text.as_ref().is_some_and(|t| t == commit && v.path == *branch || crate::git::has(t, commit)) { v.over = true } } }
+    pub fn join(&mut self, l: usize, (commit, branch): &(String, String)) { for v in &mut self.all { if v.by != l && v.text.as_ref().is_some_and(|t| t == commit && v.path == *branch || crate::git::has(t, commit)) { v.over = true } } }
     /// All is quiet, and laptop `l` shows this. If Syncia is not `done`, what comes next still meets what is on its way.
     pub fn quiet(&mut self, l: usize, files: &Files, done: bool) {
         // What nobody replaced or deleted is still there, also if it would come back later.

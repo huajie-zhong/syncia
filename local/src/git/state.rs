@@ -236,7 +236,9 @@ impl Place {
     /// Its records can go: it is covered for good, and not only while nobody can look into the repository.
     pub(crate) fn covered_now(&self, path: &[u8]) -> bool {
         let dir = item(path).map(|i| i.0).or_else(|| self.repo_of(path).map(|r| r.0));
-        dir.and_then(|d| self.repos.get(d)).is_some_and(|r| r.trouble.is_none() && r.seen.is_some()) && self.covered(path)
+        // The open branch may have been deleted before, and has no commit yet: once another one is open, that still has to be told.
+        let unborn = |r: &Repo| r.now.tip.is_none() && matches!(item(path), Some((_, Item::Ref(_))));
+        dir.and_then(|d| self.repos.get(d)).is_some_and(|r| r.trouble.is_none() && r.seen.is_some() && !unborn(r)) && self.covered(path)
     }
     pub(crate) fn is_repo(&mut self, dir: &[u8]) -> Result<bool> {
         let git = join(dir, b".git");
