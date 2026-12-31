@@ -164,6 +164,7 @@ impl Place {
     /// All of these, or none and `false`. An end of the program must not leave one behind: `unlock_all`.
     fn lock(&mut self, dir: &[u8], names: &[Vec<u8>]) -> Result<bool> {
         self.side.replace(b"repos/locks", &postcard::to_stdvec(&(dir, names))?)?;
+        self.locked = true;
         let start = Instant::now();
         for (n, name) in names.iter().enumerate() {
             let to = join(&join(dir, b".git"), name);
@@ -183,6 +184,7 @@ impl Place {
         Ok(true)
     }
     fn unlock(&mut self, dir: &[u8], names: &[Vec<u8>]) -> Result<()> {
+        self.locked = false;
         for name in names {
             let at = join(&join(dir, b".git"), name);
             self.step()?;
@@ -309,9 +311,13 @@ impl Place {
                     Some((sig, body, _)) => {
                         use syncia_core::Body;
                         let (here, row) = (body.hash(), self.records.row(&Path::new(&full))?);
-                        // The same file, or one that nobody but this laptop knows yet: it stays, as an edit after this.
-                        if here_is(here, f) || row.seen.map(|s| s.hash) != Some(here) || row.agreed != Some(Some(here)) {
+                        if here_is(here, f) {
                             continue;
+                        }
+                        // One that nobody but this laptop knows yet is not put aside.
+                        if row.seen.map(|s| s.hash) != Some(here) || row.agreed != Some(Some(here)) {
+                            self.git_errors.insert(dir.into(), format!("{} is here too, and is another file", String::from_utf8_lossy(&f.path)));
+                            return Ok(None);
                         }
                         Some((here, sig))
                     }

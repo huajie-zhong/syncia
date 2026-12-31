@@ -84,6 +84,8 @@ pub struct Place {
     pub(crate) contained: HashMap<(Oid, Oid), bool>,
     /// A repository is being looked into, so nothing else begins that.
     pub(crate) gathering: bool,
+    /// Something is put in place, and these locks are ours.
+    pub(crate) locked: bool,
     /// Some files may belong to a repository now, or no longer.
     pub(crate) mixed: Cell<bool>,
     /// Files of the other laptop that this system cannot have.
@@ -191,7 +193,7 @@ impl Place {
         }
         let rules: Vec<Vec<u8>> = records.meta("rules")?.map_or(Ok(vec![]), |b| postcard::from_bytes(&b))?;
         let rules = rules.into_iter().map(Rules::new).collect();
-        let mut place = Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), repos: BTreeMap::new(), apart: BTreeSet::new(), asks: BTreeSet::new(), told: HashMap::new(), contained: HashMap::new(), git_errors: HashMap::new(), gathering: false, mixed: Cell::new(false), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, #[cfg(test)] steps: None, error: RefCell::new(None), _alone: alone };
+        let mut place = Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), repos: BTreeMap::new(), apart: BTreeSet::new(), asks: BTreeSet::new(), told: HashMap::new(), contained: HashMap::new(), git_errors: HashMap::new(), gathering: false, locked: false, mixed: Cell::new(false), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, #[cfg(test)] steps: None, error: RefCell::new(None), _alone: alone };
         place.finish_landings()?;
         Ok(place)
     }

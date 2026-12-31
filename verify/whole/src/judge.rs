@@ -85,6 +85,8 @@ impl Judge {
         for (i, v) in self.all.iter().enumerate() { if v.path == path && v.text.is_some() && (self.down[l] || v.text.as_deref() == saw) { self.own_over[l].insert(i); } }
         // What a person deletes in a repository may have been a part of earlier states too.
         if path.contains("/.git") { for (i, v) in self.all.iter().enumerate() { if v.path == path { self.replaced[l].insert(i); self.own_over[l].insert(i); } } }
+        // Both did the same in their repositories. If one of them then does more, that looks like two changes.
+        if path.contains("/.git") && text.is_some() && self.all.iter().enumerate().any(|(i, v)| v.path == path && v.text.as_deref() == text && v.by != l && !self.shown[l].contains(&i)) { self.vague.insert(path.into()); }
         match saw {
             Some(old) => match self.find(path, old) { Some(v) => { for i in 0..self.all.len() { if self.all[i].path == path && self.all[i].text == self.all[v].text { self.all[i].over = true; self.replaced[l].insert(i); } } } None => { self.vague.insert(path.into()); } },
             None => {
@@ -98,6 +100,8 @@ impl Judge {
         self.cut |= self.down[l]; // Syncia starts after a power cut, and cannot know that this came later
         self.all.push(Version { path: path.into(), text: text.map(String::from), by: l, over: false, gone: false })
     }
+    /// A person deleted this repository, and with it branches that were still on their way.
+    pub fn end(&mut self, repo: &str) { for v in &mut self.all { if v.path.strip_prefix(repo).is_some_and(|p| p.starts_with('/')) { v.over = true; self.vague.insert(v.path.clone()); } } }
     /// A person merged this commit of the other laptop.
     pub fn join(&mut self, (commit, branch): &(String, String)) { for v in &mut self.all { if v.text.as_ref().is_some_and(|t| t == commit && v.path == *branch || crate::git::has(t, commit)) { v.over = true } } }
     /// All is quiet, and laptop `l` shows this. If Syncia is not `done`, what comes next still meets what is on its way.

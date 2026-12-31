@@ -155,6 +155,7 @@ pub struct Repo {
     all: bool,
     some: BTreeSet<Vec<u8>>,
     pub stale: bool,
+    gone: bool,
     /// Why it cannot be synced.
     pub trouble: Option<String>,
 }
@@ -321,10 +322,7 @@ impl Place {
     }
     fn items_of(&self, dir: &[u8]) -> Vec<Vec<u8>> {
         let git = join(dir, b".git");
-        let repo = &self.repos[dir];
-        if repo.trouble.is_some() || repo.seen.is_none() {
-            return vec![];
-        }
+        let Some(repo) = self.repos.get(dir).filter(|r| r.trouble.is_none() && r.seen.is_some()) else { return vec![] };
         let files = [&b"config"[..]].into_iter().chain([&b"info/exclude"[..], b"info/attributes"].into_iter().filter(|f| repo.raw.get(f).is_some()));
         [git.clone()].into_iter().chain(files.chain(repo.refs.keys().map(|k| &k[..])).map(|n| join(&git, n))).collect()
     }
@@ -431,9 +429,16 @@ impl Place {
         let begin = Instant::now();
         let git = join(dir, b".git");
         let Some(raw) = self.raw(dir)? else { return Ok(Some("git is at work")) };
+        if raw.get(b"HEAD").is_none() && !self.is_repo(dir)? {
+            self.repos.remove(dir);
+            self.all = true;
+            return Ok(None);
+        }
         let mut repo = self.repos.remove(dir).unwrap();
         let r = self.look_with(dir, &git, &mut repo, raw, begin);
-        self.repos.insert(dir.to_vec(), repo);
+        if !repo.gone {
+            self.repos.insert(dir.to_vec(), repo);
+        }
         r
     }
     fn look_with(&mut self, dir: &[u8], git: &[u8], repo: &mut Repo, raw: Raw, begin: Instant) -> Result<Option<&'static str>> {
@@ -533,8 +538,14 @@ impl Place {
         let old = std::mem::replace(&mut repo.stale, false);
         self.repos.insert(dir.to_vec(), std::mem::take(repo));
         let again = self.gather();
-        *repo = self.repos.remove(dir).unwrap_or_default();
+        let still = self.repos.remove(dir);
+        let gone = still.is_none(); // moved away, or deleted
+        *repo = still.unwrap_or_default();
+        repo.gone = gone;
         again?;
+        if gone {
+            return Ok(None);
+        }
         let mut same = !repo.stale && self.raw(dir)? == Some(raw.clone());
         for (full, sig) in &looked {
             same = same && self.root.stat(full)? == *sig
@@ -619,13 +630,15 @@ impl Place {
         let mut names: Vec<Vec<u8>> = ["HEAD", "index", "packed-refs", "config", "shallow", "info/exclude", "info/attributes", "logs/refs/stash", "objects/info/alternates"].iter().chain(GOING_ON).map(|n| n.as_bytes().to_vec()).collect();
         for lock in ["index.lock", "HEAD.lock", "packed-refs.lock"] {
             let lock = join(&git, lock.as_bytes());
-            if self.root.stat(&lock)?.is_some() && !self.is_mine(&lock)? {
+            if self.root.stat(&lock)?.is_some() && !self.left_over(&lock)? {
                 return Ok(None);
             }
         }
         for top in GOING_ON_DIRS.iter().chain(&["refs"]) {
             for path in self.root.list(&join(&git, top.as_bytes()), |d| d.ends_with(b"/refs/remotes") || d.ends_with(b"/refs/syncia"))? {
-                if !path.ends_with(b".lock") {
+                if path.ends_with(b".lock") {
+                    self.left_over(&path)?;
+                } else {
                     names.push(path[git.len() + 1..].to_vec())
                 }
             }
@@ -664,6 +677,14 @@ impl Place {
             }
         }
         Ok(Some(raw))
+    }
+    /// A lock of ours. If nothing is put in place now, its folder was moved meanwhile, and git would wait for ever.
+    fn left_over(&mut self, lock: &[u8]) -> Result<bool> {
+        let mine = self.is_mine(lock)?;
+        if mine && !self.locked && !self.options.read_only {
+            self.root.remove(lock)?
+        }
+        Ok(mine)
     }
     pub(crate) fn objects(&mut self, dir: &[u8]) -> Result<Objects> {
         Objects::new(&mut self.root, &join(dir, b".git"))

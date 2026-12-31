@@ -182,7 +182,8 @@ fn known(l: usize, p: Name) -> Name {
 pub fn short(bytes: &[u8]) -> String { let s = String::from_utf8_lossy(bytes).into_owned(); match s.split_once('|') { Some((a, rest)) if rest.len() + a.len() + 1 >= LARGE && s == long(a) => a.into(), _ => s } }
 fn long(text: &str) -> String { let mut s = String::new(); while s.len() <= LARGE { s += text; s += "|" } s }
 /// The person's folder, also while it is somewhere else.
-fn own(c: &Computer) -> Files { files(c, if c.find(TOP, AWAY.as_bytes(), true).is_ok() { AWAY } else { ROOT }) }
+fn own_top(c: &Computer) -> &'static str { if c.find(TOP, AWAY.as_bytes(), true).is_ok() { AWAY } else { ROOT } }
+fn own(c: &Computer) -> Files { files(c, own_top(c)) }
 fn everywhere(c: &Computer) -> BTreeSet<String> {
     let own = files_if(c, BESIDE, |p| p.starts_with("history/") || p.starts_with("work/") || p.starts_with("large/")).into_values();
     files(c, ROOT).into_values().chain(files(c, AWAY).into_values()).chain(files(c, OTHER).into_values()).chain(files(c, "home/aside").into_values()).chain(own).chain(git::whole(c)).collect()
@@ -413,19 +414,20 @@ impl Now {
         self.calm &= matches!(op, Power { .. });
         // What a person does in a repository makes another version of all of it.
         let inside = match &op { Save { l, p, .. } | Delete { l, p } | Open { l, p, .. } | DeleteDir { l, p } if git::covered(&format!("{p}/")) => Some(*l), Close { l } => Some(*l), Move { l, p, to } if git::covered(p) || git::covered(to) => Some(*l), _ => None };
-        let before = inside.map(|l| computer(l, |c, _| git::versions(c, ROOT)));
+        let before = inside.map(|l| computer(l, |c, _| git::versions(c, own_top(c))));
         let r = self.act(&op);
-        if let (Some(l), Some(before), Ok(())) = (inside, before, &r) { self.versions(l, before, matches!(op, DeleteDir { .. })) }
+        if let (Some(l), Some(before)) = (inside, before) { self.versions(l, before, matches!(op, DeleteDir { .. })) }
         if self.trace { println!("    @{} {op:?}{}", self.calls, match &r { Ok(()) => String::new(), Err(e) => format!(": {e:?}") }) }
         // Syncia reads the file: the program that saves tries again.
         if matches!(r, Err(Code::Sharing | Code::Again)) { self.waits.push(op) }
     }
     fn versions(&mut self, l: usize, before: Files, gone: bool) {
-        let after = computer(l, |c, _| git::versions(c, ROOT));
+        let after = computer(l, |c, _| git::versions(c, own_top(c)));
         let all: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
         for p in all { if before.get(p) != after.get(p) {
             if gone && self.judge.racing(l, p) { self.judge.excuse(p) }
-            self.judge.act(l, p, before.get(p).map(|t| &t[..]), after.get(p).map(|t| &t[..]))
+            self.judge.act(l, p, before.get(p).map(|t| &t[..]), after.get(p).map(|t| &t[..]));
+            if p.ends_with("/.git") && !after.contains_key(p) { self.judge.end(p) }
         } }
     }
     /// The next step of a command. `false`: it has ended.
@@ -433,7 +435,7 @@ impl Now {
         self.untouched(true);
         let l = self.running[i].l;
         self.calm = false;
-        let before = computer(l, |c, _| git::versions(c, ROOT));
+        let before = computer(l, |c, _| git::versions(c, own_top(c)));
         let r = self.running[i].step();
         self.versions(l, before, false);
         self.untouched(false);
@@ -649,6 +651,8 @@ fn impossible() -> BTreeSet<String> {
     // The file that an editor leaves behind keeps its folder: Syncia never deletes what it does not sync.
     let all: BTreeSet<String> = (0..2).flat_map(|l| computer(l, |c, _| files_if(c, ROOT, |_| true)).into_keys()).collect();
     let both: BTreeSet<String> = all.iter().filter(|p| all.iter().any(|q| q.strip_prefix(p.as_str()).or(p.strip_prefix(q.as_str())).is_some_and(|r| r.starts_with('/')))).cloned().collect();
+    // Nor can a repository come where a person has made files of their own that are not in one.
+    let both: BTreeSet<String> = both.into_iter().chain((0..2).flat_map(|l| computer(l, |c, _| git::REPOS.into_iter().filter(|r| c.find(TOP, full(r).as_bytes(), true).is_ok() && c.find(TOP, full(&format!("{r}/.git/HEAD")).as_bytes(), true).is_err()).map(|r| format!("{r}/.git")).collect::<Vec<_>>()))).collect();
     if windows == [false; 2] { return both }
     let mut out: BTreeSet<String> = (0..2).flat_map(|l| computer(l, |c, _| files(c, ROOT).into_keys().filter(|p| c.find(TOP, full(p).as_bytes(), false).is_ok_and(|n| matches!(c.node(n).what, kernel::What::Link(_)))).collect::<Vec<_>>())).collect();
     out.extend(both);
@@ -717,7 +721,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
         while !n.running.is_empty() { n.git(0); }
         late = !n.held.is_empty();
         n.untouched(true);
-        for l in 0..2 { while n.held.iter().any(|h| h.0 == l) { n.happen(Close { l }) } n.happen(Room { l }); computer(l, |c, now| { let shut: Vec<u64> = c.nodes.iter().filter(|x| x.1.mode == 0).map(|x| *x.0).collect(); for s in shut { let m = if c.dir(s).is_ok() { 0o755 } else { 0o644 }; c.own(s, true, now); c.rights(s, m, now).unwrap() } }); n.untouched(false); n.happen(Front { l }); n.happen(Back { l }); n.happen(Tell { l }); }
+        for l in 0..2 { while n.held.iter().any(|h| h.0 == l) { n.happen(Close { l }) } n.happen(Room { l }); computer(l, |c, now| { let shut: Vec<u64> = c.nodes.iter().filter(|x| x.1.mode == 0).map(|x| *x.0).collect(); for s in shut { let m = if c.dir(s).is_ok() { 0o755 } else { 0o644 }; c.own(s, true, now); c.rights(s, m, now).unwrap() } }); n.untouched(false); n.happen(Front { l }); n.happen(Back { l }); n.happen(Tell { l }); git::unlock(l) }
         n.untouched(false);
         for op in std::mem::take(&mut n.waits) { n.happen(op) }
         // A firewall and a slow network may stay as they are.
