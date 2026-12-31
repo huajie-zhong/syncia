@@ -428,8 +428,8 @@ impl Now {
         let after = computer(l, |c, _| git::versions(c, own_top(c)));
         let all: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
         for p in all { if before.get(p) != after.get(p) {
-            // Or Syncia just had it in pieces.
-            if gone && self.judge.racing(l, p) || !before.contains_key(p) && git::moving(l) { self.judge.excuse(p) }
+            // Or Syncia just had it in pieces. Then nobody has seen what comes of it.
+            if gone && self.judge.racing(l, p) || p.ends_with("/.git") && git::moving(l) { self.judge.excuse(p) }
             self.judge.act(l, p, before.get(p).map(|t| &t[..]), after.get(p).map(|t| &t[..]));
             if p.ends_with("/.git") && !after.contains_key(p) { self.judge.end(l, p) }
         } }
@@ -748,6 +748,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
     if trace { println!("  laptop 0: {:?}\n  laptop 1: {:?}", f[0], f[1]) }
     if trace && std::env::var("FILES").is_ok() { for l in 0..2 { println!("  all on laptop {l}:"); computer(l, |c, _| for (p, t) in files_if(c, "home", |p| !p.contains("records")) { println!("    {p}: {:?}", t.chars().take(50).collect::<String>()) }) } }
     let asked: BTreeSet<String> = states.iter().flat_map(|s| &s.questions).map(|q| String::from_utf8_lossy(q).into_owned()).collect();
+    now.borrow_mut().judge.questions |= !asked.is_empty();
     if trace && !asked.is_empty() { println!("  questions: {asked:?}") }
     if let Some(d) = states.iter().flat_map(|s| &s.denied).find(|d| !odd.contains(&*String::from_utf8_lossy(d)) && !asked.iter().any(|q| q.as_bytes().starts_with(d) || d.starts_with(q.as_bytes()))) { return Err(format!("STILL DENIED: {}", String::from_utf8_lossy(d))) }
     for l in 0..2 { git::check(l)? }

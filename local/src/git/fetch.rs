@@ -1,8 +1,8 @@
 //! What a laptop needs before it can put a checkout or a branch in place: files that it has nowhere, and git's objects. All
 //! of it is here before the core hears of the change, so nothing in the repository waits for the network.
 use super::{landing::staged, objects::*, state::*};
-use crate::{files::{self, Body, Kind, Open, Renamed}, large::Want, place::Place, Result, WINDOWS};
-use std::collections::HashMap;
+use crate::{files::{self, Body, Kind, Open, Renamed}, large::Want, place::Place, Error, Result, WINDOWS};
+use std::collections::{BTreeMap, HashMap};
 use syncia_core::{At, Body as _, Hash, Item as Offered, Path};
 
 /// Objects are named by what is in them.
@@ -154,12 +154,46 @@ impl Place {
     pub fn forget_told(&mut self) {
         self.told.clear()
     }
-    fn place_objects(&mut self, dir: &[u8], mut paths: Vec<Vec<u8>>) -> Result<()> {
+    /// Each one after all that it needs, so that a commit that is here is here with everything, whatever happens in between.
+    fn in_order(&mut self, dir: &[u8], paths: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
+        let (mut out, mut commits, mut last) = (vec![], BTreeMap::new(), vec![]);
+        let mut trees = vec![];
+        for path in paths {
+            let id = loose_name(path.strip_prefix(&named(dir, "")[..]).unwrap_or_default());
+            let what = match (id, self.side.read(&staged(&path, &NAMED))?) {
+                (Some(_), Some(file)) => needs(&file)?,
+                _ => (0, vec![]),
+            };
+            match (what, id) {
+                ((0, _), _) => out.push(path),
+                ((1, _), _) => trees.push(path),
+                ((2, parents), Some(id)) => drop(commits.insert(id, (path, parents))),
+                _ => last.push(path),
+            }
+        }
+        // An index comes after its pack.
+        out.sort_by_key(|p| p.ends_with(b".idx"));
+        out.extend(trees);
+        while let Some(&first) = commits.keys().next() {
+            let mut left = vec![first];
+            while let Some(&id) = left.last() {
+                match commits.get(&id).and_then(|c| c.1.iter().find(|p| commits.contains_key(p))) {
+                    Some(&parent) => left.push(parent),
+                    None => {
+                        left.pop();
+                        out.extend(commits.remove(&id).map(|c| c.0))
+                    }
+                }
+            }
+        }
+        out.extend(last);
+        Ok(out)
+    }
+    fn place_objects(&mut self, dir: &[u8], paths: Vec<Vec<u8>>) -> Result<()> {
         if self.options.read_only {
             return Ok(());
         }
-        // Until all are there, one may name others that are missing. An index comes after its pack.
-        paths.sort_by_key(|p| p.ends_with(b".idx"));
+        let paths = self.in_order(dir, paths)?;
         self.side.write(&partial(dir), dir, Kind::File)?;
         files::flush_hard(&mut self.side, self.options.pads)?;
         for path in &paths {
@@ -172,6 +206,9 @@ impl Place {
                 }
             }
             if !matches!(self.side.rename(&staged(path, &NAMED), Some(&mut self.root), path)?, Renamed::Yes(..)) {
+                if self.root.stat(path)?.is_none() {
+                    return Err(Error::new("a file of a repository is not where it was")); // Syncia's own folder is gone, or the like
+                }
                 self.side.remove(&staged(path, &NAMED))?
             }
         }

@@ -237,6 +237,17 @@ pub fn whole_file(name: &str, file: &Open) -> Result<bool> {
     }
     Ok(file.part(at, 21)? == sum.digest().bytes())
 }
+/// What a loose object is, and the commits that it needs.
+pub fn needs(file: &Open) -> Result<(u8, Vec<Oid>)> {
+    let mut start = [0; 8];
+    let n = flate2::read::ZlibDecoder::new(&file.part(0, 512)?[..]).read(&mut start).unwrap_or(0);
+    Ok(match &start[..n] {
+        [b'b', ..] => (0, vec![]),
+        [b't', b'r', ..] => (1, vec![]),
+        [b'c', ..] => (2, open_loose(&file.read()?).and_then(|o| super::format::commit(&o.1)).map_or(vec![], |c| c.parents)),
+        _ => (3, vec![]),
+    })
+}
 fn readable(root: &mut Tree, path: &[u8]) -> Result<Option<Open>> {
     match root.read(path) {
         Err(e) if e.one_file => Ok(None),

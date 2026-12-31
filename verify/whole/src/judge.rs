@@ -45,6 +45,10 @@ pub struct Judge {
     /// it does not run. `new`: what one damaged before that, or while Syncia could not read it.
     pub opened: [bool; 2],
     pub new: BTreeSet<String>,
+    /// Branches that a person deleted.
+    pub deleted: BTreeSet<String>,
+    /// There was a question, and with an answer a branch may leave the sight of a person.
+    pub questions: bool,
     /// What cuts left of files on each laptop. If that is the same on both, there is nothing to choose from.
     ruins: [BTreeSet<(String, String)>; 2],
     /// The same, where the records of that were deleted since.
@@ -79,7 +83,7 @@ impl Judge {
     pub fn act(&mut self, l: usize, path: &str, saw: Option<&str>, text: Option<&str>) {
         if crate::git::covered(path) {
             // Perhaps an ordinary file by now: the repository was deleted on the other laptop.
-            if let Some(saw) = saw { for (i, v) in self.all.iter_mut().enumerate() { if v.by == l && v.text.as_ref().is_some_and(|t| crate::git::with_file(t, saw)) { v.over = true; self.replaced[l].insert(i); if crate::git::moving(l) { self.vague.insert(v.path.clone()); } } } }
+            if let Some(saw) = saw { for (i, v) in self.all.iter_mut().enumerate() { if (v.by == l || self.shown[l].contains(&i)) && v.text.as_ref().is_some_and(|t| crate::git::with_file(t, saw)) { v.over |= v.by == l; self.replaced[l].insert(i); if crate::git::moving(l) { self.vague.insert(v.path.clone()); } } } }
             return
         }
         if self.unsure[l] { self.vague.insert(path.into()); }
@@ -89,6 +93,7 @@ impl Judge {
         for (i, v) in self.all.iter().enumerate() { if v.path == path && v.text.is_some() && (self.down[l] || v.text.as_deref() == saw) { self.own_over[l].insert(i); } }
         // What a person deletes in a repository may have been a part of earlier states too.
         if path.contains("/.git") { for (i, v) in self.all.iter().enumerate() { if v.path == path { self.replaced[l].insert(i); self.own_over[l].insert(i); } } }
+        if text.is_none() { self.deleted.insert(path.into()); }
         // Nobody can go back to a state whose branch they deleted here themselves.
         if let (Some(commit), None, true) = (saw, text, path.contains("/.git/refs/heads/")) { for (i, v) in self.all.iter().enumerate() { if v.text.as_ref().is_some_and(|t| crate::git::needs(t, commit)) { self.replaced[l].insert(i); self.own_over[l].insert(i); } } }
         // Both did the same in their repositories. If one of them then does more, that looks like two changes.
@@ -115,7 +120,7 @@ impl Judge {
     /// All is quiet, and laptop `l` shows this. If Syncia is not `done`, what comes next still meets what is on its way.
     pub fn quiet(&mut self, l: usize, files: &Files, done: bool) {
         // What nobody replaced or deleted is still there, also if it would come back later.
-        for &i in &self.shown[l] { let v = &self.all[i]; if !v.over && !v.gone && !self.replaced[l].contains(&i) && !self.vague.contains(&v.path) && !self.cut && files.get(&v.path) != v.text.as_ref() && !matches!((&v.text, files.get(&v.path)), (Some(a), Some(b)) if crate::git::within(a, b)) && !(v.path.contains("/.git/refs/heads/") && files.iter().any(|(p, new)| p.contains("/.git/refs/heads/") && (new == v.text.as_ref().unwrap() || crate::git::after(new, v.text.as_ref().unwrap())))) && self.broken.is_none() {
+        for &i in &self.shown[l] { let v = &self.all[i]; if !v.over && !v.gone && !self.replaced[l].contains(&i) && !self.vague.contains(&v.path) && !self.cut && files.get(&v.path) != v.text.as_ref() && !matches!((&v.text, files.get(&v.path)), (Some(a), Some(b)) if crate::git::within(a, b) || crate::git::mixed(b, self.all.iter().filter(|x| x.path == v.path).filter_map(|x| x.text.as_deref()))) && !(v.path.contains("/.git/refs/heads/") && files.iter().any(|(p, new)| p.contains("/.git/refs/heads/") && (new == v.text.as_ref().unwrap() || crate::git::after(new, v.text.as_ref().unwrap())))) && self.broken.is_none() {
             self.broken = Some(format!("VANISHED: {:?} of {} on laptop {l}, and nobody did that", v.text.as_ref().unwrap(), v.path))
         } }
         if done { self.old = self.all.len(); self.kinds = Default::default() } self.seen(l, files) }
@@ -244,6 +249,11 @@ impl Judge {
             // Both used the name of the file or of its folder, each with other capitals. For Windows that is one, and which name stays is open.
             let spelt = |l: usize, n: usize| self.all.iter().filter(|v| v.by == l && v.path.get(..n).is_some_and(|d| d.eq_ignore_ascii_case(&p[..n])) && matches!(v.path.as_bytes().get(n), None | Some(b'/'))).map(|v| &v.path[..n]).collect::<BTreeSet<_>>();
             let recased = self.windows && p.match_indices('/').map(|m| m.0).chain([p.len()]).any(|n| { let (a, b) = (spelt(0, n), spelt(1, n)); !a.is_empty() && !b.is_empty() && a.union(&b).count() > 1 });
+            if *sim_os::TALK { println!("    {p}{}: {:?}", if self.vague.contains(p) { " (vague)" } else { "" }, self.all.iter().filter(|v| v.path == *p).map(|v| (v.by, v.text.as_deref(), v.over)).collect::<Vec<_>>()) }
+            // Without a question every commit that a person made stays below some branch that they can see.
+            if p.contains("/.git/refs/heads/") && !self.questions && asked.is_empty() && !self.cut && !self.deleted.contains(p) {
+                for h in self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).filter_map(|v| v.text.as_ref()) { if !files[0].iter().any(|(q, t)| q.contains("/.git/refs/heads/") && (t == h || crate::git::after(t, h))) { return Err(format!("OUT OF SIGHT: no branch has {h} any more, which was {p}")) } }
+            }
             let vague = recased || self.vague.contains(p) || self.lists.iter().any(|line| hides(line, p));
             if asked.contains(p) {
                 let heads: BTreeSet<&Option<String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| &v.text).collect();

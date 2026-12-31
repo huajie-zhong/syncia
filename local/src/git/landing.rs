@@ -466,7 +466,10 @@ impl Place {
                 for (k, old) in done.into_iter().rev() {
                     let s = &journal.swaps[k];
                     let r = match (old, &s.new) {
-                        (true, _) => self.side.rename(&slot.out(k), Some(&mut self.root), &s.path),
+                        (true, _) => {
+                            self.take_back(&slot.out(k), &s.path)?;
+                            continue;
+                        }
                         (false, Some((_, hash))) => self.root.rename(&s.path, Some(&mut self.side), &staged(&s.path, hash)),
                         _ => continue,
                     };
@@ -481,6 +484,19 @@ impl Place {
             }
         }
         Ok(true)
+    }
+    /// If a person saved another file there meanwhile, this one is an old version.
+    fn take_back(&mut self, from: &[u8], path: &[u8]) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            match self.side.rename(from, Some(&mut self.root), path) {
+                Ok(Renamed::Yes(..)) => return Ok(()),
+                Err(e) if !e.one_file => return Err(e),
+                Ok(Renamed::No) => return self.to_history(from, path),
+                _ if start.elapsed() >= LAST_WAIT => return self.to_history(from, path),
+                _ => thread::sleep(Duration::from_millis(5)),
+            }
+        }
     }
     fn rename_out(&mut self, path: &[u8], to: &[u8]) -> Result<Renamed> {
         self.root.rename(path, Some(&mut self.side), to).or_else(|e| if e.one_file { Ok(Renamed::Busy) } else { Err(e) })
@@ -818,6 +834,9 @@ impl Place {
         }
         self.side.write(&slot.file("done"), b"", Kind::File)?;
         self.unlock(&journal.dir, &locks)?;
+        for p in journal.points.iter().filter(|p| p.name.starts_with(b"refs/")) {
+            self.unshow(&journal.dir, &[&p.name[..], b".new"].concat())?; // git took it for a branch and packed it
+        }
         if journal.gone && begun {
             self.clear(&journal.dir)?
         }
