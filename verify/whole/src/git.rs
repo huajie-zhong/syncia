@@ -11,7 +11,7 @@ pub const REPOS: [&str; 2] = ["r", "s"];
 pub const TREE: &str = "w";
 pub fn in_tree(path: &str) -> bool { path.starts_with("w/") }
 /// A worktree cannot come before there is an answer about its main folder, and that one cannot go before there is one about the worktree.
-pub fn waits(denied: &[u8], asked: &[u8]) -> bool { let main = |p: &[u8]| p == b"r/.git" || p == b"s/.git"; denied == b"w/.git" && main(asked) || main(denied) && asked == b"w/.git" }
+pub fn waits(denied: &[u8], asked: &[u8]) -> bool { let main = |p: &[u8]| p == b"r/.git" || p == b"s/.git"; denied == b"w/.git" && main(asked) || main(denied) && asked == b"w/.git" || denied.ends_with(b"/.git") && asked == crate::judge::LIST.as_bytes() }
 /// There is a worktree that git can work with.
 pub fn here(c: &Computer) -> bool { repos(c, ROOT).contains(&TREE) }
 /// Something is to be saved where there is no worktree yet, or no longer.
@@ -107,6 +107,8 @@ thread_local! {
     static STATES: RefCell<HashMap<String, Rc<State>>> = RefCell::default();
     /// Every line that a person writes into the list in this case.
     static LISTS: RefCell<Vec<&'static str>> = RefCell::default();
+    /// The states with a file that one of these lines hides.
+    static LISTED: RefCell<BTreeSet<String>> = RefCell::default();
 }
 fn number(bytes: &[u8]) -> u64 { use std::hash::{DefaultHasher, Hasher}; let mut h = DefaultHasher::new(); h.write(bytes); h.finish() }
 /// Nothing if it is damaged.
@@ -289,7 +291,9 @@ pub fn versions(c: &Computer, top: &str) -> Files {
         let Some(r) = Repo::new(c, &format!("{top}/{name}")) else { continue };
         let (tip, index, mut work) = (r.tip(), r.index().unwrap_or_default(), r.work());
         // What a list hides may differ, unless git tracks it.
-        LISTS.with_borrow(|l| work.retain(|p, _| index.contains_key(p) || !l.iter().any(|line| crate::judge::hides(line, &format!("{name}/{p}")))));
+        let hides = |p: &String| LISTS.with_borrow(|l| l.iter().any(|line| crate::judge::hides(line, &format!("{name}/{p}"))));
+        let listed = work.keys().chain(index.keys()).any(hides);
+        work.retain(|p, _| index.contains_key(p) || !hides(p));
         if r.git == r.common { for (b, id) in r.refs() { if b.starts_with("refs/heads/") { out.insert(format!("{name}/.git/{b}"), id); } } }
         let texts: Vec<(&String, bool, String)> = work.iter().map(|(p, (run, b))| (p, *run, short(b))).collect();
         let print = format!("{:?} {:?} {index:?} {texts:?}", r.head(), tip.map(|t| hex(&t)));
@@ -299,6 +303,7 @@ pub fn versions(c: &Computer, top: &str) -> Files {
             let clean = r.committed(tip).is_some_and(|c| c == index) && now == index;
             Rc::new(State { tip, before: tip.map_or(BTreeSet::new(), |t| r.before(t)), staged: index.values().map(|e| e.1).collect(), files: texts.iter().map(|t| t.2.clone()).collect(), clean })
         }); });
+        if listed { LISTED.with_borrow_mut(|l| l.insert(print.clone())); }
         out.insert(format!("{name}/.git"), print);
     }
     out
@@ -318,8 +323,9 @@ pub fn whole(c: &Computer) -> BTreeSet<String> {
     out.extend(commits.iter().map(hex));
     out
 }
+pub fn listed(text: &str) -> bool { LISTED.with_borrow(|l| l.contains(text)) }
 /// A new case begins.
-pub fn start(lists: Vec<&'static str>) { LISTS.set(lists); STATES.with_borrow_mut(|s| s.clear()); HALF.with_borrow_mut(|h| h.clear()) }
+pub fn start(lists: Vec<&'static str>) { LISTS.set(lists); LISTED.take(); STATES.with_borrow_mut(|s| s.clear()); HALF.with_borrow_mut(|h| h.clear()) }
 /// A person deleted this one, and then the power went: some of it is back, and what git cannot work with then is nobody's fault.
 pub fn deleted(l: usize, name: &str) { HALF.with_borrow_mut(|h| h.extend(REPOS.iter().chain([&TREE]).find(|r| **r == name).map(|r| (l, *r, false)))) }
 pub fn cut(l: usize) { HALF.with_borrow_mut(|h| h.iter_mut().for_each(|h| h.2 |= h.0 == l)) }

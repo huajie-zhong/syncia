@@ -5,6 +5,7 @@ use crate::{files::{self, Kind, Lease, Renamed}, os::{self, thread, time::Instan
 use std::{collections::{HashMap, HashSet}, time::Duration};
 use syncia_core::{At, Hash, Moved, Path, Sig};
 
+const WAITS: &str = "it waits until both laptops have the same .synciaignore";
 /// What is in a lock of ours.
 const MINE: &[u8] = b"syncia\n";
 /// Git usually needs its lock for some milliseconds.
@@ -136,15 +137,25 @@ impl Place {
         self.repos.get_mut(dir).into_iter().for_each(|r| r.stale = true);
         Ok(true)
     }
+    /// Files that git does not track would go. Perhaps the other laptop's list only hides them, and there is a question about the list.
+    fn waits_for_list(&self, dir: &[u8], new: &Checkout) -> Result<bool> {
+        let Some(repo) = self.repos.get(dir) else { return Ok(false) };
+        if !self.records.row(&Path::new(crate::ignore::LIST))?.open() {
+            return Ok(false);
+        }
+        let after: HashSet<&[u8]> = new.files.iter().map(|f| &f.path[..]).chain(new.index.iter().flatten().map(|e| &e.path[..])).collect();
+        Ok(repo.files().any(|(p, _)| !after.contains(p) && !repo.tracks(p) && !self.rules_hide(&join(dir, p))))
+    }
     /// This cannot be put in place as long as the checkouts are here that are here now. Nothing is written down for it, and it is
     /// offered again.
     pub(crate) fn refuse(&mut self, path: &Path, new: Option<&[u8]>) -> Result<bool> {
         let Some((dir, what)) = item(path.bytes()) else { return Ok(false) };
         let why = match (&what, new) {
-            (Item::Checkout, Some(new)) => Checkout::read(new).and_then(|new| {
-                let main = new.of.as_deref().unwrap_or(dir);
-                self.elsewhere(main, dir, new.branch()?)
-            }),
+            (Item::Checkout, Some(new)) => match Checkout::read(new) {
+                Some(new) if self.waits_for_list(dir, &new)? => Some(WAITS.into()),
+                Some(new) => new.branch().and_then(|b| self.elsewhere(new.of.as_deref().unwrap_or(dir), dir, b)),
+                None => None,
+            },
             (Item::Checkout, None) => match self.repos.get(dir).map(|r| (r.trees.first().map(|t| t.at.clone()), r.bytes.clone())) {
                 Some((Some(at), bytes)) => {
                     // Once more as a question, if the other laptop does not know of it.
@@ -445,7 +456,12 @@ impl Place {
                 sigs.push(self.root.stat(&path)?);
                 swaps.push(Swap { path, old: None, new: None })
             }
+            let tracked: HashSet<&[u8]> = old.index.iter().flatten().map(|e| &e.path[..]).collect();
             for f in &old.files {
+                // What the person's list hides stays, as in any other folder that is deleted.
+                if !tracked.contains(&f.path[..]) && self.rules_hide(&join(dir, &f.path)) {
+                    continue;
+                }
                 sigs.push(sig(self, &f.path));
                 swaps.push(Swap { path: join(dir, &f.path), old: Some(f.hash), new: None })
             }
@@ -479,12 +495,13 @@ impl Place {
         for f in old.files.iter().filter(|f| !after.contains(&f.path[..])) {
             let full = join(dir, &f.path);
             let tracked = tracked.contains(&f.path[..]) || was_tracked.contains(&f.path[..]);
-            if !tracked && self.rules_hide(&full) {
+            if !was_tracked.contains(&f.path[..]) && self.rules_hide(&full) {
                 continue; // it stays as it is on both
             }
             if tracked || !ignored.file(&f.path) {
                 // Perhaps the other laptop's list hides it only now, and that list is not here yet.
                 if !tracked && !settled {
+                    self.refused.insert(Path::new(&git), WAITS.into());
                     return Ok(None);
                 }
                 sigs.push(sig(self, &f.path));
@@ -496,6 +513,17 @@ impl Place {
             let full = join(dir, &f.path);
             let was = match known.get(&f.path[..]) {
                 Some(b) if b.hash == f.hash => continue,
+                // What was hidden so far may be another one by now, or gone.
+                Some(_) if self.rules_hide(&full) && !was_tracked.contains(&f.path[..]) => match self.steady(&At::Live(Path::new(&full)))? {
+                    None => None,
+                    Some((sig, body, _)) => {
+                        let here = syncia_core::Body::hash(&body);
+                        if here_is(here, f) {
+                            continue;
+                        }
+                        Some((here, sig))
+                    }
+                },
                 Some(b) => Some((b.hash, sig(self, &f.path))),
                 None => match self.steady(&At::Live(Path::new(&full)))? {
                     None => None,

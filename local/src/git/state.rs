@@ -230,6 +230,7 @@ impl Repo {
         self.stale |= gone;
         gone
     }
+    pub(super) fn tracks(&self, path: &[u8]) -> bool { self.tracked.contains(path) }
     pub fn file(&self, path: &[u8]) -> Option<(Sig, Hash)> {
         self.files.get(path).map(|k| (k.sig(), k.hash))
     }
@@ -679,7 +680,9 @@ impl Place {
                 let (sum, bytes) = b.split_at_checked(32)?;
                 (sum == blake3::hash(bytes).as_bytes()).then(|| postcard::from_bytes(bytes).ok()).flatten()
             });
-            repo.files = known.unwrap_or_default()
+            // Unless it was put in place just now.
+            let adopted = std::mem::replace(&mut repo.files, known.unwrap_or_default());
+            repo.files.extend(adopted)
         }
         let mut switched = now.branch() != repo.now.branch();
         if first || repo.all || repo.raw.get(b"info/exclude").unwrap_or_default() != exclude {
@@ -712,7 +715,9 @@ impl Place {
             }
             names.extend(repo.unseen.iter().cloned())
         }
-        repo.tracked = tracked;
+        // One that the person's list hid until now may be another one by now.
+        names.extend(tracked.difference(&repo.tracked).filter(|p| self.rules_hide(&join(dir, p))).cloned());
+        let before = std::mem::replace(&mut repo.tracked, tracked);
         // Those that are gone from the index, or new in it.
         names.extend(repo.tracked.iter().filter(|p| !repo.files.contains_key(*p)).cloned());
         repo.unseen = repo.tracked.iter().filter(|p| crate::ignore::ignored_path(p)).cloned().collect();
@@ -726,7 +731,7 @@ impl Place {
                 continue;
             }
             // It counts as it was before the person's list hid it, so a new list is no change of the repository.
-            if !repo.tracked.contains(&p) && self.rules_hide(&full) {
+            if !repo.tracked.contains(&p) && !before.contains(&p) && self.rules_hide(&full) {
                 continue;
             }
             match (self.root.stat(&full)?, repo.files.get(&p)) {

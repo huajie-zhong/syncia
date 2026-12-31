@@ -1,0 +1,1 @@
+(windows:(false,false),steps:[(4294967295,Git(l:1,what:Init,slow:false)),(4294967295,Fail(l:1)),(4294967295,Save(l:1,p:"r/b",how:Dated)),(0,List(l:1,what:"")),(4294967295,Move(l:1,p:"s",to:"r")),(0,List(l:0,what:"b")),(4294967295,DeleteDir(l:1,p:"r"))],seed:0,trial:false)

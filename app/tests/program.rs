@@ -195,7 +195,7 @@ fn trial() {
     fs::write(a.root.join("b"), "only in the copy").unwrap();
     wait("told", &|| a.say(&["now"]).1.contains("cannot be synced now: b"));
     fs::write(v.root.join("a"), "2").unwrap();
-    wait("follows", &|| a.files()["a"] == "2");
+    wait("follows", &|| a.files().get("a").is_some_and(|t| t == "2")); // for a moment there is none
     assert_eq!(v.files(), BTreeMap::from([("a".into(), "2".into())]));
     // The other laptop has it for real by mistake: these two do not go together, and nothing comes over.
     relay.cut();

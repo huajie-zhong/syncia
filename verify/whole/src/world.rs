@@ -661,6 +661,15 @@ impl Laptops {
 }
 
 /// What Windows cannot have: a link, and two names that differ only in case. Nothing of it may be lost, and all else goes on.
+/// Syncia says that a file, which a list hides, is in the way of another one that git tracks. A person moves it out of the way.
+fn clear(now: &Shared, all: &Laptops) {
+    for l in 0..2 {
+        let Some(p) = &all.on[l] else { continue };
+        for (dir, name) in git::REPOS.into_iter().chain([git::TREE]).flat_map(|d| ["a", "b", "d/c"].map(|n| (d, n))) {
+            if !now.borrow().judge.lists.is_empty() && p.why().contains(&format!("({dir}/.git, Some(\"{name} is here too,")) { now.borrow_mut().happen(Delete { l, p: format!("{dir}/{name}").leak() }) }
+        }
+    }
+}
 fn impossible() -> BTreeSet<String> {
     let windows = [0, 1].map(|l| computer(l, |c, _| c.windows));
     // Nor can anybody have a file and a folder of the same name, if a person made one here and the other there.
@@ -748,7 +757,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
     if case.trial { return trial(now, &mut all, trace) }
     let end = real() + Duration::from_secs(1800);
     let ready = |all: &Laptops| { let questions: Vec<Vec<u8>> = all.on.iter().flatten().flat_map(|p| p.state().questions).collect(); all.on.iter().flatten().all(|p| { let s = p.state(); s.denied.iter().all(|d| s.questions.iter().chain(&questions).any(|q| q.starts_with(d) || d.starts_with(q) || git::waits(d, q))) && (s.done || !s.questions.is_empty() && (s.waits == 0 || s.questions.iter().any(|q| q.ends_with(b"/.git")) || all.on.iter().flatten().any(|p| !p.state().denied.is_empty()) || s.questions.iter().any(|q| q == LIST.as_bytes()))) }) };
-    while !all.until(now, trace, Duration::from_secs(100), end) || !ready(&all) { if now.borrow().endless { return Ok(()) } if real() > end { if !impossible().is_empty() { break } let why: Vec<_> = all.on.iter().flatten().map(|p| p.state()).map(|s| (s.done, s.questions.len(), s.denied.len(), s.error)).collect(); if trace { println!("  {:?}", all.on.iter().flatten().map(|p| p.why()).collect::<Vec<_>>()) } return Err(format!("NEVER DONE: (done, questions, denied, error) {why:?}")) } }
+    while !all.until(now, trace, Duration::from_secs(100), end) || !ready(&all) { clear(now, &all); if now.borrow().endless { return Ok(()) } if real() > end { if !impossible().is_empty() { break } let why: Vec<_> = all.on.iter().flatten().map(|p| p.state()).map(|s| (s.done, s.questions.len(), s.denied.len(), s.error)).collect(); if trace { println!("  {:?}", all.on.iter().flatten().map(|p| p.why()).collect::<Vec<_>>()) } return Err(format!("NEVER DONE: (done, questions, denied, error) {why:?}")) } }
     all.until(now, trace, Duration::from_secs(100), real() + Duration::from_secs(300));
     let f = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));
     let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c)));
@@ -775,7 +784,7 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
     let calls = now.borrow().calls - calls;
     if let Some(n @ 3..) = all.parts.take() { return Err(format!("BUSY: {n} parts of large files sent in {hours} hours without any change")) }
     // Unless something waits for a file that is in use or cannot be read, or for an answer about the list.
-    let most = if !odd.is_empty() { 20_000 } else if states.iter().all(|s| s.waits == 0 && s.denied.is_empty() && s.error.is_none()) { 100 } else if f.iter().any(|f| f.keys().any(|p| p.ends_with("/.git"))) { 10_000 } else { 5000 };
+    let most = if !odd.is_empty() || states.iter().flat_map(|s| &s.denied).any(|d| now.borrow().judge.listed(&String::from_utf8_lossy(d))) { 20_000 } else if states.iter().all(|s| s.waits == 0 && s.denied.is_empty() && s.error.is_none()) { 100 } else if f.iter().any(|f| f.keys().any(|p| p.ends_with("/.git"))) { 10_000 } else { 5000 };
     if calls > most * hours { return Err(format!("BUSY: {calls} calls in {hours} hours without any change")) }
     // The space that the old versions take is known, also after some were deleted.
     for l in 0..2 { let Some(p) = &all.on[l] else { continue }; let says = p.state().old; let says = says.1 + says.0.iter().map(|d| d.1).sum::<u64>(); let is = computer(l, |c, _| space(c)); if says != is { return Err(format!("MEASURED: the old versions of laptop {l} take {is} bytes, and Syncia says {says}")) } }
@@ -796,13 +805,16 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
             all.step(now, 0, What::Answer(Keep::Mine));
             // The repository goes, and a worktree that only one laptop has is left: Syncia says so, and a person deletes it.
             for l in 0..2 { let denied = all.on[l].as_ref().map_or(vec![], |p| p.state().denied); if times > 2 && git::REPOS.iter().any(|r| denied.iter().any(|d| *d == format!("{r}/.git").as_bytes()) && computer(1 - l, |c, _| c.find(TOP, full(r).as_bytes(), true).is_err())) { now.borrow_mut().happen(DeleteDir { l, p: git::TREE }) } }
+            clear(now, &all);
             all.until(now, trace, Duration::from_secs(100), end); if now.borrow().endless { return Ok(()) } if real() > end { return Err("NOT DONE after the answers".into()) }
         }
         let g = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));
         let shown = |l: usize| -> Files { g[l].iter().filter(|(p, _)| !now.borrow().judge.hidden([&g[0], &g[1]], p, false)).map(|(p, t)| (p.clone(), t.clone())).collect() };
         if shown(0) != shown(1) { return Err(format!("DIFFERENT after the answers: {:?} and {:?}", g[0], g[1])) }
         for l in 0..2 { git::check(l)? }
-        for p in &asked { if g[0].get(p) != f[0].get(p) && !matches!((f[0].get(p), g[0].get(p)), (Some(a), Some(b)) if git::within(a, b) || git::after(b, a)) { return Err(format!("WRONG ANSWER: {p} is {:?}, not {:?}", g[0].get(p), f[0].get(p))) } }
+        // A file that a list hid is no part of the question. If git tracks it from now on, it counts as an edit.
+        let hid = |p: &str| p.ends_with("/.git") && now.borrow().judge.listed(p);
+        for p in &asked { if g[0].get(p) != f[0].get(p) && !hid(p) && !matches!((f[0].get(p), g[0].get(p)), (Some(a), Some(b)) if git::within(a, b) || git::after(b, a)) { return Err(format!("WRONG ANSWER: {p} is {:?}, not {:?}", g[0].get(p), f[0].get(p))) } }
     }
     for p in all.on { p.unwrap().close().map_err(|e| format!("END: {e}"))? }
     Ok(())

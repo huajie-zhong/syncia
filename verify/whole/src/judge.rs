@@ -239,6 +239,8 @@ impl Judge {
         let same = !asked && files[0].get(LIST) == files[1].get(LIST);
         files[0].get(LIST).and_then(|t| t.lines().nth(1)).into_iter().filter(|_| same).chain(self.lists.iter().copied().filter(|_| !same)).any(|line| hides(line, path))
     }
+    /// This repository had a file that a list hid at some time. If git tracks it later, it counts as an edit that nobody made.
+    pub fn listed(&self, p: &str) -> bool { p.find("/.git").is_some_and(|n| self.all.iter().any(|v| v.path == p[..n + 5] && v.text.as_deref().is_some_and(crate::git::listed))) }
     /// `odd`: what one of the systems cannot have.
     /// At the very end, when both laptops had time to finish.
     pub fn check(&self, files: [&Files; 2], left: [&BTreeSet<String>; 2], asked: &BTreeSet<String>, odd: &BTreeSet<String>) -> Result<(), String> {
@@ -268,7 +270,7 @@ impl Judge {
                 let heads: BTreeSet<&Option<String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| &v.text).collect();
                 // Or there is a worktree of it, which the laptop where it was deleted did not know.
                 let tree = p.ends_with("/.git") && !crate::git::in_tree(p) && now.iter().any(Option::is_none) && self.all.iter().any(|v| crate::git::in_tree(&v.path));
-                if heads.len() < 2 && !tree && !self.cut && self.lists.len() < 2 && !vague && !self.arriving.contains(p) { return Err(format!("ASKED without a reason: {p}: {:?} and {:?}", now[0], now[1])) }
+                if heads.len() < 2 && !tree && !(p.ends_with("/.git") && self.listed(p)) && !self.cut && self.lists.len() < 2 && !vague && !self.arriving.contains(p) { return Err(format!("ASKED without a reason: {p}: {:?} and {:?}", now[0], now[1])) }
                 continue
             }
             // It cannot come before somebody says what becomes of the file with the name of its folder.
@@ -278,9 +280,12 @@ impl Judge {
             // Nor a worktree before its main folder.
             if p.ends_with("/.git") && !crate::git::in_tree(p) && now.iter().any(Option::is_none) && asked.iter().any(|q| crate::git::in_tree(q)) { continue }
             if crate::git::in_tree(p) && asked.iter().any(|q| q == "r/.git" || q == "s/.git") { continue }
+            // Nor does a repository go before it is known which files of it are hidden.
+            if asked.contains(LIST) && self.listed(p) { continue }
             if now[0] != now[1] { return Err(format!("DIFFERENT: {p}: {:?} and {:?}", now[0], now[1])) }
             // What a power cut left of a file may stay on one laptop with a question, but never goes to the other one as if a person had saved it.
             // Unless the list hid it at any time: then nothing is known of what it was.
+            if p.ends_with("/.git") && self.listed(p) { continue }
             if now[0].is_some_and(|t| !self.lists.iter().any(|line| hides(line, p)) && !self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) && !crate::git::mixed(t, self.all.iter().filter(|v| v.path == *p).filter_map(|v| v.text.as_deref())) && !self.forgotten.contains(&(p.clone(), t.clone())) && !self.ruins.iter().all(|r| r.contains(&(p.clone(), t.clone()))) && !self.all.iter().any(|v| v.text.as_ref() == Some(t))) { return Err(format!("DAMAGED: {p} is {:?} on both laptops, and nobody was asked", now[0].unwrap())) }
             if p.ends_with("-syncia") && now[0].is_some() { continue }
             if vague || self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) { continue }

@@ -96,7 +96,6 @@ ALL = [
     ("git-tree-other-place", "simulator: another worktree came to its place", [(TREES, "matches!(self.dot(dir)?, Dot::Worktree(l) if l.main == main && own.strip_prefix(b\"worktrees/\") == Some(&l.name))", "!matches!(self.dot(dir)?, Dot::Nothing)")]),
     ("git-tree-again", "simulator: a worktree goes and another one comes at once, and its files are never looked at", [(STATE, "filter(|r| moved && (r.0 == path || below(path, r.0)))", "filter(|_| false)")]),
     ("git-tree-made-meanwhile", "simulator: a branch made while the folder of its repository goes", [(LANDING, "                    if self.has_more(dir, &bytes)? {", "                    if false {")]),
-    ("git-list-hides", "review: what the person's list hides leaves a repository, and that looks like a change on both", [(STATE, "if !repo.tracked.contains(&p) && self.rules_hide(&full) {\n                continue;", "if !repo.tracked.contains(&p) && self.rules_hide(&full) {\n                repo.files.remove(&p);\n                continue;")]),
 ]
 
 def main():
