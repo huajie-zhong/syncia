@@ -12,6 +12,8 @@ pub struct Version {
     over: bool,
     /// The power went before it was on disk, and no other laptop had it.
     gone: bool,
+    /// The commit that the person gave up, when they went back to an earlier one.
+    from: Option<String>,
 }
 /// The person's list of what is not synced: a comment, and one line.
 pub const LIST: &str = ".synciaignore";
@@ -111,7 +113,7 @@ impl Judge {
         }
         if let (Some(t), Some(old)) = (text, self.all.iter().find(|v| v.path == path && v.text.as_deref() == text)) { if saw != Some(t) && old.over { self.vague.insert(path.into()); } } // an older version came back
         self.cut |= self.down[l]; // Syncia starts after a power cut, and cannot know that this came later
-        self.all.push(Version { path: path.into(), text: text.map(String::from), by: l, over: false, gone: false })
+        self.all.push(Version { path: path.into(), text: text.map(String::from), by: l, over: false, gone: false, from: saw.filter(|s| path.contains("/.git/refs/heads/") && text.is_some_and(|t| crate::git::after(s, t))).map(String::from) })
     }
     /// A person deleted this repository, and with it branches that were still on their way.
     pub fn end(&mut self, l: usize, repo: &str) { for (i, v) in self.all.iter_mut().enumerate() { if v.path.strip_prefix(repo).is_some_and(|p| p.starts_with('/')) { self.replaced[l].insert(i); v.over = true; self.vague.insert(v.path.clone()); } } }
@@ -254,8 +256,13 @@ impl Judge {
             if p.contains("/.git/refs/heads/") && !self.questions && asked.is_empty() && !self.cut && !self.deleted.contains(p) {
                 for h in self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).filter_map(|v| v.text.as_ref()) { if !files[0].iter().any(|(q, t)| q.contains("/.git/refs/heads/") && (t == h || crate::git::after(t, h))) { return Err(format!("OUT OF SIGHT: no branch has {h} any more, which was {p}")) } }
             }
+            // And a commit that somebody gave up does not come back by itself.
+            if !self.questions && asked.is_empty() && !self.cut {
+                for v in self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone) { if let (Some(from), Some(now)) = (&v.from, now[v.by]) { if now == from || crate::git::after(now, from) { return Err(format!("NOT TOLD: {from} was given up on laptop {}, and is in {p} again", v.by)) } } }
+            }
             let vague = recased || self.vague.contains(p) || self.lists.iter().any(|line| hides(line, p));
             if asked.contains(p) {
+                if let Some(l) = (0..2).find(|&l| crate::git::is_open(l, p)) { return Err(format!("ASKED: {p} is open on laptop {l}, so it is a part of the question about its repository")) }
                 let heads: BTreeSet<&Option<String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| &v.text).collect();
                 if heads.len() < 2 && !self.cut && self.lists.len() < 2 && !vague && !self.arriving.contains(p) { return Err(format!("ASKED without a reason: {p}: {:?} and {:?}", now[0], now[1])) }
                 continue
@@ -270,7 +277,9 @@ impl Judge {
             if vague || self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) { continue }
             let mut heads: BTreeSet<Option<&String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| v.text.as_ref()).collect();
             // A branch that had to give way got another name.
+            let all_heads = heads.len();
             if p.contains("/.git/refs/heads/") { heads.retain(|h| !h.is_some_and(|h| now[0] != Some(h) && files[0].iter().any(|(q, t)| q != p && q.starts_with(&p[..p.rfind("/refs/").unwrap()]) && (t == h || crate::git::after(t, h))))) }
+            if heads.is_empty() && all_heads > 0 { continue } // to the branch that is open on the other laptop
             // Of two states of a repository, one can have all of the other. Then nobody is asked.
             let less: Vec<_> = heads.iter().copied().filter(|a| heads.iter().any(|b| a != b && matches!((a, b), (Some(a), Some(b)) if crate::git::within(a, b) || crate::git::after(b, a)))).collect();
             if less.len() < heads.len() { heads.retain(|h| !less.contains(h)) }

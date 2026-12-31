@@ -92,7 +92,7 @@ impl Folder {
     /// the question is over.
     pub(super) fn hold(&mut self) -> Res<()> {
         let Some((place, _)) = &mut self.on else { return Ok(()) };
-        check(place.release().and_then(|_| place.end_moot()), &mut self.error)?;
+        check(place.release(), &mut self.error)?;
         let held = check(place.held(), &mut self.error)?;
         self.held.retain(|path, h| held.iter().any(|(p, there)| p == path && h.0 == *there));
         let mut asks = vec![];
@@ -115,6 +115,8 @@ impl Folder {
                 },
             }
         }
+        // Which branch is open there may be known only since now.
+        check(place.end_moot(), &mut self.error)?;
         self.ask_objects(asks);
         Ok(())
     }

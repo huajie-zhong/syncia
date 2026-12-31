@@ -25,6 +25,8 @@ struct Note {
     had_it: bool,
     /// Where theirs is shown.
     shown: Vec<u8>,
+    /// The branch that is open there.
+    open: Vec<u8>,
     /// Our version and theirs, when ours was chosen for this. If the question came back, the other laptop had chosen its own.
     chosen: Option<(Hash, Hash)>,
 }
@@ -63,7 +65,7 @@ impl Place {
                 continue;
             }
             let there: Option<Note> = self.records.meta(&note(&Path::new(&join(dir, b".git"))))?.and_then(|b| postcard::from_bytes(&b).ok());
-            let open = there.is_some_and(|n| n.shown.splitn(4, |&b| b == b'/').nth(3).is_some_and(|short| name == [b"refs/heads/", short].concat()));
+            let open = there.is_some_and(|n| n.open == name);
             if open {
                 self.records.put(&path, &Row { card: None, choice: None, ..row })?
             }
@@ -97,6 +99,13 @@ impl Place {
             Item::Ref(name) if name.starts_with(b"refs/heads/") => (Checkout { head: b"ref: ".to_vec(), tip: Oid::parse(theirs.trim_ascii()), ..Checkout::default() }, Some(name.clone())),
             _ => return Ok(Held::Ask),
         };
+        let known = self.records.meta(&note(path))?;
+        let mut held: Note = known.as_deref().and_then(|b| postcard::from_bytes(b).ok()).unwrap_or_default();
+        let open = branch.clone().filter(|_| what == Item::Checkout).unwrap_or_default();
+        if held.open != open {
+            held.open = open;
+            self.records.set_meta(&note(path), &postcard::to_stdvec(&held)?)?
+        }
         let Some(tip) = theirs.commit() else { return Ok(Held::Ask) };
         let objects = self.objects(dir)?;
         if self.side.stat(&partial(dir))?.is_some() || !objects.has(&mut self.root, &tip)? {
@@ -106,8 +115,6 @@ impl Place {
             Item::Ref(name) => (raw.refs().get(name).copied(), name.clone()),
             _ => (ours.commit(), ours.branch().unwrap_or_default().to_vec()),
         };
-        let known = self.records.meta(&note(path))?;
-        let mut held: Note = known.as_deref().and_then(|b| postcard::from_bytes(b).ok()).unwrap_or_default();
         // They may have merged it into this branch and opened another one since.
         let same = branch.as_ref().and_then(|b| raw.refs().get(b).copied());
         let mut has_theirs = false;
@@ -130,11 +137,9 @@ impl Place {
             }
             let (at, text) = (join(&join(dir, b".git"), &shown), format!("{tip}\n"));
             if self.root.read(&at)?.map(|f| f.read()).transpose()?.as_deref() != Some(text.as_bytes()) {
-                match self.show(&at, text.as_bytes()) {
-                    Err(e) if !e.one_file => return Err(e),
-                    _ => held.shown = shown,
-                }
+                self.show(&at, text.as_bytes()).or_else(|e| if e.one_file { Ok(()) } else { Err(e) })?
             }
+            held.shown = shown
         }
         let new = postcard::to_stdvec(&held)?;
         if known.as_ref() != Some(&new) {

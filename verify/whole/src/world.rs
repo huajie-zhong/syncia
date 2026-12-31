@@ -343,7 +343,9 @@ impl Now {
             Room { l } => { self.judge.tight[l] = false; computer(l, |c, _| c.full = false) }
             Fail { l } => self.fail[l] = true,
             Kill { l } | Restart { l } | Power { l, .. } if self.kill[l].is_some() => return Err(Code::Exists),
-            Kill { l } | Restart { l } => self.kill[l] = Some(op.clone()),
+            Restart { l } => self.kill[l] = Some(op.clone()),
+            // In the middle of whatever it does.
+            Kill { l } => { computer(l, |c, _| c.off = true); self.kill[l] = Some(op.clone()) }
             Power { l, .. } => { computer(l, |c, _| c.off = true); self.kill[l] = Some(op.clone()) }
             Cut => { let mut w = self.net.wires.borrow_mut(); w.down = true; w.reset() }
             Hush => self.net.wires.borrow_mut().down = true,
@@ -479,7 +481,7 @@ pub fn play(case: &Case, trace: bool, marks: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
     git::start();
     for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| { c.settle(); if marks { c.counted = c.find(TOP, ROOT.as_bytes(), true).ok() } }) }
-    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, left_at: 0, n: 0, held: vec![], aside: [""; 2], links: vec![], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], delete: [false; 2], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false, real: case.trial.then_some(0), touched: None, running: vec![], pause: [0, 0, 30, 150][case.seed as usize % 4] }));
+    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, left_at: 0, n: 0, held: vec![], aside: [""; 2], links: vec![], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], delete: [false; 2], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false, real: case.trial.then_some(0), touched: None, running: vec![], pause: [0, 30, 150, 1000][case.seed as usize % 4] }));
     shared.borrow_mut().untouched(false);
     let hooked = shared.clone();
     kernel::hook(Some(Rc::new(move |m, name| {
@@ -556,6 +558,7 @@ impl Laptops {
                 Restart { .. } => if let Some(p) = program { now.borrow_mut().judge.opened[l] = false; if let Err(e) = p.close() { if trace { println!("    laptop {l}: {e}") } } },
                 _ => if let Some(p) = program { p.kill() },
             }
+            if let Kill { .. } = op { computer(l, |c, _| c.off = false) }
             if let Power { names, blocks, .. } = op {
                 let mut n = now.borrow_mut();
                 n.untouched(true);

@@ -280,6 +280,8 @@ pub fn mixed<'a>(text: &str, all: impl Iterator<Item = &'a str>) -> bool { STATE
 pub fn passed(a: &str, b: &str) -> bool { STATES.with_borrow(|s| matches!((s.get(a), s.get(b)), (Some(a), Some(b)) if a.clean && a.tip != b.tip && a.tip.is_some_and(|t| b.before.contains(&t)))) }
 /// All that is in the first one is in the second one too, which came later.
 pub fn within(a: &str, b: &str) -> bool { STATES.with_borrow(|s| match (s.get(a), s.get(b)) { (Some(a), Some(b)) => a.tip.is_none_or(|t| b.before.contains(&t)) && (a.clean && a.tip.is_some() || a.staged.is_subset(&b.staged) && a.files.is_subset(&b.files)), _ => false }) }
+/// This is the branch that is open there.
+pub fn is_open(l: usize, path: &str) -> bool { path.split_once("/.git/").is_some_and(|(repo, name)| computer(l, |c, _| Repo::new(c, &format!("{ROOT}/{repo}")).is_some_and(|r| r.branch().is_some_and(|b| b == name)))) }
 /// Git works with every repository, and no lock is left.
 pub fn check(l: usize) -> Result<(), String> {
     // What is missing there cannot be here either.
