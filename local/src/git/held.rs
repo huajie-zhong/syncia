@@ -89,12 +89,6 @@ impl Place {
     /// The other laptop's version of an item with a question.
     pub fn hold(&mut self, path: &Path, theirs: &[u8], peer: &str) -> Result<Held> {
         let (dir, what) = item(path.bytes()).unwrap();
-        if !self.repos.get(dir).is_some_and(|r| r.trouble.is_none() && r.seen.is_some()) {
-            return Ok(Held::Ask);
-        }
-        let ours = self.repos[dir].now.clone();
-        let raw = self.repos[dir].raw.clone();
-        let refs = self.refs_of(dir);
         let (theirs, branch) = match &what {
             Item::Checkout => match Checkout::read(theirs) {
                 Some(c) => { let branch = c.branch().map(|b| b.to_vec()); (c, branch) }
@@ -111,6 +105,12 @@ impl Place {
             held.open = open;
             self.records.set_meta(&note(path), &postcard::to_stdvec(&held)?)?
         }
+        if !self.repos.get(dir).is_some_and(|r| r.trouble.is_none() && r.seen.is_some()) {
+            return Ok(Held::Ask);
+        }
+        let ours = self.repos[dir].now.clone();
+        let raw = self.repos[dir].raw.clone();
+        let refs = self.refs_of(dir);
         let Some(tip) = theirs.commit() else { return Ok(Held::Ask) };
         let objects = self.objects(dir)?;
         if self.side.stat(&partial(self.main_of(dir)))?.is_some() || !objects.has(&mut self.root, &tip)? {

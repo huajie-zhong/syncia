@@ -44,7 +44,23 @@ pub(crate) enum Dot {
 }
 pub(crate) const BROKEN: &str = "git does not find it any more. In the main folder of the repository run: git worktree repair, with the path of this folder";
 
+pub(crate) const UNFINISHED: &str = "git has not finished making this worktree";
+
 impl Place {
+    /// Those that git could not work with are looked at again, also if nothing was heard of them.
+    pub(crate) fn mark_broken(&mut self) -> Result<()> {
+        for dir in self.apart.clone() {
+            self.all |= match self.dot(&dir) {
+                Err(e) if !e.one_file => return Err(e),
+                r => !matches!(r, Ok(Dot::Other) | Err(_)),
+            }
+        }
+        for (dir, repo) in self.repos.iter_mut().filter(|r| r.1.trouble.as_deref().is_some_and(|t| t == BROKEN || t == UNFINISHED)) {
+            repo.stale = true;
+            self.pending.insert(syncia_core::Path::new(&join(dir, b".git")));
+        }
+        Ok(())
+    }
     pub(crate) fn main_of<'a>(&'a self, dir: &'a [u8]) -> &'a [u8] {
         self.links.get(dir).map_or(dir, |l| &l.main)
     }
@@ -82,7 +98,7 @@ impl Place {
         join(&self.top(), path)
     }
     /// A path in one of git's files, from the synced folder on. `from`: the folder that it starts from, unless it is a whole one.
-    fn inside(&self, from: &[u8], text: &[u8]) -> Option<Vec<u8>> {
+    pub(super) fn inside(&self, from: &[u8], text: &[u8]) -> Option<Vec<u8>> {
         let text: Vec<u8> = text.trim_ascii().iter().map(|&b| if WINDOWS && b == b'\\' { b'/' } else { b }).collect();
         let whole = text.starts_with(b"/") || WINDOWS && text.get(1) == Some(&b':');
         let full = if whole { text } else { join(&self.absolute(from), &text) };
@@ -129,9 +145,17 @@ impl Place {
             let at = String::from_utf8_lossy(text).trim().trim_end_matches(".git").trim_end_matches(['/', '\\']).to_string();
             let path = self.inside(&join(&join(main, b".git"), own), text);
             let there = match &path {
-                Some(path) => self.root.stat(path)?.is_some(),
+                // Another one may have come to its place.
+                Some(path) => match path.strip_suffix(b".git").and_then(|d| d.strip_suffix(b"/")) {
+                    Some(dir) => matches!(self.dot(dir)?, Dot::Worktree(l) if l.main == main && own.strip_prefix(b"worktrees/") == Some(&l.name)),
+                    None => false,
+                },
                 // A disk that is not there now is not a worktree that is gone.
-                None => fs::symlink_metadata(std::path::Path::new(&at)).is_ok() || !at.starts_with('/') || at.starts_with("/media/") || at.starts_with("/mnt/"),
+                None => {
+                    let is = |at: &str| fs::symlink_metadata(std::path::Path::new(at)).is_ok();
+                    let away = if WINDOWS { at.get(1..2) != Some(":") || !at.get(..3).is_some_and(is) } else { at.starts_with("/media/") || at.starts_with("/mnt/") || at.starts_with("/run/media/") };
+                    is(&at) || away
+                }
             };
             if there {
                 let dir = path.and_then(|p| Some(p.strip_suffix(b".git")?.strip_suffix(b"/")?.to_vec())).filter(|d| self.lists(d));
@@ -146,12 +170,11 @@ impl Place {
         !crate::ignore::ignored_path(&file) && !self.rules_hide(&file)
     }
     /// Another checkout here has this branch open. Then it is never moved: the next commit there would undo what came.
-    pub(crate) fn elsewhere(&self, dir: &[u8], branch: &[u8]) -> Option<String> {
-        let main = self.main_of(dir);
+    pub(crate) fn elsewhere(&self, main: &[u8], dir: &[u8], branch: &[u8]) -> Option<String> {
         let repo = self.repos.get(main)?;
         let tree = repo.trees.iter().find(|t| t.branch.as_deref() == Some(branch) && t.dir.as_deref() != Some(dir));
         let at = tree.map(|t| t.at.clone()).or_else(|| (dir != main && repo.now.branch() == Some(branch)).then(|| String::from_utf8_lossy(main).into_owned()))?;
-        Some(format!("the branch {} is open in {at} here", String::from_utf8_lossy(branch.strip_prefix(b"refs/heads/").unwrap_or(branch))))
+        Some(format!("the branch {} is open in {at} on this laptop, and somewhere else on the other one. Open another branch in one of the two", String::from_utf8_lossy(branch.strip_prefix(b"refs/heads/").unwrap_or(branch))))
     }
     /// Something in `main/.git` changed: which worktrees have to be looked at again?
     pub(crate) fn mark_trees(&mut self, main: &[u8], name: &[u8]) {

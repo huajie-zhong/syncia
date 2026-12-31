@@ -112,8 +112,15 @@ impl Place {
     }
     /// The repository is deleted on the other laptop, which never had some of its branches. The next look sees them as a change.
     fn has_more(&mut self, dir: &[u8], bytes: &[u8]) -> Result<bool> {
-        let refs = self.repos.get(dir).map(|r| r.refs.clone()).unwrap_or_default();
+        let (refs, trees) = self.repos.get(dir).map(|r| (r.refs.clone(), r.trees.clone())).unwrap_or_default();
         let mut names = vec![];
+        // Nor of its worktrees.
+        for tree in trees {
+            let row = tree.dir.as_ref().map(|d| self.records.row(&Path::new(&join(d, b".git")))).transpose()?;
+            if row.is_none_or(|r| r.here().is_none() || r.agreed != Some(r.here())) {
+                names.push([b"worktree ", tree.at.as_bytes()].concat())
+            }
+        }
         for (name, text) in refs {
             let here = Hash(*blake3::hash(&text).as_bytes());
             // Or it had it open.
@@ -128,6 +135,32 @@ impl Place {
         self.records.set_meta(&more(dir), &postcard::to_stdvec(&names)?)?;
         self.repos.get_mut(dir).into_iter().for_each(|r| r.stale = true);
         Ok(true)
+    }
+    /// This cannot be put in place as long as the checkouts are here that are here now. Nothing is written down for it, and it is
+    /// offered again.
+    pub(crate) fn refuse(&mut self, path: &Path, new: Option<&[u8]>) -> Result<bool> {
+        let Some((dir, what)) = item(path.bytes()) else { return Ok(false) };
+        let why = match (&what, new) {
+            (Item::Checkout, Some(new)) => Checkout::read(new).and_then(|new| {
+                let main = new.of.as_deref().unwrap_or(dir);
+                self.elsewhere(main, dir, new.branch()?)
+            }),
+            (Item::Checkout, None) => match self.repos.get(dir).map(|r| (r.trees.first().map(|t| t.at.clone()), r.bytes.clone())) {
+                Some((Some(at), bytes)) => {
+                    // Once more as a question, if the other laptop does not know of it.
+                    if self.has_more(dir, &bytes)? {
+                        self.pending.insert(path.clone());
+                    }
+                    Some(format!("its worktree {at} is still here"))
+                }
+                _ => None,
+            },
+            (Item::Ref(name), _) => self.elsewhere(dir, dir, name),
+            _ => None,
+        };
+        let refused = why.is_some();
+        why.into_iter().for_each(|why| drop(self.refused.insert(path.clone(), why)));
+        Ok(refused)
     }
     fn put_in(&mut self, path: &Path, slot: Slot) -> Result<Moved> {
         let Some(bytes) = self.beside(&slot.file("new"))? else { return Ok(Moved::No) };
@@ -271,7 +304,12 @@ impl Place {
         let short = short.strip_prefix(b".").map_or(short.clone(), |s| [b"-", s].concat());
         for n in 0.. {
             let link = Link { main: main.clone(), name: if n == 0 { short.clone() } else { [&short[..], format!("{n}").as_bytes()].concat() } };
-            if !self.root.is_folder(&link.own())? {
+            // Or what git still has of one that was here before.
+            let was = match self.there(&join(&link.own(), b"gitdir"))? {
+                Some(text) => self.inside(&link.own(), &text) == Some(join(dir, b".git")),
+                None => false,
+            };
+            if was || !self.root.is_folder(&link.own())? {
                 self.links.insert(dir.into(), link);
                 break;
             }
@@ -322,8 +360,12 @@ impl Place {
             self.repos.get_mut(&main).into_iter().for_each(|r| r.stale = true);
             self.look_into(&main)?
         }
+        // Or a branch was made just now.
+        if new.is_none() && self.has_more(dir, was.unwrap_or_default())? {
+            return Ok(false);
+        }
         let why = match new {
-            Some(new) => new.branch().and_then(|b| self.elsewhere(dir, b)),
+            Some(new) => new.branch().and_then(|b| self.elsewhere(&main, dir, b)),
             None => self.repos.get(dir).and_then(|r| r.trees.first()).map(|t| format!("its worktree {} is still here", t.at)),
         };
         if let Some(why) = why {
@@ -374,6 +416,15 @@ impl Place {
             let own = link.as_ref().map_or(git.clone(), |l| l.own());
             let mut all = self.root.list(&own, |_| false)?;
             all.retain(|p| !p.ends_with(b".lock"));
+            // A branch or a worktree that was made since the last look.
+            let made = |p: &Vec<u8>, repo: &Repo| {
+                let name = &p[own.len() + 1..];
+                (ref_item(name) || name.starts_with(b"worktrees/") && name.ends_with(b"/gitdir")) && repo.raw.get(name).is_none()
+            };
+            if link.is_none() && self.repos.get(dir).is_some_and(|r| all.iter().any(|p| made(p, r))) {
+                self.repos.get_mut(dir).into_iter().for_each(|r| r.stale = true);
+                return Ok(None);
+            }
             all.sort_by_key(|p| p[own.len()..] != b"/HEAD"[..]);
             if link.is_some() {
                 all.insert(0, git);
@@ -393,8 +444,9 @@ impl Place {
         };
         // It belongs to another main folder now, which may be the old one with another name.
         let moved = before.is_some() && before != link.as_ref();
-        if let Some(before) = before.filter(|_| moved) {
-            for path in self.root.list(&before.own(), |_| false)? {
+        let fresh = link.is_some() && (moved || before.is_none());
+        for own in before.filter(|_| moved).into_iter().chain(link.as_ref().filter(|_| fresh)).map(|l| l.own()) {
+            for path in self.root.list(&own, |_| false)?.into_iter().filter(|p| !p.ends_with(b".lock")) {
                 sigs.push(self.root.stat(&path)?);
                 swaps.push(Swap { path, old: None, new: None })
             }
@@ -459,7 +511,7 @@ impl Place {
             // Its branch may not have been open here, and `W/.git` is written like the others.
             let main = self.repos.get(self.main_of(dir)).map(|r| r.raw.files.clone()).unwrap_or_default();
             raw.files.extend(main.into_iter().filter(|f| f.0.starts_with(b"refs/") || f.0 == b"packed-refs"));
-            for name in [&b"gitdir"[..], b"commondir"] {
+            for name in [&b"gitdir"[..], b"commondir"].into_iter().filter(|_| !fresh) {
                 if let Some(text) = self.there(&self.git_path(dir, name))? {
                     raw.files.insert(name.into(), text);
                 }
@@ -785,7 +837,7 @@ impl Place {
         if self.covered(path.bytes()) {
             return Ok(false);
         }
-        if let Some(why) = self.elsewhere(dir, name) {
+        if let Some(why) = self.elsewhere(dir, dir, name) {
             self.refused.insert(path.clone(), why);
             return Ok(false);
         }

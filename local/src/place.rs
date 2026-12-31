@@ -688,6 +688,7 @@ impl Place {
             self.touch_repos()
         }
         self.touch_unseen();
+        self.mark_broken()?;
         self.gather()?;
         // The list changed, and `take_rules` comes first. After a crash everything is compared with the records in any case,
         // or what the power cut damaged would look like an edit later.

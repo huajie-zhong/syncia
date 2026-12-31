@@ -7,7 +7,16 @@ use std::{cell::RefCell, collections::{BTreeMap, BTreeSet, HashMap}, io::{Read, 
 
 /// A repository can have one of these names. Files below them are not judged one by one: all of it together is one version.
 pub const REPOS: [&str; 2] = ["r", "s"];
-pub fn covered(path: &str) -> bool { REPOS.iter().any(|r| path.strip_prefix(r).is_some_and(|p| p.starts_with('/'))) && !path.contains("/.git") }
+/// The folder of a worktree. It belongs to whichever of the two is there.
+pub const TREE: &str = "w";
+pub fn in_tree(path: &str) -> bool { path.starts_with("w/") }
+/// A worktree cannot come before there is an answer about its main folder, and that one cannot go before there is one about the worktree.
+pub fn waits(denied: &[u8], asked: &[u8]) -> bool { let main = |p: &[u8]| p == b"r/.git" || p == b"s/.git"; denied == b"w/.git" && main(asked) || main(denied) && asked == b"w/.git" }
+/// There is a worktree that git can work with.
+pub fn here(c: &Computer) -> bool { repos(c, ROOT).contains(&TREE) }
+/// Something is to be saved where there is no worktree yet, or no longer.
+pub fn astray(l: usize, path: &str) -> bool { in_tree(path) && computer(l, |c, _| !repos(c, ROOT).contains(&TREE)) }
+pub fn covered(path: &str) -> bool { REPOS.iter().chain([&TREE]).any(|r| path.strip_prefix(r).is_some_and(|p| p.starts_with('/'))) && !path.contains("/.git") }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(bound(deserialize = "'de: 'static"))]
@@ -26,6 +35,12 @@ pub enum Do {
     Back,
     /// All objects go into one pack, and all branches into one file.
     Pack,
+    /// `git worktree add`, with this branch.
+    Tree(Name),
+    /// `git worktree remove`.
+    Leave,
+    /// This one in the worktree.
+    In(Box<Do>),
 }
 
 type Id = [u8; 20];
@@ -83,7 +98,7 @@ fn tree_of(all: &Entries, out: &mut Vec<Object>) -> Id {
 }
 
 /// A repository as it is on a laptop now.
-struct Repo<'a> { c: &'a Computer, top: u64, git: u64, packs: Vec<BTreeMap<Id, Object>> }
+struct Repo<'a> { c: &'a Computer, top: u64, git: u64, /** What all checkouts have in common. */ common: u64, packs: Vec<BTreeMap<Id, Object>> }
 thread_local! {
     /// Packs and loose objects that were read before, by all their bytes.
     static READ: RefCell<HashMap<u64, Rc<BTreeMap<Id, Object>>>> = RefCell::default();
@@ -150,15 +165,29 @@ fn read_pack(pack: &[u8]) -> Rc<BTreeMap<Id, Object>> {
 }
 impl<'a> Repo<'a> {
     /// `top`: from the top of the disk.
-    fn new(c: &'a Computer, top: &str) -> Option<Repo<'a>> { let top = c.find(TOP, top.as_bytes(), true).ok()?; Repo::at(c, top, c.child(top, b".git").ok()?) }
-    fn at(c: &'a Computer, top: u64, git: u64) -> Option<Repo<'a>> {
+    fn new(c: &'a Computer, at: &str) -> Option<Repo<'a>> {
+        let top = c.find(TOP, at.as_bytes(), true).ok()?;
+        let git = c.child(top, b".git").ok()?;
+        if c.dir(git).is_ok() { return Repo::at(c, top, git, git) }
+        let own = c.find(TOP, own_of(c, at)?.as_bytes(), true).ok()?;
+        Repo::at(c, top, own, c.parent(c.parent(own)?.0)?.0)
+    }
+    fn at(c: &'a Computer, top: u64, git: u64, common: u64) -> Option<Repo<'a>> {
         c.dir(git).ok()?;
-        let mut r = Repo { c, top, git, packs: vec![] };
+        let mut r = Repo { c, top, git, common, packs: vec![] };
         for name in r.names("objects/pack") { if let Some(idx) = name.strip_suffix(".pack").and_then(|n| r.file(&format!("objects/pack/{n}.idx"))) { if idx.len() < 1072 || sha(&idx[..idx.len() - 20]) != idx[idx.len() - 20..] { continue } let pack = r.file(&format!("objects/pack/{name}")).unwrap(); r.packs.push((*read_pack(&pack)).clone()) } }
         Some(r)
     }
-    fn names(&self, dir: &str) -> Vec<String> { self.c.find(self.git, dir.as_bytes(), true).ok().and_then(|d| self.c.dir(d).ok()).map_or(vec![], |d| d.keys().map(|n| String::from_utf8_lossy(n).into_owned()).collect()) }
-    fn file(&self, name: &str) -> Option<Vec<u8>> { let n = self.c.find(self.git, name.as_bytes(), true).ok()?; matches!(self.c.node(n).what, What::File(_)).then(|| self.c.bytes(n).to_vec()) }
+    fn place(&self, name: &str) -> u64 { if shared(name) { self.common } else { self.git } }
+    /// Branches that are open in another checkout.
+    fn others(&self) -> Vec<String> {
+        let main = Repo { c: self.c, top: self.top, git: self.common, common: self.common, packs: vec![] };
+        let mut out: Vec<String> = main.names("worktrees").iter().filter(|n| self.c.find(self.common, format!("worktrees/{n}").as_bytes(), true) != Ok(self.git)).filter_map(|n| Some(main.text(&format!("worktrees/{n}/HEAD"))?.strip_prefix("ref: ")?.to_string())).collect();
+        if self.git != self.common { out.extend(main.branch()) }
+        out
+    }
+    fn names(&self, dir: &str) -> Vec<String> { self.c.find(self.place(dir), dir.as_bytes(), true).ok().and_then(|d| self.c.dir(d).ok()).map_or(vec![], |d| d.keys().map(|n| String::from_utf8_lossy(n).into_owned()).collect()) }
+    fn file(&self, name: &str) -> Option<Vec<u8>> { let n = self.c.find(self.place(name), name.as_bytes(), true).ok()?; matches!(self.c.node(n).what, What::File(_)).then(|| self.c.bytes(n).to_vec()) }
     fn text(&self, name: &str) -> Option<String> { Some(String::from_utf8_lossy(&self.file(name)?).trim().into()) }
     fn head(&self) -> Option<String> { self.text("HEAD") }
     fn branch(&self) -> Option<String> { self.head()?.strip_prefix("ref: ").map(String::from) }
@@ -218,17 +247,46 @@ impl<'a> Repo<'a> {
     }
 }
 
+fn shared(name: &str) -> bool { ["refs", "objects", "packed-refs", "config", "info", "worktrees"].iter().any(|s| name.starts_with(s)) }
+fn whole_path(c: &Computer, at: &str) -> String { format!("{}/{at}", if c.windows { "C:" } else { "" }) }
+/// Where git keeps the files of the worktree in `at`, from the top of the disk.
+fn own_of(c: &Computer, at: &str) -> Option<String> {
+    let n = c.find(TOP, format!("{at}/.git").as_bytes(), true).ok()?;
+    if !matches!(c.node(n).what, What::File(_)) { return None }
+    let text = String::from_utf8_lossy(c.bytes(n)).into_owned();
+    // The whole folder may have another name for a while.
+    Some(format!("{}/{}", at.rsplit_once('/')?.0, text.trim().strip_prefix("gitdir: ")?.split_once(ROOT)?.1.trim_start_matches('/')))
+}
 /// What one state of a repository consists of.
 struct State { tip: Option<Id>, before: BTreeSet<Id>, staged: BTreeSet<Id>, files: BTreeSet<String>, clean: bool }
 /// The folder has a repository. `top`: the synced folder.
-fn repos(c: &Computer, top: &str) -> Vec<&'static str> { REPOS.into_iter().filter(|r| c.find(TOP, format!("{top}/{r}/.git/HEAD").as_bytes(), true).is_ok()).collect() }
+fn repos(c: &Computer, top: &str) -> Vec<&'static str> { mains(c, top).into_iter().chain(Some(TREE).filter(|t| own_of(c, &format!("{top}/{t}")).is_some_and(|own| { let has = |n: &str| c.find(TOP, format!("{own}/{n}").as_bytes(), true).is_ok(); has("HEAD") && (has("index") || !has("locked")) }))).collect() }
+fn mains(c: &Computer, top: &str) -> Vec<&'static str> { REPOS.into_iter().filter(|r| c.find(TOP, format!("{top}/{r}/.git/HEAD").as_bytes(), true).is_ok()).collect() }
+/// The main folder of the repository that `name` belongs to.
+fn main_of(c: &Computer, name: &'static str) -> Option<&'static str> { if name != TREE { return Some(name) } let own = own_of(c, &format!("{ROOT}/{TREE}"))?; REPOS.into_iter().find(|r| own.starts_with(&format!("{ROOT}/{r}/"))) }
+/// The same branch is open in one checkout here and in the other one there, so neither can come here or go there. Their items.
+pub fn crossed() -> Vec<String> {
+    let open = |l: usize, name: &str| computer(l, |c, _| Repo::new(c, &format!("{ROOT}/{name}")).and_then(|r| r.branch()));
+    REPOS.iter().filter(|r| (0..2).any(|l| open(l, r).is_some_and(|b| open(1 - l, TREE) == Some(b)))).flat_map(|r| {
+        let mut out = vec![format!("{r}/.git"), format!("{TREE}/.git")];
+        for l in 0..2 { computer(l, |c, _| if let Some(r) = Repo::new(c, &format!("{ROOT}/{r}")) { out.extend(r.refs().into_keys()) }) }
+        out.into_iter().map(move |p| if p.starts_with("refs/") { format!("{r}/.git/{p}") } else { p })
+    }).collect()
+}
+/// The main folder has another name now, and a person tells git: `git worktree repair`.
+/// `true`: that was needed.
+pub fn repair(l: usize) -> bool {
+    let Some((own, from)) = computer(l, |c, _| { let at = own_of(c, &format!("{ROOT}/{TREE}"))?; if c.find(TOP, at.as_bytes(), true).is_ok() { return None } let id = at.rsplit('/').next()?.to_string(); mains(c, ROOT).into_iter().map(|r| format!("{ROOT}/{r}/.git/worktrees/{id}")).find(|p| c.find(TOP, p.as_bytes(), true).is_ok()).map(|p| (p, at)) }) else { return false };
+    let _ = (from, put(l, &format!("{ROOT}/{TREE}/.git"), format!("gitdir: {}\n", computer(l, |c, _| whole_path(c, &own))).as_bytes(), true, false));
+    true
+}
 /// Each repository as one version, and each branch.
 pub fn versions(c: &Computer, top: &str) -> Files {
     let mut out = Files::new();
     for name in repos(c, top) {
         let Some(r) = Repo::new(c, &format!("{top}/{name}")) else { continue };
         let (tip, index, work) = (r.tip(), r.index().unwrap_or_default(), r.work());
-        for (b, id) in r.refs() { if b.starts_with("refs/heads/") { out.insert(format!("{name}/.git/{b}"), id); } }
+        if r.git == r.common { for (b, id) in r.refs() { if b.starts_with("refs/heads/") { out.insert(format!("{name}/.git/{b}"), id); } } }
         let texts: Vec<(&String, bool, String)> = work.iter().map(|(p, (run, b))| (p, *run, short(b))).collect();
         let print = format!("{:?} {:?} {index:?} {texts:?}", r.head(), tip.map(|t| hex(&t)));
         let print = format!("repo-{:016x}", number(print.as_bytes()));
@@ -247,7 +305,7 @@ pub fn whole(c: &Computer) -> BTreeSet<String> {
     let mut texts: BTreeSet<String> = [ROOT, AWAY, OTHER].iter().flat_map(|t| files_if(c, t, |_| true)).chain(files_if(c, BESIDE, |p| ["history/", "work/", "large/"].iter().any(|d| p.starts_with(d)))).filter(|f| !f.0.contains("/.git/")).map(|f| f.1).collect();
     let (mut commits, mut blobs) = (BTreeSet::new(), BTreeSet::new());
     // Also in the history.
-    for n in c.nodes.values() { let What::Dir(d) = &n.what else { continue }; let Some(r) = d.get(&b".git"[..]).and_then(|&git| Repo::at(c, git, git)) else { continue };
+    for n in c.nodes.values() { let What::Dir(d) = &n.what else { continue }; let Some(r) = d.get(&b".git"[..]).and_then(|&git| Repo::at(c, git, git, git)) else { continue };
         for id in r.refs().values().filter_map(|t| parse(t)).chain(r.tip()) { for id in r.before(id) { if r.commit(&id).is_some_and(|x| r.files_of(&x.0).is_some_and(|f| f.values().all(|e| { let o = r.object(&e.1); if let Some(o) = &o { texts.insert(short(&o.1)); } o.is_some() }))) { commits.insert(id); } } }
         for top in r.names("objects") { for name in r.names(&format!("objects/{top}")) { if let Some(id) = parse(&format!("{top}{name}")) { if let Some(o) = r.object(&id).filter(|o| o.0 == "blob") { texts.insert(short(&o.1)); blobs.insert(id); } } } }
         for p in &r.packs { for (id, o) in p { if o.0 == "blob" { texts.insert(short(&o.1)); blobs.insert(*id); } } }
@@ -259,7 +317,7 @@ pub fn whole(c: &Computer) -> BTreeSet<String> {
 /// A new case begins.
 pub fn start() { STATES.with_borrow_mut(|s| s.clear()); HALF.with_borrow_mut(|h| h.clear()) }
 /// A person deleted this one, and then the power went: some of it is back, and what git cannot work with then is nobody's fault.
-pub fn deleted(l: usize, name: &str) { HALF.with_borrow_mut(|h| h.extend(REPOS.iter().find(|r| **r == name).map(|r| (l, *r, false)))) }
+pub fn deleted(l: usize, name: &str) { HALF.with_borrow_mut(|h| h.extend(REPOS.iter().chain([&TREE]).find(|r| **r == name).map(|r| (l, *r, false)))) }
 pub fn cut(l: usize) { HALF.with_borrow_mut(|h| h.iter_mut().for_each(|h| h.2 |= h.0 == l)) }
 /// A state without anything that is not committed, on this commit.
 pub fn has(text: &str, commit: &str) -> bool { STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.clean && s.tip.is_some_and(|t| hex(&t) == commit))) }
@@ -281,7 +339,7 @@ pub fn passed(a: &str, b: &str) -> bool { STATES.with_borrow(|s| matches!((s.get
 /// All that is in the first one is in the second one too, which came later.
 pub fn within(a: &str, b: &str) -> bool { STATES.with_borrow(|s| match (s.get(a), s.get(b)) { (Some(a), Some(b)) => a.tip.is_none_or(|t| b.before.contains(&t)) && (a.clean && a.tip.is_some() || a.staged.is_subset(&b.staged) && a.files.is_subset(&b.files)), _ => false }) }
 /// This is the branch that is open there.
-pub fn is_open(l: usize, path: &str) -> bool { path.split_once("/.git/").is_some_and(|(repo, name)| computer(l, |c, _| Repo::new(c, &format!("{ROOT}/{repo}")).is_some_and(|r| r.branch().is_some_and(|b| b == name)))) }
+pub fn is_open(l: usize, path: &str) -> bool { path.split_once("/.git/").is_some_and(|(repo, name)| computer(l, |c, _| Repo::new(c, &format!("{ROOT}/{repo}")).is_some_and(|r| r.branch().into_iter().chain(Repo::new(c, &format!("{ROOT}/{TREE}")).filter(|w| w.common == r.common).and_then(|w| w.branch())).any(|b| b == name)))) }
 /// Git works with every repository, and no lock is left.
 pub fn check(l: usize) -> Result<(), String> {
     // What is missing there cannot be here either.
@@ -290,6 +348,10 @@ pub fn check(l: usize) -> Result<(), String> {
         for name in repos(c, ROOT) {
             let r = Repo::new(c, &format!("{ROOT}/{name}")).unwrap();
             if let Some(why) = r.trouble().filter(|_| !HALF.with_borrow(|h| h.contains(&(l, name, true)))) { return Err(format!("TORN: the repository {name} on laptop {l}: {why}")) }
+            // Unless git made it at the same moment in the same folder. Then what came is only a name that git has for it.
+            let twice = name != TREE && c.find(TOP, format!("{ROOT}/{TREE}/.git").as_bytes(), true).is_ok() && Repo::new(c, &format!("{ROOT}/{TREE}")).is_some_and(|w| w.common == r.git && w.branch() == r.branch());
+            if twice { return Err(format!("OPEN TWICE: {name} on laptop {l} has a branch open that another checkout there has open")) }
+            if name == TREE && r.text("gitdir") != Some(whole_path(c, &format!("{ROOT}/{TREE}/.git"))) { return Err(format!("LINK: the worktree on laptop {l} is not where git thinks it is: {:?}", r.text("gitdir"))) }
             let mut left = vec![(String::new(), r.git)];
             while let Some((at, d)) = left.pop() { for (n, &id) in c.dir(d).unwrap() { let path = format!("{at}/{}", String::from_utf8_lossy(n)); if path.ends_with(".lock") { return Err(format!("LOCKED: {name}/.git{path} on laptop {l} is {:?}", String::from_utf8_lossy(c.bytes(id)))) } if c.dir(id).is_ok() { left.push((path, id)) } } }
         }
@@ -298,7 +360,7 @@ pub fn check(l: usize) -> Result<(), String> {
 }
 
 /// One command that runs. The laptop, and how far it is.
-pub struct Command { pub l: usize, pub repo: &'static str, what: Do, text: String, id: u32, at: Vec<Step>, /** For so many calls of Syncia it does nothing after its first look. */ wait: u32, begun: bool, tries: u32, /** Its locks. */ locks: Vec<String>, index: Option<Entries>, new_index: Option<Entries>, /** The commit that was merged, and into which branch. */ pub merged: Option<(String, String)> }
+pub struct Command { pub l: usize, pub repo: &'static str, /** Of the worktree: where its files are. */ own: Option<String>, /** Of the worktree: the main folder. */ main: &'static str, what: Do, text: String, id: u32, at: Vec<Step>, /** For so many calls of Syncia it does nothing after its first look. */ wait: u32, begun: bool, tries: u32, /** Its locks. */ locks: Vec<String>, index: Option<Entries>, new_index: Option<Entries>, /** The commit that was merged, and into which branch. */ pub merged: Option<(String, String)> }
 enum Step {
     Lock,
     /// What there is now, and what has to be done.
@@ -311,6 +373,11 @@ enum Step {
     PointNow(String, Option<String>),
     Index,
     Remove(String),
+    /// A file by its whole path.
+    File(String, Option<Vec<u8>>),
+    Name(String, String),
+    /// A folder with whatever is still in it.
+    Folder(String),
     /// It is in `packed-refs` now.
     Prune(String, String),
 }
@@ -329,24 +396,38 @@ fn put(l: usize, path: &str, bytes: &[u8], over: bool, run: bool) -> Result<(), 
     })
 }
 fn remove(l: usize, path: &str) -> Result<(), Code> { computer(l, |c, now| { let (d, name) = path.rsplit_once('/').unwrap(); let d = match c.find(TOP, d.as_bytes(), true) { Err(Code::NoEntry | Code::NoPath) => return Ok(()), d => d? }; match c.remove(d, name.as_bytes(), false, now) { Err(Code::NoEntry) => Ok(()), r => r } }) }
+/// With all that is in it.
+fn folder(l: usize, path: &str) -> Result<(), Code> {
+    while let Some((d, name)) = computer(l, |c, _| { let mut at = c.find(TOP, path.as_bytes(), true).ok()?; loop { match c.dir(at).ok()?.iter().next() { Some((n, &id)) if c.dir(id).is_err() => return Some((at, Some(n.clone()))), Some((_, &id)) => at = id, None => return Some((at, None)) } } }) {
+        computer(l, |c, now| match &name { Some(n) => c.remove(d, n, false, now), None => { let (a, n) = c.parent(d).unwrap(); c.remove(a, &n, true, now) } })?
+    }
+    Ok(())
+}
 fn rename(l: usize, from: &str, to: &str) -> Result<(), Code> { computer(l, |c, now| { let place = |c: &Computer, p: &str| -> Result<(u64, String), Code> { let (d, n) = p.rsplit_once('/').unwrap(); Ok((c.find(TOP, d.as_bytes(), true)?, n.into())) }; let (a, b) = (place(c, from)?, place(c, to)?); c.rename((a.0, a.1.as_bytes()), (b.0, b.1.as_bytes()), true, now)?; let n = c.find(TOP, to.as_bytes(), true)?; c.flush(n, true, now); Ok(()) }) }
 
 impl Command {
     pub fn new(l: usize, repo: &'static str, what: Do, text: String, wait: u32) -> Result<Command, Code> {
+        let (repo, what) = match what { Do::In(what) => (TREE, *what), what => (repo, what) };
+        if repo == TREE && matches!(what, Do::Init | Do::Tree(_) | Do::Leave | Do::In(_)) { return Err(Code::Invalid) }
+        let (main, own) = computer(l, |c, _| (main_of(c, repo), (repo == TREE).then(|| own_of(c, &format!("{ROOT}/{TREE}"))).flatten()));
+        let Some(main) = main else { return Err(Code::Invalid) };
         let is = computer(l, |c, _| repos(c, ROOT).contains(&repo));
         if is == (what == Do::Init) || what == Do::Init && computer(l, |c, _| REPOS.iter().any(|r| c.find(TOP, format!("{ROOT}/{r}").as_bytes(), true).is_ok()) && !repos(c, ROOT).is_empty()) { return Err(Code::Invalid) }
-        let at = match what { Do::Init | Do::Drop(_) | Do::Pack => vec![Step::Plan], _ => vec![Step::Plan, Step::Lock] };
+        let at = match what { Do::Init | Do::Drop(_) | Do::Pack | Do::Tree(_) | Do::Leave => vec![Step::Plan], _ => vec![Step::Plan, Step::Lock] };
         let id = kernel::handle();
         computer(l, |c, _| c.commands.push(id));
-        Ok(Command { l, repo, what, text, id, at, wait, begun: false, tries: 0, locks: vec![], index: None, new_index: None, merged: None })
+        Ok(Command { l, repo, own, main, what, text, id, at, wait, begun: false, tries: 0, locks: vec![], index: None, new_index: None, merged: None })
     }
-    fn git(&self, name: &str) -> String { format!("{ROOT}/{}/.git/{name}", self.repo) }
+    fn git(&self, name: &str) -> String { match &self.own { Some(own) if !shared(name) => format!("{own}/{name}"), _ => format!("{ROOT}/{}/.git/{name}", self.main) } }
+    /// Syncia has the locks and waits for it, for a second. Git is never slower than that between its look at the index and its lock.
+    pub fn hurry(&mut self) { self.wait = self.wait.min(150) }
     /// `Ok(false)`: it goes on. `Err`: git gives up and says why.
     pub fn step(&mut self) -> Result<bool, String> {
         // `git commit` reads the index before it takes the lock.
         if !std::mem::replace(&mut self.begun, true) { if let Do::Commit { .. } = self.what { self.index = self.read(|r| r.index()).flatten() } return Ok(false) }
         if self.wait > 0 { self.wait -= 1; return Ok(false) }
         let Some(step) = self.at.pop() else { return Ok(true) };
+        if self.own.as_ref().is_some_and(|own| computer(self.l, |c, _| c.find(TOP, own.as_bytes(), true).is_err())) { return Err("not a git repository".into()) }
         // `at` is in reverse order: the last one comes first.
         match self.take(&step) {
             Ok(()) => Ok(self.at.is_empty()),
@@ -386,6 +467,10 @@ impl Command {
                 rename(l, &self.git("index.lock"), &self.git("index")).map_err(Ok)?
             }
             Step::Remove(name) => remove(l, &self.git(name)).map_err(Ok)?,
+            Step::File(path, Some(bytes)) => put(l, path, bytes, true, false).map_err(Ok)?,
+            Step::File(path, None) => remove(l, path).map_err(Ok)?,
+            Step::Name(from, to) => rename(l, from, to).map_err(Ok)?,
+            Step::Folder(path) => folder(l, path).map_err(Ok)?,
             Step::Prune(name, id) => if self.read(|r| r.text(name)).flatten().as_ref() == Some(id) && self.read(|r| r.file(&format!("{name}.lock"))).flatten().is_none() { remove(l, &self.git(name)).map_err(Ok)? },
         }
         Ok(())
@@ -397,7 +482,7 @@ impl Command {
             return Ok(());
         }
         let early = matches!(self.what, Do::Commit { .. });
-        let (l, what, text, repo) = (self.l, self.what.clone(), self.text.clone(), self.repo);
+        let (l, what, text, repo, main) = (self.l, self.what.clone(), self.text.clone(), self.repo, self.main);
         let index = self.index.clone();
         let r = computer(l, |c, _| -> Result<_, String> {
             let r = Repo::new(c, &format!("{ROOT}/{repo}")).ok_or("no repository")?;
@@ -420,7 +505,40 @@ impl Command {
             };
             let (mut steps, mut merged, mut to) = (vec![], None, None);
             match &what {
-                Do::Init => unreachable!(),
+                Do::Init | Do::In(_) => unreachable!(),
+                Do::Tree(b) => {
+                    let name = format!("refs/heads/{b}");
+                    let to = format!("{ROOT}/{TREE}");
+                    let tip = tip.ok_or("no commit")?;
+                    if c.find(TOP, to.as_bytes(), true).is_ok() { return Err("the folder is there".into()) }
+                    if Some(&name) == branch.as_ref() || r.others().contains(&name) { return Err("it is open".into()) }
+                    let id = match refs.get(&name) { Some(t) => parse(t).ok_or("a branch is damaged")?, None => { steps.push(Step::Point(name.clone(), None, show(tip))); tip } };
+                    let new = r.committed(Some(id)).ok_or("a commit is damaged")?;
+                    let own = (0..).map(|n| format!("{ROOT}/{repo}/.git/worktrees/{TREE}{}", if n == 0 { String::new() } else { n.to_string() })).find(|p| c.find(TOP, p.as_bytes(), true).is_err()).unwrap();
+                    let mut file = |path: String, bytes: Vec<u8>| steps.push(Step::File(path, Some(bytes)));
+                    file(format!("{own}/locked"), b"initializing\n".to_vec());
+                    file(format!("{own}/gitdir"), format!("{}\n", whole_path(c, &format!("{to}/.git"))).into_bytes());
+                    file(format!("{to}/.git"), format!("gitdir: {}\n", whole_path(c, &own)).into_bytes());
+                    file(format!("{own}/HEAD"), format!("{}\n", "0".repeat(40)).into_bytes());
+                    file(format!("{own}/commondir"), b"../..\n".to_vec());
+                    file(format!("{own}/HEAD"), format!("ref: {name}\n").into_bytes());
+                    file(format!("{own}/index.lock"), index_bytes(&new));
+                    for (p, e) in &new { file(format!("{to}/{p}"), r.object(&e.1).ok_or("a file is damaged")?.1) }
+                    steps.extend([Step::Name(format!("{own}/index.lock"), format!("{own}/index")), Step::File(format!("{own}/locked"), None)]);
+                    return Ok((steps, index.clone(), index, None))
+                }
+                Do::Leave => {
+                    let to = format!("{ROOT}/{TREE}");
+                    let own = own_of(c, &to).filter(|own| own.starts_with(&format!("{ROOT}/{repo}/"))).ok_or("no worktree")?;
+                    let w = Repo::new(c, &to).ok_or("no worktree")?;
+                    if w.index().is_none() || w.names("").iter().any(|n| n == "locked" || n == "index.lock") { return Err("it is locked".into()) }
+                    let mut all: Vec<String> = w.work().into_keys().chain([".git".into()]).collect();
+                    // In the order of the folder on the disk, whatever that is.
+                    if text.len() % 2 == 0 { all.reverse() }
+                    for p in all { steps.push(Step::File(format!("{to}/{p}"), None)) }
+                    steps.extend([Step::Folder(to), Step::Folder(own)]);
+                    return Ok((steps, index.clone(), index, None))
+                }
                 Do::Add(p) => { let mut new = index.clone(); match work.get(*p) { Some((run, b)) => { let o = ("blob", b.clone()); new.insert(p.to_string(), (*run, id_of(&o))); steps.push(object(&o)) } None if index.contains_key(*p) => { new.remove(*p); } None => return Err("no such file".into()) } to = Some(new) }
                 Do::Commit { all } => {
                     let new = if *all { now.clone() } else { index.clone() };
@@ -438,6 +556,7 @@ impl Command {
                 }
                 Do::Switch(b) => {
                     let name = format!("refs/heads/{b}");
+                    if r.others().contains(&name) { return Err("it is open in another worktree".into()) }
                     let from = r.head();
                     if Some(&name) == branch.as_ref() { return Err("it is open".into()) }
                     match refs.get(&name).and_then(|t| parse(t)) {
@@ -472,7 +591,7 @@ impl Command {
                     steps = objects.drain(..).map(|o| object(&o)).collect();
                     steps.extend(work);
                     steps.extend([Step::IndexLock, Step::Index, Step::Point(branch.clone(), show(tip), show(id))]);
-                    merged = Some((hex(&theirs), format!("{repo}/.git/{branch}")));
+                    merged = Some((hex(&theirs), format!("{main}/.git/{branch}")));
                     return Ok((steps, index, new, merged));
                 }
                 Do::Back => {
@@ -484,7 +603,7 @@ impl Command {
                     to = Some(new);
                     return Ok((steps, index, to.unwrap(), None));
                 }
-                Do::Drop(b) => { let name = format!("refs/heads/{b}"); if Some(&name) == branch.as_ref() { return Err("it is open".into()) } let old = refs.get(&name).ok_or("no such branch")?; steps.push(Step::Point(name, Some(old.clone()), None)); return Ok((steps, index.clone(), index, None)) }
+                Do::Drop(b) => { let name = format!("refs/heads/{b}"); if Some(&name) == branch.as_ref() || r.others().contains(&name) { return Err("it is open".into()) } let old = refs.get(&name).ok_or("no such branch")?; steps.push(Step::Point(name, Some(old.clone()), None)); return Ok((steps, index.clone(), index, None)) }
                 Do::Pack => {
                     // Git leaves out a name whose file is damaged.
                     let refs: BTreeMap<String, String> = refs.into_iter().filter(|r| parse(&r.1).is_some()).collect();
@@ -517,7 +636,13 @@ impl Command {
 }
 /// The power went while git was at work, and a person removes its locks, as git tells them to.
 pub fn unlock(l: usize) {
-    for name in computer(l, |c, _| repos(c, ROOT)) {
+    // Or a worktree that is not all there.
+    let to = format!("{ROOT}/{TREE}");
+    if computer(l, |c, _| !here(c) && c.find(TOP, format!("{to}/.git").as_bytes(), true).is_ok()) {
+        let own = computer(l, |c, _| own_of(c, &to).filter(|own| own.contains("/worktrees/")));
+        for path in [Some(to), own].into_iter().flatten() { folder(l, &path).unwrap() }
+    }
+    for name in computer(l, |c, _| mains(c, ROOT)) {
         let locks: Vec<String> = computer(l, |c, _| { let (mut out, mut left) = (vec![], vec![(format!("{ROOT}/{name}/.git"), c.find(TOP, format!("{ROOT}/{name}/.git").as_bytes(), true).unwrap())]); while let Some((at, d)) = left.pop() { for (n, &id) in c.dir(d).unwrap() { let p = format!("{at}/{}", String::from_utf8_lossy(n)); if c.dir(id).is_ok() { left.push((p, id)) } else if p.ends_with(".lock") && c.bytes(id) != b"syncia\n" { out.push(p) } } } out });
         for p in locks { let _ = remove(l, &p); }
     }

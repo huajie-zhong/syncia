@@ -356,17 +356,20 @@ impl Place {
         Ok(again)
     }
     pub(crate) fn is_repo(&mut self, dir: &[u8]) -> Result<bool> {
-        Ok(match self.dot(dir)? {
-            Dot::Broken => true,
-            Dot::Main => {
+        Ok(match self.dot(dir) {
+            // A program has it open: it is still what it was.
+            Err(e) if e.one_file => self.repos.contains_key(dir),
+            Err(e) => return Err(e),
+            Ok(Dot::Broken) => true,
+            Ok(Dot::Main) => {
                 self.links.remove(dir);
                 true
             }
-            Dot::Worktree(link) => {
+            Ok(Dot::Worktree(link)) => {
                 self.links.insert(dir.into(), link);
                 true
             }
-            Dot::Other | Dot::Nothing => false,
+            Ok(Dot::Other | Dot::Nothing) => false,
         })
     }
     /// Which of these folders are repositories. `top`: all others below it are not there any more.
@@ -397,6 +400,11 @@ impl Place {
     }
     /// The system named this. `true`: it belongs to a repository, and is looked at with it.
     pub(crate) fn mark_repo(&mut self, path: &[u8], moved: bool) -> bool {
+        // Its folder, or one that this is in: another one may have come to its place.
+        for (dir, repo) in self.repos.iter_mut().filter(|r| moved && (r.0 == path || below(path, r.0))) {
+            repo.touch(None);
+            self.pending.insert(Path::new(&join(dir, b".git")));
+        }
         if let Some((dir, what)) = item(path) {
             if let Some(repo) = self.repos.get_mut(dir) {
                 repo.stale = true;
@@ -558,6 +566,12 @@ impl Place {
                 Err(e) => return Err(e),
             };
             if start.elapsed() > self.options.patience {
+                // Left by a power cut, and it stays like that until somebody repairs it.
+                if let (true, Some(repo)) = (why.contains("damaged"), self.repos.get_mut(dir)) {
+                    self.mixed.set(self.mixed.get() || repo.trouble.is_none());
+                    (repo.trouble, repo.stale) = (Some(why.into()), false);
+                    return Ok(());
+                }
                 return Err(busy(why));
             }
             thread::sleep(Duration::from_millis(3))
@@ -567,15 +581,24 @@ impl Place {
     fn look_once(&mut self, dir: &[u8]) -> Result<Option<&'static str>> {
         let begin = Instant::now();
         let git = join(dir, b".git");
-        match self.dot(dir)? {
-            Dot::Worktree(link) => drop(self.links.insert(dir.into(), link)),
-            Dot::Broken => {
-                self.mixed.set(true);
-                let repo = self.repos.get_mut(dir).unwrap();
-                (repo.trouble, repo.stale) = (Some(BROKEN.into()), false);
-                return Ok(None);
+        let trouble = match self.dot(dir)? {
+            Dot::Worktree(link) => {
+                let own = link.own();
+                self.links.insert(dir.into(), link);
+                let begun = self.root.stat(&join(&own, b"locked"))?.is_some() && self.root.stat(&join(&own, b"index"))?.is_none();
+                begun.then_some(UNFINISHED)
             }
-            _ => drop(self.links.remove(dir)),
+            Dot::Broken => Some(BROKEN),
+            _ => {
+                self.links.remove(dir);
+                None
+            }
+        };
+        if let Some(why) = trouble {
+            let repo = self.repos.get_mut(dir).unwrap();
+            self.mixed.set(self.mixed.get() || repo.trouble.is_none());
+            (repo.trouble, repo.stale) = (Some(why.into()), false);
+            return Ok(None);
         }
         let Some(raw) = self.raw(dir)? else { return Ok(Some("git is at work")) };
         if raw.get(b"HEAD").is_none() && !self.is_repo(dir)? {

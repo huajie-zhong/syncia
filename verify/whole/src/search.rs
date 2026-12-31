@@ -88,6 +88,26 @@ fn repo_edit(d: &mut Dice) -> Op {
     };
     Git { l, what, slow: d.roll(2) == 0 }
 }
+/// The same with a worktree.
+pub fn trees(seed: u64) -> Case {
+    let mut case = repos(!seed);
+    let mut d = Dice(seed);
+    let l = d.roll(2) as usize;
+    let tree = |d: &mut Dice, l| Git { l, what: Do::Tree(d.one(&["w", "x", "main"])), slow: d.roll(3) == 0 };
+    for (_, op) in &mut case.steps[3..] {
+        let to = match d.roll(8) { 0 => { let l = d.roll(2) as usize; Some(tree(&mut d, l)) } 1 => Some(Git { l: d.roll(2) as usize, what: Do::Leave, slow: d.roll(3) == 0 }), 2..=4 => None, _ => match op {
+            Save { p, .. } | Delete { p, .. } | Open { p, .. } => { *p = match *p { "r/a" => "w/a", "r/b" => "w/b", "r/d/c" => "w/d/c", p => p }; None }
+            DeleteDir { p, .. } if *p == "r" => { *p = "w"; None }
+            Git { l, what, slow } if !matches!(what, Do::Drop(_) | Do::Pack) => Some(Git { l: *l, what: Do::In(Box::new(what.clone())), slow: *slow }),
+            _ => None,
+        } };
+        if let Some(to) = to { *op = to }
+    }
+    let at = if d.roll(4) == 0 { 3 + d.roll(case.steps.len() as u64 - 2) as usize } else { 3 };
+    let first = tree(&mut d, l);
+    case.steps.insert(at, (if d.roll(3) == 0 { d.roll(1500) as u32 } else { u32::MAX }, first));
+    case
+}
 pub fn repos(seed: u64) -> Case {
     let mut d = Dice(seed);
     let windows = d.one(&[[false, false], [true, true]]);

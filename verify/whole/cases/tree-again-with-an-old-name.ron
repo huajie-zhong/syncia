@@ -1,0 +1,1 @@
+(windows:(true,true),steps:[(4294967295,Save(l:0,p:"r/a",how:New)),(4294967295,Git(l:0,what:Init,slow:false)),(4294967295,Git(l:0,what:Commit(all:true),slow:false)),(4294967295,Git(l:1,what:Tree("x"),slow:true)),(1,Git(l:1,what:Commit(all:true),slow:false)),(0,DeleteDir(l:1,p:"w")),(0,Git(l:1,what:Tree("w"),slow:false))],seed:0,trial:false)

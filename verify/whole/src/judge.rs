@@ -85,7 +85,7 @@ impl Judge {
     pub fn act(&mut self, l: usize, path: &str, saw: Option<&str>, text: Option<&str>) {
         if crate::git::covered(path) {
             // Perhaps an ordinary file by now: the repository was deleted on the other laptop.
-            if let Some(saw) = saw { for (i, v) in self.all.iter_mut().enumerate() { if (v.by == l || self.shown[l].contains(&i)) && v.text.as_ref().is_some_and(|t| crate::git::with_file(t, saw)) { v.over |= v.by == l; self.replaced[l].insert(i); if crate::git::moving(l) { self.vague.insert(v.path.clone()); } } } }
+            if let Some(saw) = saw { for (i, v) in self.all.iter_mut().enumerate() { if (v.by == l || self.shown[l].contains(&i)) && crate::git::in_tree(&v.path) == crate::git::in_tree(path) && v.text.as_ref().is_some_and(|t| crate::git::with_file(t, saw)) { v.over |= v.by == l; self.replaced[l].insert(i); if crate::git::moving(l) { self.vague.insert(v.path.clone()); } } } }
             return
         }
         if self.unsure[l] { self.vague.insert(path.into()); }
@@ -118,7 +118,7 @@ impl Judge {
     /// A person deleted this repository, and with it branches that were still on their way.
     pub fn end(&mut self, l: usize, repo: &str) { for (i, v) in self.all.iter_mut().enumerate() { if v.path.strip_prefix(repo).is_some_and(|p| p.starts_with('/')) { self.replaced[l].insert(i); v.over = true; self.vague.insert(v.path.clone()); } } }
     /// A person merged this commit of the other laptop.
-    pub fn join(&mut self, l: usize, (commit, branch): &(String, String)) { for v in &mut self.all { if v.by != l && v.text.as_ref().is_some_and(|t| t == commit && v.path == *branch || crate::git::has(t, commit)) { v.over = true } } }
+    pub fn join(&mut self, l: usize, (commit, branch): &(String, String), tree: bool) { for v in &mut self.all { if v.by != l && v.text.as_ref().is_some_and(|t| t == commit && v.path == *branch || crate::git::in_tree(&v.path) == tree && crate::git::has(t, commit)) { v.over = true } } }
     /// All is quiet, and laptop `l` shows this. If Syncia is not `done`, what comes next still meets what is on its way.
     pub fn quiet(&mut self, l: usize, files: &Files, done: bool) {
         // What nobody replaced or deleted is still there, also if it would come back later.
@@ -255,7 +255,7 @@ impl Judge {
             let recased = self.windows && p.match_indices('/').map(|m| m.0).chain([p.len()]).any(|n| { let (a, b) = (spelt(0, n), spelt(1, n)); !a.is_empty() && !b.is_empty() && a.union(&b).count() > 1 });
             if *sim_os::TALK { println!("    {p}{}: {:?}", if self.vague.contains(p) { " (vague)" } else { "" }, self.all.iter().filter(|v| v.path == *p).map(|v| (v.by, v.text.as_deref(), v.over)).collect::<Vec<_>>()) }
             // Without a question every commit that a person made stays below some branch that they can see.
-            if p.contains("/.git/refs/heads/") && !self.questions && asked.is_empty() && !self.cut && !self.deleted.contains(p) {
+            if p.contains("/.git/refs/heads/") && !self.questions && asked.is_empty() && !self.cut && !self.deleted.contains(p) && !(self.vague.contains(p) && self.deleted.contains(&p[..p.find("/refs/").unwrap()])) {
                 for h in self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).filter_map(|v| v.text.as_ref()) { if !files[0].iter().any(|(q, t)| q.contains("/.git/refs/heads/") && (t == h || crate::git::after(t, h))) { return Err(format!("OUT OF SIGHT: no branch has {h} any more, which was {p}")) } }
             }
             // And a commit that somebody gave up does not come back by itself.
@@ -264,13 +264,20 @@ impl Judge {
             }
             let vague = recased || self.vague.contains(p) || self.lists.iter().any(|line| hides(line, p));
             if asked.contains(p) {
-                if let Some(l) = (0..2).find(|&l| crate::git::is_open(l, p)) { return Err(format!("ASKED: {p} is open on laptop {l}, so it is a part of the question about its repository")) }
+                if let Some(l) = (0..2).find(|&l| !self.cut && crate::git::is_open(l, p)) { return Err(format!("ASKED: {p} is open on laptop {l}, so it is a part of the question about its repository")) }
                 let heads: BTreeSet<&Option<String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| &v.text).collect();
-                if heads.len() < 2 && !self.cut && self.lists.len() < 2 && !vague && !self.arriving.contains(p) { return Err(format!("ASKED without a reason: {p}: {:?} and {:?}", now[0], now[1])) }
+                // Or there is a worktree of it, which the laptop where it was deleted did not know.
+                let tree = p.ends_with("/.git") && !crate::git::in_tree(p) && now.iter().any(Option::is_none) && self.all.iter().any(|v| crate::git::in_tree(&v.path));
+                if heads.len() < 2 && !tree && !self.cut && self.lists.len() < 2 && !vague && !self.arriving.contains(p) { return Err(format!("ASKED without a reason: {p}: {:?} and {:?}", now[0], now[1])) }
                 continue
             }
             // It cannot come before somebody says what becomes of the file with the name of its folder.
             if asked.iter().any(|q| p.strip_prefix(q.as_str()).or(q.strip_prefix(p.as_str())).is_some_and(|r| r.starts_with('/'))) { continue }
+            // Nor a branch that is open in a worktree with a question.
+            if asked.iter().any(|q| crate::git::in_tree(q)) && (0..2).any(|l| crate::git::is_open(l, p)) { continue }
+            // Nor a worktree before its main folder.
+            if p.ends_with("/.git") && !crate::git::in_tree(p) && now.iter().any(Option::is_none) && asked.iter().any(|q| crate::git::in_tree(q)) { continue }
+            if crate::git::in_tree(p) && asked.iter().any(|q| q == "r/.git" || q == "s/.git") { continue }
             if now[0] != now[1] { return Err(format!("DIFFERENT: {p}: {:?} and {:?}", now[0], now[1])) }
             // What a power cut left of a file may stay on one laptop with a question, but never goes to the other one as if a person had saved it.
             // Unless the list hid it at any time: then nothing is known of what it was.

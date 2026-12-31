@@ -23,7 +23,7 @@ impl Place {
     /// `None`: all is here, or it cannot be put in place anyway. `asks` says of which repositories the objects are needed.
     /// `coming`: its repository is new, and comes with the same batch.
     pub(crate) fn lacking_git(&mut self, offered: &Offered<Body>, coming: bool) -> Result<Option<Vec<Want>>> {
-        let Some(body) = &offered.new else { return Ok(None) };
+        let Some(body) = &offered.new else { return Ok(self.refuse(&offered.path, None)?.then(Vec::new)) };
         let (dir, what) = item(offered.path.bytes()).unwrap();
         if what != Item::Checkout && !coming && !self.repos.contains_key(dir) {
             return Ok(Some(vec![]));
@@ -35,6 +35,9 @@ impl Place {
                 None => return Ok(None),
             },
         };
+        if self.refuse(&offered.path, Some(&bytes))? {
+            return Ok(Some(vec![]));
+        }
         let mut main = self.main_of(dir).to_vec();
         let (mut wants, ids) = match &what {
             Item::Checkout => {
@@ -45,6 +48,7 @@ impl Place {
                 if let Some(of) = &new.of {
                     // The main folder comes first.
                     if !self.repos.contains_key(of) || self.links.contains_key(of) {
+                        self.refused.insert(offered.path.clone(), format!("it is a worktree of {}, which is not here", String::from_utf8_lossy(of)));
                         return Ok(Some(vec![]));
                     }
                     main = of.clone()

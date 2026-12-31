@@ -8,7 +8,7 @@ import os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
 TOP = pathlib.Path(__file__).resolve().parents[2]
 PLACE, FOLDER, LARGE, TRIAL, HISTORY = "local/src/place.rs", "app/src/folder.rs", "local/src/large.rs", "app/src/folder/trial.rs", "local/src/history.rs"
-REPOS, STATE, LANDING, HELD, OBJECTS, FETCH = "app/src/folder/repos.rs", *(f"local/src/git/{f}.rs" for f in ["state", "landing", "held", "objects", "fetch"])
+REPOS, STATE, LANDING, HELD, OBJECTS, FETCH, TREES = "app/src/folder/repos.rs", *(f"local/src/git/{f}.rs" for f in ["state", "landing", "held", "objects", "fetch", "worktrees"])
 # Name, how it was found the first time, and in which file what stands instead of what.
 ALL = [
     ("folder-gone", "by accident: the deletion of the whole folder was sent", [(PLACE, "            Ok(id) if id == self.id => Ok(()),", "            _ => Ok(()),")]),
@@ -92,6 +92,10 @@ ALL = [
     ("git-torn-after-cut", "simulator: a file that came whole is zeros after a power cut", [(PLACE, "crate::large::forget_torn(&place.beside)?", "")]),
     ("git-old-lock", "simulator: a lock of Syncia stays, and git refuses to work", [(STATE, "let mine = self.is_mine(lock)?;", "let mine = false && self.is_mine(lock)?;")]),
     ("git-had-it-before", "simulator: going back on purpose looks like a merge", [(HELD, "        if held.had_it {\n", "        if false {\n")]),
+    ("git-tree-open-twice", "simulator: a branch is moved that is open in another checkout", [(TREES, "        let repo = self.repos.get(main)?;\n        let tree =", "        let repo = self.repos.get(b\"/\".as_slice())?;\n        let tree =")]),
+    ("git-tree-other-place", "simulator: another worktree came to its place", [(TREES, "matches!(self.dot(dir)?, Dot::Worktree(l) if l.main == main && own.strip_prefix(b\"worktrees/\") == Some(&l.name))", "!matches!(self.dot(dir)?, Dot::Nothing)")]),
+    ("git-tree-again", "simulator: a worktree goes and another one comes at once, and its files are never looked at", [(STATE, "filter(|r| moved && (r.0 == path || below(path, r.0)))", "filter(|_| false)")]),
+    ("git-tree-made-meanwhile", "simulator: a branch made while the folder of its repository goes", [(LANDING, "                    if self.has_more(dir, &bytes)? {", "                    if false {")]),
 ]
 
 def main():
@@ -137,15 +141,15 @@ def main():
                 continue
             start = time.time()
             for old in pathlib.Path(tempfile.gettempdir()).glob("whole-*.ron"):
-                if re.match(r"whole-(near|7|every|others|repos)-", old.name):
+                if re.match(r"whole-(near|7|every|others|repos|trees)-", old.name):
                     old.unlink()
-            for how in [["repos", seconds, "7"]] if name.startswith("git-") else [["near", "1"], ["find", seconds]]:
+            for how in [["trees" if "tree" in name else "repos", seconds, "7"]] if name.startswith("git-") else [["near", "1"], ["find", seconds]]:
                 run = subprocess.run([copy / "target/release/whole", *how], cwd=copy, capture_output=True, text=True)
                 if run.returncode:
                     break
             here = False
             for new in pathlib.Path(tempfile.gettempdir()).glob("whole-*-*.ron"):
-                if run.returncode and re.match(r"whole-(near|7|every|others|repos)-", new.name):
+                if run.returncode and re.match(r"whole-(near|7|every|others|repos|trees)-", new.name):
                     shutil.copy2(new, copy / f"{name}.ron")
                     if subprocess.run([correct, "case", new], capture_output=True).returncode:
                         print(f"NOT THIS MISTAKE: {new.name} goes wrong without it too", flush=True)

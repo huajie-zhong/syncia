@@ -350,7 +350,7 @@ fn both_have_the_same_repository() {
     assert!(!a.exists());
 }
 
-/// The same with worktrees: one beside the main folder, and one in it.
+/// The same with worktrees: one beside the main folder, and one in it with the same name.
 #[test]
 fn worktrees() {
     let mut t = Two::new();
@@ -361,9 +361,9 @@ fn worktrees() {
     git(&a, &["add", "."]);
     git(&a, &["commit", "-qm", "1"]);
     // All of it at once.
-    git(&a, &["worktree", "add", "-q", "-b", "topic", "../w"]);
+    git(&a, &["worktree", "add", "-q", "-b", "topic", "../t 1"]);
     git(&a, &["worktree", "add", "-q", "-b", "agent", ".claude/worktrees/t 1"]);
-    let all = ["p/x", "p/w", "p/x/.claude/worktrees/t 1"];
+    let all = ["p/x", "p/t 1", "p/x/.claude/worktrees/t 1"];
     let same = |t: &mut Two| all.map(|x| t.same(x));
     same(&mut t);
     assert_eq!(git(&b, &["worktree", "list"]).lines().count(), 3);
@@ -395,12 +395,12 @@ fn worktrees() {
     assert!(!bn.exists());
     assert_eq!(git(&b, &["worktree", "list"]).lines().count(), 2);
     assert!(git(&b, &["branch"]).contains("agent"));
-    git(&b, &["worktree", "remove", "--force", "../w"]);
+    git(&b, &["worktree", "remove", "--force", "../t 1"]);
     git(&b, &["branch", "-D", "other"]);
     let end = t.same(all[0]);
     assert!(!aw.exists() && !end.contains("other"), "{end}");
     // Then all goes at once.
-    git(&a, &["worktree", "add", "-q", "../w"]);
+    git(&a, &["worktree", "add", "-q", "-b", "last", "../t 1"]);
     t.same(all[1]);
     std::fs::remove_dir_all(&bw).unwrap();
     std::fs::remove_dir_all(&b).unwrap();
