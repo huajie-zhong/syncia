@@ -81,7 +81,7 @@ def main():
     chosen = [m for m in ALL if not sys.argv[2:] or m[0] in sys.argv[2:]]
     copy = pathlib.Path(tempfile.gettempdir()) / "syncia-mistakes"
     copy.mkdir(exist_ok=True)
-    for name in ["Cargo.toml", "Cargo.lock", "app", "core", "local", "verify"]:
+    for name in ["Cargo.toml", "Cargo.lock", "app", "core", "local", "verify", "window"]:
         src, dst = TOP / name, copy / name
         if src.is_dir():
             shutil.rmtree(dst, ignore_errors=True)

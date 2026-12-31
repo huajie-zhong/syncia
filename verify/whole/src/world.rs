@@ -354,7 +354,8 @@ impl Now {
             Back { l } => {
                 // Gone and back within one batch or one look, a few thousandths of a second: Syncia looks for the folder
                 // before and after each. What it then takes for missing is found by the daily look at everything.
-                if self.calls - self.left_at < 40 && computer(l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { for at in [ROOT, AWAY] { self.judge.adrift.extend(computer(l, |c, _| files(c, at)).into_keys()) } }
+                // Linux tells that the folder itself was moved.
+                if self.calls - self.left_at < 40 && computer(l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { let at = if computer(l, |c, _| c.windows) { &[ROOT, AWAY][..] } else { &[ROOT] }; for at in at { self.judge.adrift.extend(computer(l, |c, _| files(c, at)).into_keys()) } }
                 computer(l, |c, now| { let home = c.find(TOP, b"home", true)?; c.child(home, b"away")?; if c.child(home, b"files").is_ok() { if c.remove(home, b"files", true, now).is_err() { c.rename((home, b"files"), (home, b"other"), false, now)? } } c.rename((home, b"away"), (home, b"files"), false, now) })?
             }
         }
