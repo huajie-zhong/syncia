@@ -735,9 +735,11 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
         // Access denied, or in use: one such file waits, and Syncia goes on with the others.
         for l in 0..2 { if let Some(e) = &all.said[l] { if (if windows[l] { ["(os error 5)", "(os error 32)"] } else { ["(os error 13)", "(os error 11)"] }).iter().any(|c| e.contains(c)) { return Err(format!("STOPPED: one file cannot be read on laptop {l}, and nothing is synced: {e:?}")) } } }
         for l in 0..2 { if computer(l, |c, _| c.find(TOP, ROOT.as_bytes(), true).is_err()) { if let Some(e) = &all.said[l] { if !now.borrow().judge.wiped && !e.contains(" is not there") && ["(os error 2)", "(os error 3)"].iter().any(|c| e.contains(c)) { return Err(format!("UNCLEAR: the folder is gone, and Syncia says {e:?}")) } } } }
+        // It could not look into a repository just now, and says so: what a person did there is not known yet.
+        let unread = all.on.iter().flatten().any(|p| p.state().denied.iter().any(|d| d.ends_with(b"/.git")));
         let mut n = now.borrow_mut();
         if !n.running.is_empty() && n.asleep == [None, None] { while !n.running.is_empty() { n.git(0); } continue }
-        for l in 0..2 { let f = computer(l, |c, _| own(c)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f, done); n.judge.unsure[l] = all.said[l].is_some() } }
+        for l in 0..2 { let f = computer(l, |c, _| own(c)); if n.held.is_empty() && n.kill[l].is_none() { n.judge.quiet(l, &f, done && !unread); n.judge.unsure[l] = all.said[l].is_some() } }
         if done { let left = [0, 1].map(|l| computer(l, |c, _| everywhere(c))); n.judge.done([&left[0], &left[1]]) }
         if n.steps.is_empty() && n.kill.iter().all(|k| k.is_none()) { break }
         n.left = 0;

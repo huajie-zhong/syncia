@@ -1159,7 +1159,13 @@ impl Store for Place {
         self.or_default(self.records.first_point())
     }
     fn commit(&mut self, mut change: Change) -> Res<()> {
-        change.rows.retain(|path, _| !self.hidden(path.bytes()));
+        change.rows.retain(|path, row| {
+            let over = row.card.flatten().is_some() && row.here().is_none() && self.opened_again(path);
+            if over {
+                *row = Row::default()
+            }
+            over || !self.hidden(path.bytes())
+        });
         change.log.retain(|op| !matches!(op, LogOp::Had(past) if self.hidden(past.path.bytes())));
         // Nothing is written that was decided from an answer which failed.
         self.keep_error(Ok(()))?;

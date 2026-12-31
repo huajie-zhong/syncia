@@ -334,6 +334,11 @@ impl Place {
         let dir = self.holder(dir, &name).unwrap_or(dir.to_vec());
         Ok(self.records.row(&Path::new(&join(&dir, b".git")))?.open())
     }
+    /// A branch that was deleted here, and is open now. If the other laptop still has it, that is a part of the question about the
+    /// repository (`end_moot`), and the deletion is not told any more.
+    pub(crate) fn opened_again(&self, path: &Path) -> bool {
+        matches!(item(path.bytes()), Some((dir, Item::Ref(_))) if !self.splits.contains_key(dir)) && self.covered(path.bytes()) && self.open_checkout(path.bytes()).unwrap_or(false)
+    }
     /// What both have of the open branch, if they agreed about its repository since they did about the branch by itself.
     pub(crate) fn moved_on(&self, path: &[u8]) -> Result<Option<Hash>> {
         let Some((dir, Item::Ref(name))) = item(path) else { return Ok(None) };
