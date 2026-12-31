@@ -7,7 +7,7 @@ mistakes.py check: only whether each mistake can still be put into the code as i
 import os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
 TOP = pathlib.Path(__file__).resolve().parents[2]
-PLACE, FOLDER, LARGE, TRIAL = "local/src/place.rs", "app/src/folder.rs", "local/src/large.rs", "app/src/folder/trial.rs"
+PLACE, FOLDER, LARGE, TRIAL, HISTORY = "local/src/place.rs", "app/src/folder.rs", "local/src/large.rs", "app/src/folder/trial.rs", "local/src/history.rs"
 # Name, how it was found the first time, and in which file what stands instead of what.
 ALL = [
     ("folder-gone", "by accident: the deletion of the whole folder was sent", [(PLACE, "            Ok(id) if id == self.id => Ok(()),", "            _ => Ok(()),")]),
@@ -71,6 +71,8 @@ ALL = [
     ("trial-writes", "planted: the real folder of a trial gets what the copy has", [(PLACE, "if self.options.read_only && (matches!", "if false && (matches!")]),
     ("trial-not-told", "planted: only the copy knows how the comparison ended", [(TRIAL, "        self.out.push(Talk::Report(report));\n", "        let _ = report;\n")]),
     ("trial-false-alarm", "simulator", [(TRIAL, "differ.filter(|(path, _)| !place.may_differ(path))", "differ")]),
+    ("deletes-newer-ones", "planted: more old versions go than the person was told", [(HISTORY, "if *name <= *last_day && name != now {", "if true {")]),
+    ("today-measured-once", "planted: Syncia does not see how much the old versions take", [(HISTORY, "_ if name == now => out.today = bytes(&at),\n                Some(&n) => drop(measured.insert(name, n)),", "Some(&n) => drop(measured.insert(name, n)),")]),
     ("named-but-dropped", "simulator, long run on GitHub", [("core/src/recover.rs", '!planted("unkept")', "false")]),
 ]
 

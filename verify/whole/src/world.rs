@@ -57,6 +57,8 @@ pub enum Op {
     Clock { l: usize, seconds: i64 },
     /// Nobody does anything for so many seconds.
     Pause { seconds: u32 },
+    /// The old versions take too much space, and the person deletes all but today's.
+    DeleteOld { l: usize },
     Overflow { l: usize },
     /// Windows tells of changes late, until the next `Tell`.
     Late { l: usize },
@@ -104,6 +106,7 @@ struct Now {
     calm: bool,
     /// For the driver, after the call.
     kill: [Option<Op>; 2],
+    delete: [bool; 2],
     net: Network,
     /// Until when each of them sleeps.
     asleep: [Option<Duration>; 2],
@@ -144,6 +147,13 @@ fn files_if(c: &Computer, top: &str, wanted: impl Fn(&str) -> bool) -> Files {
         for (name, &id) in all { let path = if at.is_empty() { String::from_utf8_lossy(name).into_owned() } else { format!("{at}/{}", String::from_utf8_lossy(name)) }; match &c.node(id).what { kernel::What::Dir(_) => left.push((path, id, behind)), kernel::What::Link(to) if to == ASIDE => if let Some(id) = away.filter(|_| !behind) { left.push((path, id, true)) }, _ if !wanted(&path) => {} _ => { out.insert(path, text(c, id)); } } }
     }
     out
+}
+/// The size of all files in the history.
+fn space(c: &Computer) -> u64 {
+    let mut left: Vec<u64> = c.find(TOP, format!("{BESIDE}/history").as_bytes(), true).into_iter().collect();
+    let mut n = 0;
+    while let Some(id) = left.pop() { match &c.node(id).what { kernel::What::Dir(d) => left.extend(d.values()), kernel::What::File(_) => n += c.bytes(id).len() as u64, _ => {} } }
+    n
 }
 /// The link to the folder that is somewhere else.
 fn linked(c: &Computer) -> Option<u64> { c.nodes.iter().filter(|n| matches!(&n.1.what, kernel::What::Link(to) if to == ASIDE)).map(|n| *n.0).find(|&n| c.path(n).is_some_and(|p| p.starts_with(format!("/{ROOT}/").as_bytes()) || p.starts_with(b"/home/away/"))) }
@@ -317,6 +327,7 @@ impl Now {
             Address { l } => self.net.wires.borrow_mut().moved(l),
             Clock { l, seconds } => computer(l, |c, _| c.wrong += seconds * 1_000_000_000),
             Pause { seconds } => self.rest = seconds,
+            DeleteOld { l } => self.delete[l] = true,
             Sleep { l, seconds } => { if self.asleep[l].is_some() { return Err(Code::Exists) } self.asleep[l] = Some(real() + Duration::from_secs(seconds as u64)); self.net.wires.borrow_mut().awake[l] = false }
             Overflow { l } => computer(l, |c, _| { let w = c.windows; for r in c.reports.values_mut() { r.overflow(w) } }),
             Late { l } => computer(l, |c, _| c.late = true),
@@ -408,7 +419,7 @@ pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> { play(case, tra
 pub fn play(case: &Case, trace: bool, marks: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
     for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| { c.settle(); if marks { c.counted = c.find(TOP, ROOT.as_bytes(), true).ok() } }) }
-    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, left_at: 0, n: 0, held: vec![], aside: [""; 2], links: vec![], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false, real: case.trial.then_some(0), touched: None }));
+    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, left_at: 0, n: 0, held: vec![], aside: [""; 2], links: vec![], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], delete: [false; 2], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false, real: case.trial.then_some(0), touched: None }));
     shared.borrow_mut().untouched(false);
     let hooked = shared.clone();
     kernel::hook(Some(Rc::new(move |m, name| {
@@ -524,6 +535,17 @@ impl Laptops {
         }
         for l in 0..2 { if std::mem::take(&mut self.failed[l]) { now.borrow_mut().judge.stops(l) } }
         let awake = { let mut n = now.borrow_mut(); let some = n.net.flow(real(), [clock(0), clock(1)]); if some { return true } [0, 1].map(|l| n.asleep[l].is_none()) };
+        for l in (0..2).filter(|&l| awake[l]) { if std::mem::take(&mut now.borrow_mut().delete[l]) {
+            // Up to the last day that the person was shown.
+            let Some(day) = self.on[l].as_ref().and_then(|p| p.state().old.0.last().map(|d| d.0.clone())) else { continue };
+            let old = |p: &str| p.strip_prefix("history/").is_some_and(|p| p.get(..10).is_some_and(|d| d <= day.as_str()));
+            let (goes, stays) = computer(l, |c, _| (files_if(c, BESIDE, old).into_values().collect::<BTreeSet<_>>(), [ROOT, AWAY, OTHER, "home/aside"].iter().flat_map(|t| files(c, t).into_values()).chain(files_if(c, BESIDE, |p| !old(p) && ["history/", "work/", "large/"].iter().any(|d| p.starts_with(d))).into_values()).collect::<BTreeSet<_>>()));
+            let here: BTreeSet<String> = goes.difference(&stays).cloned().collect();
+            let there = computer(1 - l, |c, _| everywhere(c));
+            now.borrow_mut().judge.delete(l, &computer(l, |c, _| files(c, ROOT)), &goes, &here, &here.difference(&there).cloned().collect());
+            self.step(now, l, What::DeleteOld(day));
+            return true
+        } }
         for l in (0..2).filter(|&l| awake[l]) { let news = now.borrow_mut().net.news(l, clock(l)); if let Some(news) = news { self.step(now, l, match news { News::Up(n) => What::Up(n), News::Down => What::Down, News::Peer(m) => What::Peer(m) }); return true } }
         for l in (0..2).filter(|&l| awake[l]) { if self.on[l].as_ref().is_some_and(|p| p.changed()) { self.step(now, l, What::Changed); return true } }
         for l in (0..2).filter(|&l| awake[l]) { if self.on[l].as_ref().and_then(|p| p.next()).is_some_and(|t| t <= clock(l)) { if self.trace && *sim_os::CALLS { println!("      {:?} tick {l}, due {:?}", clock(l), self.on[l].as_ref().unwrap().next()) } self.step(now, l, What::Tick); return true } }
@@ -612,7 +634,9 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
     while !now.borrow().endless {
         // All that was seen to finish within three seconds without news, and what waits for a quiet moment comes then.
         let rest = std::mem::take(&mut now.borrow_mut().rest).max(5) as u64;
-        all.until(now, trace, Duration::from_secs(rest), real() + Duration::from_secs(600));
+        // A day may have more calls than a case that hangs.
+        for _ in 0..rest / 3600 { now.borrow_mut().calls = 0; all.turns = 0; all.until(now, trace, Duration::from_secs(3600), real() + Duration::from_secs(3600)); }
+        all.until(now, trace, Duration::from_secs(rest.min(600)), real() + Duration::from_secs(600));
         let done = all.done();
         { let mut n = now.borrow_mut(); n.calm = done && (0..2).all(|l| !computer(l, |c, _| c.late)) && n.held.is_empty() && !n.judge.shut && n.waits.is_empty() && n.asleep == [None, None]; }
         // Access denied, or in use: one such file waits, and Syncia goes on with the others.
@@ -672,6 +696,8 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
     // Unless something waits for a file that is in use or cannot be read, or for an answer about the list.
     let most = if !odd.is_empty() { 20_000 } else if states.iter().all(|s| s.waits == 0 && s.denied.is_empty() && s.error.is_none()) { 100 } else { 5000 };
     if calls > most * hours { return Err(format!("BUSY: {calls} calls in {hours} hours without any change")) }
+    // The space that the old versions take is known, also after some were deleted.
+    for l in 0..2 { let Some(p) = &all.on[l] else { continue }; let says = p.state().old; let says = says.1 + says.0.iter().map(|d| d.1).sum::<u64>(); let is = computer(l, |c, _| space(c)); if says != is { return Err(format!("MEASURED: the old versions of laptop {l} take {is} bytes, and Syncia says {says}")) } }
     // A person answers, and then both are the same.
     if !asked.is_empty() && odd.is_empty() {
         // An answer about the list can bring up other questions.

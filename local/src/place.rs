@@ -66,6 +66,8 @@ pub struct Place {
     fine: bool,
     /// Where files went in history.
     kept: HashMap<u64, Vec<u8>>,
+    /// How much each earlier day of history has.
+    pub(crate) measured: crate::history::Measured,
     /// Files that could not be read or moved when Syncia last tried.
     pub(crate) denied: BTreeSet<Path>,
     /// Files of the other laptop that this system cannot have.
@@ -171,7 +173,7 @@ impl Place {
         }
         let rules: Vec<Vec<u8>> = records.meta("rules")?.map_or(Ok(vec![]), |b| postcard::from_bytes(&b))?;
         let rules = rules.into_iter().map(Rules::new).collect();
-        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), denied: BTreeSet::new(), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, error: RefCell::new(None), _alone: alone })
+        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, error: RefCell::new(None), _alone: alone })
     }
     /// From now on only what changes is looked at. `told` is called after every change, from another thread.
     pub fn watch(&mut self, told: impl Fn() + Send + 'static) -> Result<()> {
@@ -785,11 +787,11 @@ impl Place {
     }
 }
 
-/// Today, UTC.
 /// So many days of use old versions stay in history.
 const KEPT: usize = 30;
 
-fn date() -> String {
+/// Today, UTC.
+pub(crate) fn date() -> String {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     // Days since 1 March of year 0; a year then ends with its leap day.
     let days = secs / 86_400 + 719_468;

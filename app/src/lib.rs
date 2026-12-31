@@ -9,3 +9,4 @@ pub mod link;
 pub mod pair;
 pub mod say;
 pub mod setup;
+pub mod space;

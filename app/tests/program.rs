@@ -411,3 +411,38 @@ fn killed(seed: u64, steps: u64) {
     assert_eq!(code, 0, "{text}");
     assert!(laptops[1].on.take().unwrap().wait().unwrap().success())
 }
+
+/// Old versions take more than they may: a person is told, and the oldest go only when the person says so.
+#[test]
+fn old_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut v, a], _relay) = laptops(dir.path());
+    for l in [&v, &a] {
+        assert_eq!(l.say(&["add", "Coding", l.root.to_str().unwrap()]).0, 0)
+    }
+    let history = v.root.parent().unwrap().join(".syncia/Coding/history");
+    let days = ["2020-01-01", "2020-01-02", "2020-01-03"].map(|d| history.join(d));
+    for d in &days {
+        fs::create_dir_all(d.join("d")).unwrap();
+        fs::write(d.join("d/f"), [0; 1000]).unwrap()
+    }
+    fs::write(v.home.join("limit"), "2500").unwrap();
+    v.start();
+    let start = Instant::now();
+    let text = loop {
+        let (code, text) = v.say(&["status"]);
+        if text.contains("Old versions") {
+            assert_eq!(code, 12); // the other laptop is away, and nothing else
+            break text;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{text}");
+        std::thread::sleep(Duration::from_millis(100))
+    };
+    assert!(text.contains("Old versions take 3 KB, more than 2 KB. Deleting those up to 2020-01-01 frees 1 KB."), "{text}");
+    assert!(days.iter().all(|d| d.exists()));
+    assert_eq!(v.say(&["old", "delete"]).0, 0);
+    assert_eq!(days.each_ref().map(|d| d.exists()), [false, true, true]);
+    assert!(!v.say(&["status"]).1.contains("Old versions"));
+    let (code, text) = v.say(&["old", "more"]);
+    assert!(code == 1 && text.contains("not take too much"), "{text}")
+}

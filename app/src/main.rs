@@ -20,6 +20,7 @@ syncia start                   sync until `syncia stop`; `syncia run` does it in
 syncia status [--json]
 syncia now                     sync everything now, and say when it is safe to switch
 syncia answer <number> here|there   which version of a file to keep; the other one goes to history
+syncia old delete|more         old versions take too much space: delete the oldest, or allow more
 syncia stop
 
 `status` and `now` end with 0: safe to switch, 11: syncing, 12: not connected, 13: a question waits for you, 14: there is only a trial, 1: error.";
@@ -160,6 +161,15 @@ fn command(args: &[&str]) -> io::Result<u8> {
                 return error("the file has changed since: `syncia status`");
             }
         }
+        ["old", what @ ("delete" | "more")] => {
+            let Some(space) = needs(running()?)?.space else { return error("the old versions do not take too much space") };
+            let ask = match (*what, space.until) {
+                ("more", _) => Ask::Allow(space.more),
+                (_, Some(day)) => Ask::DeleteOld(day),
+                _ => return error("all of them are from today, and those stay"),
+            };
+            needs(daemon::ask::<()>(&home, &ask)?)?
+        }
         ["stop"] => {
             needs(daemon::ask::<()>(&home, &Ask::Stop)?)?;
             config::alone(&home)?; // it has ended
@@ -225,6 +235,9 @@ fn show(status: &Status) -> u8 {
         let lost: usize = q.iter().map(|q| q.lost).sum();
         let more = if lost == 0 { String::new() } else { format!(" ({lost} more in the history)") };
         println!("{:3}. {folder}: {}{more} {what}: syncia answer {} here|there", n + 1, which(&q), n + 1)
+    }
+    if let Some(s) = &status.space {
+        println!("{}\n    syncia old delete|more", say::space(s, |day| day.into()))
     }
     code
 }

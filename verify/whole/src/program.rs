@@ -7,9 +7,9 @@ pub const ROOT: &str = "home/files";
 pub const BESIDE: &str = "home/files.syncia";
 pub const LARGE: usize = 40;
 
-pub enum What { Changed, Up(u32), Down, Peer(Vec<u8>), Tick, Answer(Keep) }
+pub enum What { Changed, Up(u32), Down, Peer(Vec<u8>), Tick, Answer(Keep), DeleteOld(String) }
 #[derive(Clone, Debug)]
-pub struct State { pub done: bool, pub waits: u32, pub questions: Vec<Vec<u8>>, pub denied: Vec<Vec<u8>>, pub error: Option<String>, /** Of a trial. */ pub report: Option<Report> }
+pub struct State { pub done: bool, pub waits: u32, pub questions: Vec<Vec<u8>>, pub denied: Vec<Vec<u8>>, pub error: Option<String>, /** Of a trial. */ pub report: Option<Report>, /** The old versions, by day, and those of today. */ pub old: (Vec<(String, u64)>, u64) }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Report { pub clean: u32, pub time: i64, pub differ: Vec<Vec<u8>> }
 /// What the folder says: `true` if it can wait.
@@ -33,11 +33,11 @@ macro_rules! system { ($name:ident, $folder:ident, $local:ident, $top:literal) =
         fn open(&self) -> bool { self.0.is_open() }
         fn waiting(&self) -> bool { self.0.waiting() }
         fn step(&mut self, now: Duration, what: What) -> Out {
-            let event = match what { What::Changed => Event::Changed, What::Up(n) => Event::Up(n), What::Down => Event::Down, What::Tick => Event::Tick, What::Answer(keep) => Event::Answer(self.0.questions(), keep), What::Peer(m) => Event::Peer(postcard::from_bytes::<Talk>(&m).unwrap()) };
+            let event = match what { What::Changed => Event::Changed, What::Up(n) => Event::Up(n), What::Down => Event::Down, What::Tick => Event::Tick, What::Answer(keep) => Event::Answer(self.0.questions(), keep), What::DeleteOld(day) => Event::DeleteOld(day), What::Peer(m) => Event::Peer(postcard::from_bytes::<Talk>(&m).unwrap()) };
             self.0.step(now, event).iter().map(|t| (t.bulk(), postcard::to_stdvec(t).unwrap())).collect()
         }
         fn next(&self) -> Option<Duration> { self.0.next() }
-        fn state(&self) -> State { State { done: self.0.done(), waits: self.0.state().open, questions: self.0.questions().iter().map(|q| q.path.bytes().to_vec()).collect(), denied: self.0.denied().iter().map(|p| p.bytes().to_vec()).collect(), error: self.0.error.clone(), report: self.0.last_report().map(|r| Report { clean: r.clean, time: r.time, differ: r.differ.iter().map(|p| p.bytes().to_vec()).collect() }) } }
+        fn state(&self) -> State { State { done: self.0.done(), waits: self.0.state().open, questions: self.0.questions().iter().map(|q| q.path.bytes().to_vec()).collect(), denied: self.0.denied().iter().map(|p| p.bytes().to_vec()).collect(), error: self.0.error.clone(), report: self.0.last_report().map(|r| Report { clean: r.clean, time: r.time, differ: r.differ.iter().map(|p| p.bytes().to_vec()).collect() }), old: (self.0.old.days.clone(), self.0.old.today) } }
         fn show(&self, m: &[u8]) -> String { format!("{:?}", postcard::from_bytes::<Talk>(m).unwrap()) }
         fn close(self: Box<Self>) -> Result<(), String> { self.0.close() }
     }

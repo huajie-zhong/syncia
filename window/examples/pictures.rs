@@ -4,7 +4,7 @@ use slint::{
     ComponentHandle, PhysicalSize, Rgb8Pixel, SharedPixelBuffer,
 };
 use std::rc::Rc;
-use syncia::{compare::{compare, Saved}, daemon::{FolderStatus, Shown, Status}, folder::State};
+use syncia::{compare::{compare, Saved}, daemon::{FolderStatus, Shown, Status}, folder::State, space::Space};
 use syncia_window::{icon, old::{Old, Version}, ui::{Look, MainWindow, Page}, view::{self, Gone}, window};
 
 struct Screen(Rc<MinimalSoftwareWindow>);
@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let text = |time: i64, text: &str| Some(Saved { time: view::now() - time, size: text.len() as u64, bytes: Some(text.into()) });
     ui.set_me("Valeria".into());
 
-    let mut s = Status { connected: true, same: None, other: Some("Aria".into()), folders: vec![folder("notes"), folder("website")] };
+    let mut s = Status { connected: true, same: None, other: Some("Aria".into()), folders: vec![folder("notes"), folder("website")], space: None };
     show(&s, 0);
     files(0, 0);
     save("safe")?;
@@ -117,6 +117,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     save("connect")?;
     ui.set_code("K7QF-2M9P".into());
     save("code")?;
+    let space = Space { bytes: 5_340_000_000, limit: 5_000_000_000, more: 10_000_000_000, until: Some("2026-12-03".into()), frees: 1_410_000_000 };
+    ui.set_page(Page::Main);
+    show(&Status { connected: true, folders: vec![folder("notes"), folder("website")], space: Some(space), ..Status::default() }, 0);
+    save("space")?;
     ui.set_page(Page::Add);
     ui.set_problem("There is no folder C:\\Codign".into());
     save("add")?;

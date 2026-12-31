@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 use syncia_core::{Engine, Hash, Keep, Msg, Path, Res, Row, Side, Store, Version};
-use syncia_local::{Body, Options, Place, Recent, Report, Saved, Sum, Want};
+use syncia_local::{Body, Old, Options, Place, Recent, Report, Saved, Sum, Want};
 
 #[path = "folder/trial.rs"]
 mod trial;
@@ -27,6 +27,8 @@ const AGAIN: Time = Duration::from_secs(60);
 /// How long after the last round what landed is made durable, and the old files go to history.
 const SETTLE: Time = Duration::from_secs(3);
 const TIDY: Time = Duration::from_secs(60);
+/// The old versions are measured so long after the start, so that files are synced first, and then every hour.
+const MEASURE: Time = Duration::from_secs(10);
 const HOUR: Time = Duration::from_secs(3600);
 const DAY: Time = Duration::from_secs(86_400);
 /// Blocks of a large file that are asked for ahead of time: 4 MB.
@@ -94,6 +96,8 @@ pub enum Event {
     Now,
     /// What a person was shown, and which version they want.
     Answer(Vec<Question>, Keep),
+    /// A person wants no old versions up to this day.
+    DeleteOld(String),
     /// A person looks at a question, and wants to see this version, which is on the other laptop.
     Show(Path, Hash),
     Tick,
@@ -132,6 +136,7 @@ struct Timers {
     reopen: Option<Time>,
     walk: Option<Time>,
     day: Option<Time>,
+    measure: Option<Time>,
     /// Of a trial: all files are compared, or some once more.
     check: Option<Time>,
 }
@@ -159,6 +164,9 @@ pub struct Folder {
     shown: Option<(Path, Hash, Option<Option<Saved>>)>,
     /// After `Event::Seen`: until then files are looked at also without the other laptop.
     seen: Time,
+    /// How much space the old versions take, and up to which day a person wants them deleted.
+    pub old: Old,
+    delete: Option<String>,
     timers: Timers,
     said: Option<State>,
     /// What the other laptop said last on this connection.
@@ -175,7 +183,7 @@ impl Folder {
     /// `Event::Changed`.
     pub fn new(root: PathBuf, side: PathBuf, me: Side, options: Options, told: impl Fn() -> Box<dyn Fn() + Send> + Send + 'static) -> Self {
         let timers = Timers { reopen: Some(Time::ZERO), ..Timers::default() };
-        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), shown: None, seen: Time::ZERO, timers, said: None, theirs: None, trial: None, check: None, listed: vec![], out: vec![] }
+        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), shown: None, seen: Time::ZERO, old: Old::default(), delete: None, timers, said: None, theirs: None, trial: None, check: None, listed: vec![], out: vec![] }
     }
     /// When `Tick` is due.
     pub fn next(&self) -> Option<Time> {
@@ -184,7 +192,7 @@ impl Folder {
             return [t.reopen, t.walk].into_iter().flatten().min(); // `tick` leaves the others until the round has ended
         }
         // While the other laptop is away no file is read, unless a person looks. All of it waits until it is back.
-        [t.look.filter(|&at| self.link.is_some() || at < self.seen), t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day, t.check.filter(|_| self.calm())].into_iter().flatten().min()
+        [t.look.filter(|&at| self.link.is_some() || at < self.seen), t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day, t.measure, t.check.filter(|_| self.calm())].into_iter().flatten().min()
     }
     /// Returns what to send.
     pub fn step(&mut self, now: Time, event: Event) -> Vec<Talk> {
@@ -256,6 +264,10 @@ impl Folder {
             }
             Event::Seen => self.seen = now + PATIENT,
             Event::Answer(questions, keep) => self.answers.push((questions, keep)),
+            Event::DeleteOld(day) => {
+                self.delete = Some(day);
+                self.timers.measure = Some(now)
+            }
             Event::Show(path, hash) if self.link.is_some() => {
                 self.out.push(Talk::AskVersion(path.clone(), hash));
                 self.shown = Some((path, hash, None))
@@ -284,6 +296,14 @@ impl Folder {
             self.timers.day = Some(now + HOUR);
             check(place.count_day(), &mut self.error)?;
             self.plan_check(now)?
+        }
+        let Some((place, _)) = &mut self.on else { return Ok(()) };
+        if due(&mut self.timers.measure) {
+            self.timers.measure = Some(now + HOUR);
+            if let Some(day) = self.delete.take() {
+                check(place.delete_old(&day), &mut self.error)?
+            }
+            self.old = check(place.old_versions(), &mut self.error)?
         }
         if self.timers.check.is_some_and(|at| at <= now) && self.calm() {
             self.timers.check = None;
@@ -362,6 +382,7 @@ impl Folder {
         self.timers.tidy = Some(now + TIDY);
         self.timers.walk = Some(now + DAY);
         self.timers.day = Some(now + HOUR);
+        self.timers.measure = Some(now + if self.delete.is_some() { Time::ZERO } else { MEASURE });
         self.plan_check(now)
     }
     /// The disk is full, or broken, or the folder is gone. Whatever it was, a new start repairs what was interrupted.

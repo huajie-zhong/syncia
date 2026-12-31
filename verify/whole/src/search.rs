@@ -65,6 +65,8 @@ pub fn random(seed: u64) -> Case {
     let bad = d.roll(4);
     let (mut steps, mut last) = (vec![], None);
     for _ in 0..n { let op = if d.roll(10) < bad * 2 { trouble(&mut d) } else { edit(&mut d, last) }; if let Save { l, p, .. } | Delete { l, p } | Open { l, p, .. } = op { last = Some((l, p)) } steps.push((when(&mut d), op)) }
+    // Old versions are only deleted on a later day.
+    if d.roll(8) == 0 { let at = d.roll(steps.len() as u64 + 1) as usize; let l = d.roll(2) as usize; steps.splice(at..at, [(u32::MAX, Pause { seconds: 90_000 }), (when(&mut d), DeleteOld { l })]); }
     Case { windows, steps, seed: d.roll(1 << 20), trial: false }
 }
 /// The same with a trial. Most things happen in the real folder.

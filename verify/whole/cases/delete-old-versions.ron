@@ -1,0 +1,1 @@
+(windows:(true,true),steps:[(4294967295,Save(l:0,p:"a",how:New)),(4294967295,Save(l:0,p:"a",how:New)),(4294967295,Pause(seconds:90000)),(4294967295,Save(l:0,p:"a",how:New)),(4294967295,Pause(seconds:70)),(4294967295,DeleteOld(l:1)),(4294967295,Save(l:0,p:"a",how:New))],seed:0,trial:false)

@@ -160,6 +160,15 @@ impl Judge {
             if before.contains(t) && !left.contains(t) { v.gone = true }
         }
     }
+    /// A person wants old versions deleted on `l`: these. `here`: which of them are then nowhere on `l`, and `all`: nor on the other laptop.
+    pub fn delete(&mut self, l: usize, files: &Files, these: &BTreeSet<String>, here: &BTreeSet<String>, all: &BTreeSet<String>) {
+        for (i, v) in self.all.iter_mut().enumerate() {
+            let Some(t) = &v.text else { continue };
+            if these.contains(t) && files.get(&v.path) != Some(t) { self.replaced[l].insert(i); }
+            if here.contains(t) { self.replaced[l].insert(i); self.safe[l].remove(&i); }
+            if all.contains(t) { v.gone = true; self.safe[2].remove(&i); }
+        }
+    }
     /// Syncia is open again on `l`, but had nothing from the other laptop yet. What a cut had left only in its own records is back now.
     /// `was`: every version that was there before the cut.
     pub fn repaired(&mut self, l: usize, was: &BTreeSet<String>, own: &BTreeSet<String>, left: &BTreeSet<String>) {

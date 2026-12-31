@@ -4,6 +4,7 @@ use syncia::{
     config::FolderConfig,
     daemon::{FolderStatus, Shown, Status},
     say,
+    space::Space,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,6 +30,8 @@ pub struct View {
     pub moving: [u32; 2],
     pub cards: Vec<Card>,
     pub folders: Vec<Row>,
+    /// It changes nothing about whether it is safe to switch.
+    pub space: Option<Space>,
 }
 /// One question. An answer names the versions that were shown, so it does not count for a file that changed since.
 #[derive(Clone, PartialEq, Debug)]
@@ -73,14 +76,14 @@ pub fn view(status: Result<&Status, &Gone>, clock: impl Fn(u64) -> String) -> Vi
                 Gone::Stopped => "Nothing is synced until you start it.".into(),
                 Gone::Failed(why) => why.clone(),
             };
-            return View { look: Look::Stopped, headline: "Syncia is not running".into(), detail, other: None, moving: [0; 2], cards: vec![], folders: vec![] };
+            return View { look: Look::Stopped, headline: "Syncia is not running".into(), detail, other: None, moving: [0; 2], cards: vec![], folders: vec![], space: None };
         }
     };
     let cards: Vec<Card> = say::questions(status).into_iter().map(|(folder, q)| card(folder, &q)).collect();
     let shared = || say::live(status).filter(|f| f.shared || !status.connected);
     let moving = [shared().map(|f| f.here.open).sum(), shared().filter_map(|f| f.there).map(|t| t.open).sum()];
     let (look, headline, detail) = headline(status, &cards, moving, clock);
-    View { look, headline, detail, other: status.other.clone(), moving, cards, folders: status.folders.iter().map(|f| row(f, status.connected)).collect() }
+    View { look, headline, detail, other: status.other.clone(), moving, cards, folders: status.folders.iter().map(|f| row(f, status.connected)).collect(), space: status.space.clone() }
 }
 
 fn headline(status: &Status, cards: &[Card], [to, from]: [u32; 2], clock: impl Fn(u64) -> String) -> (Look, String, String) {
@@ -237,6 +240,10 @@ pub fn day(at: i64, now: i64) -> (String, String) {
     };
     (day, at.format("%H:%M").to_string())
 }
+/// Of an old version: `2026-12-03`.
+pub fn date(day: &str) -> String {
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").map_or(day.into(), |d| d.format("%-d %B").to_string())
+}
 fn local(at: i64) -> Option<chrono::DateTime<chrono::Local>> {
     chrono::Local.timestamp_opt(at, 0).single()
 }
@@ -282,7 +289,8 @@ mod tests {
                 (true, true) => vec![],
             };
             for connected in [false, true] {
-                let v = at(&Status { connected, same: Some(5), other: None, folders: folders.clone() });
+                let space = bit(0).then(Space::default);
+                let v = at(&Status { connected, same: Some(5), other: None, folders: folders.clone(), space });
                 let truth = connected && !folders.is_empty() && f.done && f.error.is_none();
                 assert_eq!(v.look == Look::Safe, truth, "{folders:?}");
                 assert_eq!(v.headline.starts_with("Safe"), truth);
@@ -298,7 +306,7 @@ mod tests {
     #[test]
     fn texts() {
         let mut f = folder("Coding");
-        let mut s = Status { connected: false, same: Some(7), other: None, folders: vec![f.clone()] };
+        let mut s = Status { connected: false, same: Some(7), other: None, folders: vec![f.clone()], space: None };
         assert_eq!(at(&s).headline, "The other laptop is away");
         assert_eq!(at(&s).detail, "Both had the same files at <7>. What was done there since then isn't here.");
         s.other = Some("Aria".into());
@@ -348,6 +356,12 @@ mod tests {
             assert_eq!(v.folders[0].denied, ["x"])
         }
         assert_eq!(at(&Status { connected: true, folders: vec![bad], ..Status::default() }).look, Look::Wrong)
+    }
+    #[test]
+    fn too_much() {
+        let s = Space { bytes: 5_300_000_000, limit: 5_000_000_000, more: 10_000_000_000, until: Some("2026-12-03".into()), frees: 1_400_000_000 };
+        assert_eq!(say::space(&s, date), "Old versions take 5.3 GB, more than 5.0 GB. Deleting those up to 3 December frees 1.4 GB.");
+        assert_eq!(say::space(&Space { until: None, ..s }, date), "Old versions take 5.3 GB, more than 5.0 GB. All are from today, and those stay.")
     }
     #[test]
     fn what_differs() {

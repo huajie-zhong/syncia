@@ -18,6 +18,7 @@
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 mod files;
+mod history;
 mod ignore;
 mod large;
 mod look;
@@ -32,6 +33,7 @@ mod trial;
 mod watch;
 
 pub use files::{Body, Kind};
+pub use history::Old;
 #[cfg(not(feature = "sim"))]
 pub use fits::fits;
 pub use large::{Sum, Want, BLOCK};

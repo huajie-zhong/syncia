@@ -1,5 +1,5 @@
 //! What the command line and the window tell a person, so that both ask in the same way.
-use crate::{daemon::{FolderStatus, Shown, Status, TrialStatus}, folder::Trial};
+use crate::{daemon::{FolderStatus, Shown, Status, TrialStatus}, folder::Trial, space::Space};
 
 /// Files that only one laptop has are one question if there are several: a folder that was deleted, for example.
 pub fn questions(status: &Status) -> Vec<(&str, Vec<&Shown>)> {
@@ -30,6 +30,23 @@ pub fn trial(t: &TrialStatus, shared: bool) -> String {
         (_, n @ 2.., _) => format!("Trial: {n} files differ, and Syncia did not know it"),
         (Some(n), ..) if n >= GOOD => format!("Trial passed: {n} days without a difference"),
         (Some(n), ..) => format!("Trial, day {n} of {GOOD}: no difference"),
+    }
+}
+/// The old versions take too much space. `day`: how to write one.
+pub fn space(s: &Space, day: impl Fn(&str) -> String) -> String {
+    let what = match &s.until {
+        Some(until) => format!("Deleting those up to {} frees {}.", day(until), size(s.frees)),
+        None => "All are from today, and those stay.".into(),
+    };
+    format!("Old versions take {}, more than {}. {what}", size(s.bytes), size(s.limit))
+}
+pub fn size(bytes: u64) -> String {
+    match bytes {
+        1 => "1 byte".into(),
+        0..1000 => format!("{bytes} bytes"),
+        1000..1_000_000 => format!("{:.0} KB", bytes as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
     }
 }
 /// The path of a file, or how many there are and in which folder.
