@@ -8,8 +8,8 @@ use super::*;
 
 /// What the two know of each other's checkpoints.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Fit { /** The same last one. */ Same, /** Another one, and one before that both have. */ Common, None, /** One of them has no records any more. */ Lost(usize), Both }
-const FITS: [Fit; 6] = [Fit::Same, Fit::Common, Fit::None, Fit::Lost(0), Fit::Lost(1), Fit::Both];
+enum Fit { /** The same last one. */ Same, /** Another one, and one before that both have. */ Common, None, /** This one is older, as after an old disk came back: the other one has passed its last checkpoint and gone on. */ Behind(usize), /** One of them has no records any more. */ Lost(usize), Both }
+const FITS: [Fit; 8] = [Fit::Same, Fit::Common, Fit::None, Fit::Behind(0), Fit::Behind(1), Fit::Lost(0), Fit::Lost(1), Fit::Both];
 #[derive(Clone, Debug)]
 struct Has { row: Row, past: u8 }
 fn other() -> Path { others()[0].clone() }
@@ -47,6 +47,18 @@ fn left(o: &Offer, x: &Row, agreed: Option<Version>, card: bool) -> bool {
         None => if o.whole { agreed == Some(None) && !card && x.agreed == agreed && x.card.is_none() } else { card == x.card.is_some() && (agreed == x.agreed || card && agreed.is_some() && x.agreed.is_some()) },
     }
 }
+/// Whether `offers` has this batch, if `r` is the row of its sender now. So nothing that the core sends is missing in that list.
+fn can(o: &Offer, x: usize, r: &Row) -> bool {
+    let this = path(0); let puts: Vec<_> = o.puts.iter().filter(|p| p.path == this).collect(); let notes: Vec<_> = o.notes.iter().filter(|n| matches!(n, Note::Same { path, .. } | Note::Ask { path, .. } | Note::Decided { path, .. } if *path == this)).collect();
+    // Made up in `rounds`: a batch that is not looked at again.
+    if puts.iter().any(|p| p.base == p.new) { return true }
+    match (&puts[..], &notes[..]) {
+        ([p], []) => !o.whole && r.card.is_none() && r.agreed == Some(p.base),
+        ([], []) => !o.whole || x == 0 && r.card.is_none() && r.agreed == Some(None),
+        ([], [n]) => x == 0 && match n { Note::Same { .. } => true, Note::Decided { .. } => !o.whole, Note::Ask { forget, .. } => *forget || !o.whole },
+        _ => false,
+    }
+}
 /// Everything that a batch can say about the file. Notes are from the leader.
 fn offers(x: usize, r: &Row, top: u8) -> Vec<(Offer, u8)> {
     let mut out = vec![]; let name = |c: u8| (c > 0).then(|| hash(c)); let all = || [0].into_iter().chain(2..=top + 1); let make = |whole, notes, puts| Offer { id: Id(9), whole, notes, puts };
@@ -70,7 +82,7 @@ impl World {
         for l in 0..2 {
             if !fine(&rows[l]) { return Err(format!("a row that cannot be: {:?}", rows[l])) }
             if head(l).point.is_none() && (rows[l].agreed != Some(None) || rows[l].card.is_some()) { return Err("something is agreed without a checkpoint".into()) }
-            if let Some(o) = &head(l).offer { if head(1 - l).point == Some(o.id) && !left(o, &rows[l], rows[1 - l].agreed, rows[1 - l].card.is_some()) { return Err("the batch left something else".into()) } }
+            if let Some(o) = &head(l).offer { if !can(o, l, &rows[l]) { return Err(format!("a batch that is not in `offers`: {o:?}")) } if head(1 - l).point == Some(o.id) && !left(o, &rows[l], rows[1 - l].agreed, rows[1 - l].card.is_some()) { return Err("the batch left something else".into()) } }
         }
         if head(0).point.is_some() && head(0).point == head(1).point && !proved(&rows[0], &rows[1]) { return Err("the same checkpoint, but not the same agreed".into()) }
         Ok(())
@@ -80,13 +92,13 @@ impl World {
         let mut w = World::pair(may, fit, has); let before = follow::state(w.l[x].db.last().unwrap(), 0);
         w.l[x].db[0].head.offer = Some(o.clone()); let y = &mut w.l[1 - x].db[0]; let past: Vec<Past> = y.past().cloned().map(|mut p| { if p.told.is_some() { p.told = Some(o.id) } p }).collect();
         // Both keep the checkpoints that both have, and this one.
-        let points = match fit { Fit::Same | Fit::Common => vec![Id(1), o.id], _ => vec![o.id] }; y.set_log(points, past); y.head.point = Some(o.id);
+        let points = match fit { Fit::Same | Fit::Common | Fit::Behind(_) => vec![Id(1), o.id], _ => vec![o.id] }; y.set_log(points, past); y.head.point = Some(o.id);
         let done = Some(follow::state(y, 0)); w.before.as_mut().unwrap().sent.push(Sent { id: o.id, by: x, before, said: follow::words(o, 0), done, late }); w
     }
     fn pair(may: May, fit: Fit, has: [&Has; 2]) -> World {
         let mut w = World::new(may); w.is.clear();
         for l in 0..2 {
-            let points: &[u128] = match (fit, l) { (Fit::Same, _) => &[1], (Fit::Common, 0) => &[1, 2], (Fit::Common, _) => &[1, 3], (Fit::Lost(x), _) if x == l => &[], (Fit::Both, _) => &[], _ => &[l as u128 + 1] };
+            let points: &[u128] = match (fit, l) { (Fit::Same, _) => &[1], (Fit::Common, 0) => &[1, 2], (Fit::Common, _) => &[1, 3], (Fit::Behind(x), _) => if x == l { &[1] } else { &[1, 2] }, (Fit::Lost(x), _) if x == l => &[], (Fit::Both, _) => &[], _ => &[l as u128 + 1] };
             let x = &mut w.l[l]; let h = has[l]; let at = points.last().map(|p| Id(*p)); let mut db = MemDb::default();
             let mut c = Change { log: points.iter().map(|p| LogOp::Pass(Id(*p))).collect(), head: syncia_core::Head { point: at, ..Default::default() }, ..Change::default() };
             if h.past > 0 { c.log.push(LogOp::Had(Past { path: path(0), hash: hash(DEAD), told: at.filter(|_| h.past == 2) })) }
@@ -142,7 +154,7 @@ fn answers(bug: &'static str, threads: usize) -> (u64, u64, BTreeSet<String>, Op
                 rows(top, &mut |r| left(&o, &a, r.agreed, r.card.is_some()), &mut |b, _| {
                     // What the answer says comes from what is there, what is agreed and the question (`answer`). `FULL` tries the rest too.
                     if b.choice.is_some() || !full && (b.doubt || b.loses || !b.lost.is_empty()) { return }
-                    for fit in if gone { [Some(Fit::Lost(0)), None] } else if o.whole { [Some(Fit::Common), Some(Fit::None)] } else { [Some(Fit::Same), None] }.into_iter().flatten() { for p in 0..2 { for q in if full { 0..3 } else { 0..2 } { for late in [false, true] {
+                    for fit in if gone { [Some(Fit::Lost(0)), None, None, None] } else if o.whole { [Some(Fit::Common), Some(Fit::None), Some(Fit::Behind(0)), Some(Fit::Behind(1))] } else { [Some(Fit::Same), None, None, None] }.into_iter().flatten() { for p in 0..2 { for q in if full { 0..3 } else { 0..2 } { for late in [false, true] {
                         if !late && a.doubt && !note { continue } pairs += 1; if count { continue }
                         let (p, q) = (Has { row: a.clone(), past: p }, Has { row: b.clone(), past: q }); let w = World::late(may, fit, if x == 0 { [&p, &q] } else { [&q, &p] }, x, &o, late);
                         if let Err(why) = w.first_answer(x, &mut tried) { bad.get_or_insert(why); }
@@ -254,7 +266,10 @@ fn simple(bug: &'static str, threads: usize, may: May) -> (u64, u64, BTreeSet<St
             for w in open { let mut out = vec![]; w.run(Step::Begin(1), may, "", &mut out); new(out, &mut now) }
             while let Some(w) = now.pop() {
                 let Some(l) = (0..2).find(|l| !w.wire[*l].is_empty()) else { continue };
-                let mut out = vec![]; w.runs(Step::Deliver(l), may, &mut out); out.extend(w.acts(1 - l)); new(out, &mut now)
+                let mut out = vec![]; w.runs(Step::Deliver(l), may, &mut out); out.extend(w.acts(1 - l));
+                // A person answers in the middle of it. The core takes the answer whenever it comes.
+                if may.answer { for x in 0..2 { let r = w.row(x); if w.engine[x].is_some() && r.card.is_some() && r.choice.is_none() { for keep in [Keep::Mine, Keep::Theirs] { w.run(Step::Answer(x, keep), may, "", &mut out) } } } }
+                new(out, &mut now)
             }
         }
         (tried, follow::take().0, bad)
@@ -262,18 +277,18 @@ fn simple(bug: &'static str, threads: usize, may: May) -> (u64, u64, BTreeSet<St
     outs.into_iter().fold((all.len() as u64, 0, BTreeSet::new(), None), |mut a, b| { a.1 += b.0; a.2.extend(b.1.into_iter().map(|x| x.0)); a.3 = a.3.or(b.2); a })
 }
 pub fn part(name: &str, bug: &'static str, threads: usize) -> (u64, u64, BTreeSet<String>, Option<String>) {
-    match name { "same" => rounds(bug, threads, true), "other" => rounds(bug, threads, false), "answers" => answers(bug, threads), "starts" => starts(bug, threads), "lands" => lands(bug, threads, false), "elsewhere" => lands(bug, threads, true), "others" => simple(bug, threads, May { others: true, ..May::default() }), "both" => simple(bug, threads, May { others: true, save: [true; 2], each: 1, ..May::default() }), "edits" => simple(bug, threads, May { save: [true; 2], each: 1, ..May::default() }), _ => panic!("same, other, answers, starts, lands, elsewhere, others or edits") }
+    match name { "same" => rounds(bug, threads, true), "other" => rounds(bug, threads, false), "answers" => answers(bug, threads), "starts" => starts(bug, threads), "lands" => lands(bug, threads, false), "elsewhere" => lands(bug, threads, true), "others" => simple(bug, threads, May { others: true, ..May::default() }), "both" => simple(bug, threads, May { others: true, save: [true; 2], each: 1, ..May::default() }), "decisions" => simple(bug, threads, May { answer: true, each: 1, ..May::default() }), "edits" => simple(bug, threads, May { save: [true; 2], each: 1, ..May::default() }), _ => panic!("same, other, answers, starts, lands, elsewhere, others, both, edits or decisions") }
 }
 /// One synchronization of every pair: with the same last checkpoint, or with others. How many pairs, how many steps, and the different ones.
 fn rounds(bug: &'static str, threads: usize, same: bool) -> (u64, u64, BTreeSet<String>, Option<String>) {
-    let may = May { follow: true, each: 0, ..May::default() }; let full = std::env::var("FULL").is_ok(); let count = std::env::var("COUNT").is_ok();
+    let may = May { follow: true, each: 0, ..May::default() }; let full = std::env::var("FULL").is_ok(); let count = std::env::var("COUNT").is_ok(); let every = std::env::var("EVERY").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let outs: Vec<_> = std::thread::scope(|s| (0..threads).map(|_| s.spawn(|| {
         syncia_core::plant(bug); let (mut pairs, mut tried, mut at, mut bad) = (0u64, 0u64, 0, None); let mut lines = BTreeSet::new(); let mut mine = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         for fit in FITS { if same != (fit == Fit::Same) { continue }
             let first: &dyn Fn(&mut dyn FnMut(Row, u8)) = if matches!(fit, Fit::Lost(0) | Fit::Both) { &|f| lost(1, f) } else { &|f| rows(1, &mut |_| true, f) };
             first(&mut |a, top| {
-                at += 1; if at - 1 != mine { return } mine = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                at += 1; if at - 1 != mine { return } mine = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed); if at % every != 0 { return }
                 // Then `reconcile` looks neither at an answer nor at what was told, and it is all told again. `FULL` tries them all the same.
                 let short = fit != Fit::Same && !full;
                 let mut second = |b: Row, _: u8| {
@@ -281,10 +296,10 @@ fn rounds(bug: &'static str, threads: usize, same: bool) -> (u64, u64, BTreeSet<
                     let pasts = |l: usize| match fit { Fit::Same => 0..2, Fit::Lost(x) if x == l => 0..2, Fit::Both => 0..2, _ => if short { 0..2 } else { 0..3 } };
                     for p in pasts(0) { for q in pasts(1) {
                         pairs += 1; if count { continue }
-                        // One of them may still have a batch that never arrived: what is in it is not looked at again.
-                        for stale in 0..if p + q == 0 && a.choice.is_none() && b.choice.is_none() { 3 } else { 1 } {
+                        // One of them, or both after an old disk came back, may still have a batch that never arrived: what is in it is not looked at again.
+                        for stale in 0..if p + q == 0 && a.choice.is_none() && b.choice.is_none() { 4 } else { 1 } {
                             let mut w = World::pair(may, fit, [&Has { row: a.clone(), past: p }, &Has { row: b.clone(), past: q }]);
-                            if stale > 0 { w.l[stale - 1].db[0].head.offer = Some(Offer { id: Id(8), whole: false, notes: vec![], puts: vec![Put { path: path(0), base: None, new: None }] }) }
+                            for l in 0..2 { if stale >> l & 1 == 1 { w.l[l].db[0].head.offer = Some(Offer { id: Id(8 + l as u128), whole: false, notes: vec![], puts: vec![Put { path: path(0), base: None, new: None }] }) } }
                             if let Err(why) = w.whole_round(stale > 0 && same, &mut tried) { bad.get_or_insert(why); }
                         }
                     } }

@@ -44,7 +44,7 @@ jobs:
           - GAP=1 SAVES=1 NOANSWER=1 verify closed cut1
           - pip install -q z3-solver==5.5.0.0 && verify any same > steps.txt && python3 proof/compare.py steps.txt
           - pip install -q z3-solver==5.5.0.0 && verify any other > steps.txt && python3 proof/compare.py steps.txt
-          - pip install -q z3-solver==5.5.0.0 && for p in answers starts edits others both; do verify any $p > steps.txt && python3 proof/compare.py steps.txt || exit 1; done
+          - pip install -q z3-solver==5.5.0.0 && for p in answers starts edits decisions others both; do verify any $p > steps.txt && python3 proof/compare.py steps.txt || exit 1; done
           - pip install -q z3-solver==5.5.0.0 && NOSTOP=1 verify any lands > steps.txt && python3 proof/compare.py steps.txt && NOSTOP=1 verify any elsewhere > steps.txt && python3 proof/compare.py steps.txt
           - pip install -q z3-solver==5.5.0.0 && for m in cardlost doubt; do verify any other $m > steps.txt || true; ! python3 proof/compare.py steps.txt > out || exit 1; grep "NOT A RULE" out; done
           - whole cases && whole near 20 && whole alike 30 1 && whole random 60 1 && whole twice 60 1
@@ -163,6 +163,8 @@ jobs:
           - pip install -q z3-solver==5.5.0.0 && SECS=9000 verify any lands > steps.txt && python3 proof/compare.py steps.txt
           - pip install -q z3-solver==5.5.0.0 && NOSTOP=1 DURING=1 SECS=9000 verify any lands > steps.txt || grep -q 'not finished' steps.txt && python3 proof/compare.py steps.txt
           - pip install -q z3-solver==5.5.0.0 && NOSTOP=1 DAMAGE=1 SECS=9000 verify any lands > steps.txt || grep -q 'not finished' steps.txt && python3 proof/compare.py steps.txt
+          - pip install -q z3-solver==5.5.0.0 && FULL=1 verify any other > steps.txt && python3 proof/compare.py steps.txt
+          - pip install -q z3-solver==5.5.0.0 && FULL=1 verify any answers > steps.txt && python3 proof/compare.py steps.txt
           - verify mutants 60
           - cargo run --release --example second -- correct 20000000 $(date +%s)
           - sh tla/check.sh large
