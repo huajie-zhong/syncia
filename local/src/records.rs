@@ -92,6 +92,12 @@ impl Records {
         self.0.prepare_cached("REPLACE INTO meta VALUES (?, ?)")?.execute(params![name, value])?;
         Ok(())
     }
+    /// All names that begin like this.
+    pub fn metas(&self, start: &str) -> Result<Vec<String>> {
+        let mut s = self.0.prepare_cached("SELECT name FROM meta WHERE substr(name, 1, length(?1)) = ?1")?;
+        let rows = s.query_map([start], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
     pub fn forget_meta(&self, name: &str) -> Result<()> {
         self.0.execute("DELETE FROM meta WHERE name = ?", [name])?;
         Ok(())

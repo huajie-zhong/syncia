@@ -92,7 +92,7 @@ fn what_the_core_sees() {
     // One that cannot be synced says why, and none of its files is synced.
     git(&x, &["config", "extensions.partialClone", "x"]);
     assert_eq!(a.items(), ["free"]);
-    assert_eq!(a.place.as_ref().unwrap().repos[&b"x"[..]].trouble.as_deref(), Some("cannot be synced yet: a partial clone"));
+    assert_eq!(a.place.as_ref().unwrap().repos[&b"x"[..]].trouble.as_deref(), Some("a partial clone"));
     git(&x, &["config", "--unset", "extensions.partialClone"]);
     std::fs::rename(x.join(".git"), x.join("git")).unwrap();
     let items = a.items();

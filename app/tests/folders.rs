@@ -557,3 +557,192 @@ fn a_repository() {
     assert_eq!(says(&a), says(&b));
     assert!(w.sent < 60, "{}", w.sent);
 }
+
+fn repo_on_both(w: &mut World) -> [PathBuf; 2] {
+    let both = [0, 1].map(|l| w.roots[l].join("p"));
+    fs::create_dir(&both[0]).unwrap();
+    git(&both[0], &["init", "-q", "-b", "main"]);
+    for name in ["f", "g", "h"] {
+        fs::write(both[0].join(name), "1\n").unwrap()
+    }
+    git(&both[0], &["add", "."]);
+    git(&both[0], &["commit", "-qm", "1"]);
+    w.step(0, Event::Called("Aria".into()));
+    w.step(1, Event::Called("Valeria".into()));
+    w.connect(true);
+    changed(w);
+    assert!(w.folders[0].done() && w.folders[1].done());
+    both
+}
+fn changed(w: &mut World) {
+    (0..2).for_each(|l| w.step(l, Event::Changed));
+    w.wait(Duration::from_secs(40))
+}
+fn commit(at: &File, name: &str, text: &str) {
+    fs::write(at.join(name), text).unwrap();
+    git(at, &["add", "."]);
+    git(at, &["commit", "-qm", text.trim()]);
+}
+/// Both laptops worked in the same repository. A person picks one, or merges with git, and then there is nothing to pick.
+#[test]
+fn a_repository_with_a_question() {
+    let mut w = World::new(1 << 20);
+    let [a, b] = repo_on_both(&mut w);
+    let apart = |w: &mut World, more: &str| {
+        w.connect(false);
+        commit(&a, "f", &format!("aria{more}\n"));
+        commit(&b, "g", &format!("valeria{more}\n"));
+        w.connect(true);
+        changed(w)
+    };
+    let same = |w: &World| {
+        assert!(w.folders[0].done() && w.folders[1].done(), "{:?} {:?} {:?}", w.folders[0].state(), w.folders[1].state(), w.folders[1].questions());
+        for c in ["log", "status", "branch"] {
+            assert_eq!(git(&a, &[c, "-a"][..if c == "branch" { 2 } else { 1 }]), git(&b, &[c, "-a"][..if c == "branch" { 2 } else { 1 }]))
+        }
+        assert_eq!(git(&a, &["fsck", "--no-dangling"]), git(&b, &["fsck", "--no-dangling"]))
+    };
+    apart(&mut w, "");
+    let q = w.folders[0].questions();
+    assert_eq!(q.iter().map(|q| String::from_utf8_lossy(q.path.bytes()).into_owned()).collect::<Vec<_>>(), ["p/.git"]);
+    assert_eq!(git(&a, &["log", "-1", "--format=%s", "aria/main"]), "valeria");
+    assert_eq!(git(&b, &["log", "-1", "--format=%s", "valeria/main"]), "aria");
+    let text = String::from_utf8(w.folders[0].saved(&q[0].path, q[0].here.unwrap()).unwrap().bytes.unwrap()).unwrap();
+    assert!(text.starts_with("Branch main\n\nCommits:\n") && text.contains(" aria\n"), "{text}");
+    // Work goes on, and the question stays.
+    commit(&a, "h", "more\n");
+    changed(&mut w);
+    assert_eq!(w.folders[1].questions().len(), 1);
+    w.answer(1, Keep::Mine);
+    changed(&mut w);
+    same(&w);
+    assert_eq!(git(&a, &["log", "-1", "--format=%s"]), "valeria");
+    assert!(git(&a, &["for-each-ref", "refs/syncia"]).contains(&git(&a, &["rev-parse", "main@{1}"])));
+    assert!(git(&a, &["branch", "-r"]).is_empty());
+
+    // A merge on one of them ends it.
+    apart(&mut w, " 2");
+    git(&b, &["merge", "-q", "--no-edit", "valeria/main"]);
+    changed(&mut w);
+    same(&w);
+    assert!(git(&a, &["log", "--format=%s"]).contains("aria 2"), "{}", git(&a, &["log", "--format=%s"]));
+
+    // Not while the other one has something that is not committed.
+    apart(&mut w, " 3");
+    fs::write(a.join("new"), "mine").unwrap();
+    git(&b, &["merge", "-q", "--no-edit", "valeria/main"]);
+    changed(&mut w);
+    assert_eq!(w.folders[0].questions().len(), 1);
+    fs::remove_file(a.join("new")).unwrap();
+    changed(&mut w);
+    same(&w);
+
+    // They went back on purpose, and we went on: nobody but a person can know.
+    w.connect(false);
+    git(&a, &["reset", "-q", "--hard", "HEAD~"]);
+    commit(&b, "h", "on top\n");
+    w.connect(true);
+    changed(&mut w);
+    assert_eq!(w.folders[0].questions().len(), 1);
+    w.answer(0, Keep::Mine);
+    changed(&mut w);
+    same(&w);
+
+    // The same for branches that nobody has open.
+    for x in [&a, &b] {
+        git(x, &["branch", "side"]);
+    }
+    changed(&mut w);
+    w.connect(false);
+    for (x, text) in [(&a, "sa\n"), (&b, "sb\n")] {
+        git(x, &["checkout", "-q", "side"]);
+        commit(x, "f", text);
+        git(x, &["checkout", "-q", "main"]);
+    }
+    w.connect(true);
+    changed(&mut w);
+    assert_eq!(w.folders[0].questions().iter().map(|q| String::from_utf8_lossy(q.path.bytes()).into_owned()).collect::<Vec<_>>(), ["p/.git/refs/heads/side"]);
+    let tip = git(&a, &["commit-tree", "-p", "side", "-p", "aria/side", "-m", "both", "side^{tree}"]);
+    git(&a, &["branch", "-f", "side", &tip]);
+    changed(&mut w);
+    same(&w);
+    assert_eq!(git(&b, &["rev-parse", "side"]), tip);
+}
+
+/// Somebody commits on both laptops all the time while repositories land on them. No commit is lost, and none has a change that its
+/// author did not make: git may have read the old index just before a landing.
+#[test]
+fn a_repository_that_never_rests() {
+    let mut w = World::new(1 << 20);
+    let both = repo_on_both(&mut w);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let on = || !stop.load(std::sync::atomic::Ordering::Relaxed);
+    let secs = std::env::var("SECONDS").map_or(5, |s| s.parse().unwrap());
+    let (mut merges, mut made) = (0, vec![]);
+    std::thread::scope(|s| {
+        let work = |l: usize| {
+            let at = both[l].clone();
+            move || {
+                let mut made = vec![];
+                for i in 0.. {
+                    if !on() {
+                        break;
+                    }
+                    let name = format!("{}{}", ["a", "v"][l], i % 5);
+                    fs::write(at.join(&name), i.to_string()).unwrap();
+                    git(&at, &["add", &name]);
+                    git(&at, &["status"]);
+                    // Only what was added, as a person would see it.
+                    if !git(&at, &["commit", "-qm", &format!("{l} {i}"), "--", &name]).contains("fatal") {
+                        made.push(format!("{l} {i}"))
+                    }
+                    std::thread::sleep(Duration::from_millis([400, 90][(i / 20 + l) % 2]))
+                }
+                made
+            }
+        };
+        let work = [s.spawn(work(0)), s.spawn(work(1))];
+        let end = std::time::Instant::now() + Duration::from_secs(secs);
+        while std::time::Instant::now() < end {
+            (0..2).for_each(|l| w.step(l, Event::Changed));
+            w.wait(Duration::from_secs(5));
+            for l in 0..2 {
+                if merges % 2 == l && w.folders[l].questions().iter().any(|q| q.path.bytes() == b"p/.git") {
+                    let other = ["valeria", "aria"][1 - l];
+                    let _ = other;
+                    git(&both[l], &["merge", "-q", "--no-edit", if l == 0 { "aria/main" } else { "valeria/main" }]);
+                    merges += 1
+                }
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        made = work.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    for _ in 0..4 {
+        changed(&mut w);
+        if !w.folders[1].questions().is_empty() {
+            git(&both[1], &["add", "."]);
+            git(&both[1], &["commit", "-qm", "rest"]);
+            git(&both[0], &["add", "."]);
+            git(&both[0], &["commit", "-qm", "rest"]);
+            changed(&mut w);
+            git(&both[1], &["merge", "-q", "--no-edit", "valeria/main"]);
+        }
+    }
+    assert!(w.folders[0].done() && w.folders[1].done(), "{:?}", w.folders[0].questions());
+    println!("{} and {} commits, {merges} merges", made[0].len(), made[1].len());
+    assert!(merges > 0 && made.iter().all(|m| m.len() > 5));
+    for at in &both {
+        assert_eq!(git(at, &["fsck", "--no-dangling"]), "");
+        let log = git(at, &["log", "--all", "--format=%s"]);
+        let log: BTreeSet<&str> = log.lines().collect();
+        for (l, m) in made.iter().flatten().map(|m| (m[..1].parse::<usize>().unwrap(), m)) {
+            // One that git refused, because a landing had the lock, is not there anywhere.
+            assert!(log.contains(&m[..]) || git(&both[l], &["log", "--all", "--reflog", "--format=%s"]).lines().all(|s| s != m), "{m} is lost")
+        }
+        for id in git(at, &["log", "--all", "--no-merges", "--format=%H %s"]).lines().filter(|l| l[41..].starts_with(['0', '1']) && l.len() > 42) {
+            let files = git(at, &["show", "--format=", "--name-only", &id[..40]]);
+            assert!(files.lines().all(|f| f.starts_with(["a", "v"][id[41..42].parse::<usize>().unwrap()])), "{id}: {files}")
+        }
+    }
+}

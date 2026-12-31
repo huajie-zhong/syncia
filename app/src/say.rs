@@ -20,16 +20,19 @@ pub fn live(status: &Status) -> impl Iterator<Item = &FolderStatus> {
 }
 /// So many days without a difference a trial needs.
 const GOOD: u32 = 2;
+/// With repositories in it.
+const GOOD_GIT: u32 = 5;
 /// How a trial goes. The rest of the status says what is on its way.
 pub fn trial(t: &TrialStatus, shared: bool) -> String {
+    let good = if t.git { GOOD_GIT } else { GOOD };
     match (t.clean, t.differ.len(), t.which) {
         (None, _, Trial::Real) if !shared => "Trial. On the other laptop, try the same name with an empty folder".into(),
         (None, _, Trial::Copy) if !shared => "Trial. On the other laptop, try the same name with your real folder".into(),
         (None, ..) => "Trial, not compared yet".into(),
         (_, 1, _) => "Trial: 1 file differs, and Syncia did not know it".into(),
         (_, n @ 2.., _) => format!("Trial: {n} files differ, and Syncia did not know it"),
-        (Some(n), ..) if n >= GOOD => format!("Trial passed: {n} days without a difference"),
-        (Some(n), ..) => format!("Trial, day {n} of {GOOD}: no difference"),
+        (Some(n), ..) if n >= good => format!("Trial passed: {n} days without a difference"),
+        (Some(n), ..) => format!("Trial, day {n} of {good}: no difference"),
     }
 }
 /// The old versions take too much space. `day`: how to write one.
@@ -49,11 +52,33 @@ pub fn size(bytes: u64) -> String {
         _ => format!("{:.1} GB", bytes as f64 / 1e9),
     }
 }
+/// Of a file, or of a part of a repository, whose path is `x/.git/…`.
+pub fn name(path: &str) -> String {
+    let (repo, rest) = match path.strip_prefix(".git").filter(|r| r.is_empty() || r.starts_with('/')) {
+        Some(rest) => ("this folder", rest),
+        None => match path.split_once("/.git").filter(|x| x.1.is_empty() || x.1.starts_with('/')) {
+            Some(x) => x,
+            None => return path.into(),
+        },
+    };
+    let part = |start: &str| rest.strip_prefix(start);
+    match rest {
+        "" => format!("The repository {repo}"),
+        "/config" => format!("The remotes of {repo}"),
+        "/refs/stash" => format!("The stash of {repo}"),
+        _ => match (part("/refs/heads/"), part("/refs/tags/"), part("/refs/notes/")) {
+            (Some(b), ..) => format!("The branch {b} of {repo}"),
+            (_, Some(t), _) => format!("The tag {t} of {repo}"),
+            (.., Some(n)) => format!("The notes {n} of {repo}"),
+            _ => path.into(),
+        },
+    }
+}
 /// The path of a file, or how many there are and in which folder.
 pub fn which(files: &[&Shown]) -> String {
     let [first, rest @ ..] = files else { return String::new() };
     if rest.is_empty() {
-        return first.path.clone();
+        return name(&first.path);
     }
     let mut top = first.path.rsplit_once('/').map_or("", |x| x.0);
     while !top.is_empty() && !rest.iter().all(|q| q.path.strip_prefix(top).is_some_and(|x| x.starts_with('/'))) {

@@ -1,0 +1,220 @@
+//! A repository with a question: both laptops changed it. The other one's branch can be seen here as `aria/main`, so that a
+//! person can merge it with git. Once ours has all that theirs has, there is nothing left to ask.
+use super::{format::*, state::*};
+use crate::{files::Kind, look::Saved, place::Place, Result};
+use std::fmt::Write;
+use syncia_core::{Hash, Path, Row};
+
+/// What to do about such a question.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Held {
+    /// Objects of theirs are missing here.
+    Fetch,
+    /// Ours has all of theirs.
+    Mine,
+    /// A person decides.
+    Ask,
+}
+/// Kept for as long as the question is there.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Note {
+    theirs: Option<Oid>,
+    /// Our branch.
+    on: Vec<u8>,
+    /// Our branch had that commit already when it came. If they went back to it on purpose, that must not be undone.
+    had_it: bool,
+    /// Where theirs is shown.
+    shown: Vec<u8>,
+}
+fn note(path: &Path) -> String {
+    format!("held {}", String::from_utf8_lossy(path.bytes()))
+}
+fn agreed(dir: &[u8]) -> String {
+    format!("tip {}", String::from_utf8_lossy(dir))
+}
+
+impl Place {
+    /// Questions about repositories, and the other laptop's version of each.
+    pub fn held(&self) -> Result<Vec<(Path, Hash)>> {
+        Ok(self.records.open_rows()?.into_iter().filter(|r| self.is_virtual(&r.0)).filter_map(|(path, row)| Some((path, row.card??))).collect())
+    }
+    /// The content of an item, if it still is this version.
+    pub fn state(&mut self, path: &Path, version: Hash) -> Result<Option<Vec<u8>>> {
+        if !self.is_virtual(path) || self.covered(path.bytes()) {
+            return Ok(None);
+        }
+        let now = match self.virtual_file(path.bytes()) {
+            Err(e) if e.one_file => None,
+            r => r?,
+        };
+        let Some((_, body)) = now.filter(|n| n.0.hash == version) else { return Ok(None) };
+        Ok(Some(body.bytes().map_or_else(|| self.repos[item(path.bytes()).unwrap().0].bytes.clone(), |b| b.to_vec())))
+    }
+    /// The other laptop's version of an item with a question.
+    pub fn hold(&mut self, path: &Path, theirs: &[u8], peer: &str) -> Result<Held> {
+        let (dir, what) = item(path.bytes()).unwrap();
+        if !self.repos.get(dir).is_some_and(|r| r.trouble.is_none() && r.seen.is_some()) {
+            return Ok(Held::Ask);
+        }
+        let ours = self.repos[dir].now.clone();
+        let raw = self.repos[dir].raw.clone();
+        let (theirs, branch) = match &what {
+            Item::Checkout => match Checkout::read(theirs) {
+                Some(c) => { let branch = c.branch().map(|b| b.to_vec()); (c, branch) }
+                None => return Ok(Held::Ask),
+            },
+            Item::Ref(name) if name.starts_with(b"refs/heads/") => (Checkout { head: b"ref: ".to_vec(), tip: Oid::parse(theirs.trim_ascii()), ..Checkout::default() }, Some(name.clone())),
+            _ => return Ok(Held::Ask),
+        };
+        let Some(tip) = theirs.commit() else { return Ok(Held::Ask) };
+        let objects = self.objects(dir)?;
+        if self.side.stat(&partial(dir))?.is_some() || !objects.has(&mut self.root, &tip)? {
+            return Ok(Held::Fetch);
+        }
+        let (mine, on) = match &what {
+            Item::Ref(name) => (raw.refs().get(name).copied(), name.clone()),
+            _ => (ours.commit(), ours.branch().unwrap_or_default().to_vec()),
+        };
+        let known = self.records.meta(&note(path))?;
+        let mut held: Note = known.as_deref().and_then(|b| postcard::from_bytes(b).ok()).unwrap_or_default();
+        let has_theirs = match mine {
+            Some(mine) => self.has_commit(&objects, mine, tip)?,
+            None => false,
+        };
+        if held.theirs != Some(tip) || held.on != on && !on.is_empty() {
+            (held.theirs, held.on, held.had_it) = (Some(tip), on.clone(), has_theirs)
+        }
+        held.had_it &= has_theirs;
+
+        // `aria/main`, also for the branch that is open here.
+        let taken = String::from_utf8_lossy(raw.get(b"config").unwrap_or_default()).contains(&format!("[remote \"{peer}\"]"));
+        let short = branch.as_deref().and_then(|b| b.strip_prefix(b"refs/heads/")).unwrap_or(b"HEAD");
+        let shown = [format!("refs/remotes/{peer}{}/", if taken { "-syncia" } else { "" }).as_bytes(), short].concat();
+        if !self.options.read_only && good_ref(&shown) {
+            if !held.shown.is_empty() && held.shown != shown {
+                self.root.remove(&join(&join(dir, b".git"), &held.shown))?
+            }
+            let (at, text) = (join(&join(dir, b".git"), &shown), format!("{tip}\n"));
+            if self.root.read(&at)?.map(|f| f.read()).transpose()?.as_deref() != Some(text.as_bytes()) {
+                match self.root.write(&at, text.as_bytes(), Kind::File) {
+                    Err(e) if !e.one_file => return Err(e),
+                    _ => held.shown = shown,
+                }
+            }
+        }
+        let new = postcard::to_stdvec(&held)?;
+        if known.as_ref() != Some(&new) {
+            self.records.set_meta(&note(path), &new)?
+        }
+
+        if !has_theirs {
+            return Ok(Held::Ask);
+        }
+        if what != Item::Checkout {
+            return Ok(if held.had_it { Held::Ask } else { Held::Mine });
+        }
+        if held.had_it {
+            let last = self.records.meta(&agreed(dir))?.and_then(|b| postcard::from_bytes::<(Vec<u8>, Option<Oid>)>(&b).ok());
+            let went_on = match last {
+                Some((branch, Some(last))) if branch == ours.head && ours.head == theirs.head => self.has_commit(&objects, tip, last)?,
+                _ => false,
+            };
+            if !went_on {
+                return Ok(Held::Ask);
+            }
+        }
+        // All that they have not committed is the same here.
+        let calm = ours.going_on.is_empty() && theirs.going_on.is_empty() && !ours.index.iter().flatten().any(|e| e.stage > 0);
+        let Some(committed) = objects.files_of(&mut self.root, &tip)? else { return Ok(Held::Ask) };
+        let entry = |c: &Checkout, path: &[u8]| c.index.iter().flatten().find(|e| e.path == path).map(|e| (e.mode, e.id));
+        let same = theirs.files.iter().filter(|f| f.changed).all(|f| ours.files.binary_search_by(|o| o.path.cmp(&f.path)).is_ok_and(|i| ours.files[i].hash == f.hash));
+        let staged = theirs.index.iter().flatten().filter(|e| committed.get(&e.path) != Some(&(e.mode, e.id))).all(|e| entry(&ours, &e.path) == Some((e.mode, e.id)));
+        let theirs_has: std::collections::HashSet<&[u8]> = theirs.files.iter().map(|f| &f.path[..]).collect();
+        let entries: std::collections::HashSet<&[u8]> = theirs.index.iter().flatten().map(|e| &e.path[..]).collect();
+        let gone = committed.keys().filter(|p| !theirs_has.contains(&p[..]) || !entries.contains(&p[..])).all(|p| ours.files.binary_search_by(|o| o.path.cmp(p)).is_err());
+        Ok(if calm && same && staged && gone { Held::Mine } else { Held::Ask })
+    }
+    fn has_commit(&mut self, objects: &super::objects::Objects, new: Oid, old: Oid) -> Result<bool> {
+        if let Some(known) = self.contained.get(&(new, old)) {
+            return Ok(*known);
+        }
+        let has = objects.contains(&mut self.root, &new, &old)?;
+        self.contained.insert((new, old), has);
+        Ok(has)
+    }
+    /// The questions that are over leave nothing behind.
+    pub fn release(&mut self) -> Result<()> {
+        for name in self.records.metas("held ")? {
+            let path = Path::new(&name.as_bytes()[5..]);
+            if self.records.row(&path)?.card.is_some() {
+                continue;
+            }
+            let held: Option<Note> = self.records.meta(&name)?.and_then(|b| postcard::from_bytes(&b).ok());
+            if let (Some(held), Some((dir, _)), false) = (held, item(path.bytes()), self.options.read_only) {
+                if good_ref(&held.shown) {
+                    match self.root.remove(&join(&join(dir, b".git"), &held.shown)) {
+                        Err(e) if !e.one_file => return Err(e),
+                        _ => {}
+                    }
+                }
+            }
+            self.records.forget_meta(&name)?
+        }
+        Ok(())
+    }
+    /// Both have this checkout: which commit was open when they agreed last?
+    pub(crate) fn note_agreed(&self, path: &Path, row: &Row) -> Result<()> {
+        let Some((dir, Item::Checkout)) = item(path.bytes()) else { return Ok(()) };
+        let Some(repo) = self.repos.get(dir) else { return Ok(()) };
+        if row.here().is_some() && row.agreed == Some(row.here()) && repo.seen.map(|s| s.hash) == row.here() {
+            self.records.set_meta(&agreed(dir), &postcard::to_stdvec(&(&repo.now.head, repo.now.commit()))?)?
+        }
+        Ok(())
+    }
+
+    /// For a person: what is in this version of a repository.
+    pub(crate) fn describe(&mut self, path: &Path, version: Hash) -> Result<Option<Saved>> {
+        let Some(bytes) = self.state(path, version)? else { return Ok(None) };
+        let (dir, what) = item(path.bytes()).unwrap();
+        let objects = self.objects(dir)?;
+        let mut out = String::new();
+        let commits = |place: &mut Place, from: Option<Oid>, out: &mut String| -> Result<()> {
+            let mut next = from;
+            for _ in 0..30 {
+                let Some(id) = next else { break };
+                let Some(c) = objects.commit(&mut place.root, &id)? else { break };
+                let _ = writeln!(out, "{} {}", &id.to_string()[..7], c.subject);
+                next = c.parents.first().copied()
+            }
+            Ok(())
+        };
+        match &what {
+            Item::Checkout => {
+                let Some(c) = Checkout::read(&bytes) else { return Ok(None) };
+                let _ = match c.branch() {
+                    Some(b) => writeln!(out, "Branch {}", String::from_utf8_lossy(b.strip_prefix(b"refs/heads/").unwrap_or(b))),
+                    None => writeln!(out, "No branch"),
+                };
+                if !c.going_on.is_empty() {
+                    let _ = writeln!(out, "In the middle of a merge or a rebase");
+                }
+                let changed: Vec<&Covered> = c.files.iter().filter(|f| f.changed).collect();
+                if !changed.is_empty() {
+                    let _ = writeln!(out, "\nNot committed:");
+                    for f in changed.iter().take(200) {
+                        // What is in it is part of the version, or two that differ would look the same.
+                        let _ = writeln!(out, "{} ({} bytes, {})", String::from_utf8_lossy(&f.path), f.len, &blake3::Hash::from(f.hash.0).to_hex()[..6]);
+                    }
+                }
+                let _ = writeln!(out, "\nCommits:");
+                commits(self, c.commit(), &mut out)?
+            }
+            Item::Ref(name) if name != b"refs/stash" => commits(self, Oid::parse(bytes.trim_ascii()), &mut out)?,
+            Item::Ref(_) => out = bytes.split(|&b| b == b'\n').filter_map(|l| l.split(|&b| b == b'\t').nth(1)).fold(out, |out, l| out + &String::from_utf8_lossy(l) + "\n"),
+            _ => out = String::from_utf8_lossy(&bytes).into(),
+        }
+        let repo = &self.repos[dir];
+        let newest = repo.files().map(|f| f.1.modified).chain(repo.sigs().map(|f| f.1.modified)).max().unwrap_or(0);
+        Ok(Some(Saved { time: crate::look::seconds(newest), size: out.len() as u64, bytes: Some(out.into_bytes()) }))
+    }
+}

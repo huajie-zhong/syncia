@@ -176,7 +176,7 @@ fn row(f: &FolderStatus, connected: bool) -> Row {
 fn card(folder: &str, files: &[&Shown]) -> Card {
     let one = files.len() == 1;
     let path = say::which(files);
-    let name = if one { path.rsplit('/').next().unwrap_or_default() } else { &path };
+    let name = if one && path == files[0].path { path.rsplit('/').next().unwrap_or_default() } else { &path };
     let is = if one { "is" } else { "are" };
     let pick = |a, b| if one { a } else { b };
     let (title, ask, text, sides) = match (&files[0].here, &files[0].there) {
@@ -205,7 +205,7 @@ fn card(folder: &str, files: &[&Shown]) -> Card {
         after += &format!(" {} there already.", count(lost, "more version is", "more versions are"))
     }
     let both = files[0].here.is_some() && files[0].there.is_some();
-    Card { folder: folder.into(), title, ask, text: text.into(), sides, after, files: files.iter().map(|q| q.path.clone()).collect(), shown: files.iter().map(|&q| q.clone()).collect(), both }
+    Card { folder: folder.into(), title, ask, text: text.into(), sides, after, files: files.iter().map(|q| say::name(&q.path)).collect(), shown: files.iter().map(|&q| q.clone()).collect(), both }
 }
 
 /// The two parts around what is not the same in two lines. `None`: they have too little in common.
@@ -341,7 +341,7 @@ mod tests {
     /// A trial never makes anything green, nor takes the green away.
     #[test]
     fn trial() {
-        let t = |clean, differ: &[&str]| TrialStatus { which: Trial::Real, clean, differ: differ.iter().map(|d| d.to_string()).collect() };
+        let t = |clean, differ: &[&str]| TrialStatus { which: Trial::Real, clean, differ: differ.iter().map(|d| d.to_string()).collect(), git: false };
         let tried = |t| FolderStatus { trial: Some(t), ..folder("Try") };
         let only = at(&Status { connected: true, folders: vec![tried(t(Some(2), &[]))], ..Status::default() });
         assert_eq!((only.look, &*only.headline, &*only.folders[0].text), (Look::Away, "Trying it out", "Trial passed: 2 days without a difference"));

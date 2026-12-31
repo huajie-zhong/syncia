@@ -1,6 +1,6 @@
 //! What a repository needs before it can be put in place: many small files, and git's objects.
 use super::*;
-use syncia_local::{ObjectFiles, BLOCK};
+use syncia_local::{Held, ObjectFiles, BLOCK};
 
 /// Files that are asked for ahead of time, and their bytes.
 const FILES: usize = 256;
@@ -15,6 +15,9 @@ pub enum Repo {
     AskWhole(Vec<Want>),
     /// `None`: that file is not here any more.
     Whole(Want, Option<Vec<u8>>),
+    /// There is a question about this part of a repository: what is in that version?
+    AskState(Path, Hash),
+    State(Path, Hash, Option<Vec<u8>>),
 }
 
 /// What is on its way for repositories, besides the large files.
@@ -70,8 +73,42 @@ impl Folder {
                     self.out.push(Talk::Repo(Repo::Whole(want, bytes)))
                 }
             }
+            Repo::AskState(path, version) => {
+                let state = check(place.state(&path, version), &mut self.error)?;
+                self.out.push(Talk::Repo(Repo::State(path, version, state)))
+            }
             _ => {}
         }
+        Ok(())
+    }
+    /// After a round. The other laptop's side of a question is fetched, so that git can merge it; and once that has been done,
+    /// the question is over.
+    pub(super) fn hold(&mut self) -> Res<()> {
+        let Some((place, _)) = &mut self.on else { return Ok(()) };
+        check(place.release(), &mut self.error)?;
+        let held = check(place.held(), &mut self.error)?;
+        self.held.retain(|path, h| held.iter().any(|(p, there)| p == path && h.0 == *there));
+        let mut asks = vec![];
+        for (path, there) in held {
+            match self.held.get(&path) {
+                None => {
+                    self.held.insert(path.clone(), (there, None));
+                    self.out.push(Talk::Repo(Repo::AskState(path, there)))
+                }
+                Some((_, None)) => {}
+                Some((_, Some(theirs))) => match check(place.hold(&path, theirs, &self.peer), &mut self.error)? {
+                    Held::Fetch => asks.push(Path::new(&path.bytes()[..path.bytes().windows(4).position(|w| w == b".git").unwrap() + 4])),
+                    Held::Ask => {}
+                    Held::Mine => {
+                        let row = place.row(&path);
+                        if row.choice.is_none() {
+                            self.answers.push((vec![Question { here: row.here(), there: Some(there), lost: 0, answered: false, path }], Keep::Mine))
+                        }
+                    }
+                },
+            }
+        }
+        self.ask_objects(asks);
         Ok(())
     }
     pub(super) fn hear_repo(&mut self, talk: Repo) -> Res<()> {
@@ -92,6 +129,18 @@ impl Folder {
                     None => false,
                 };
                 self.small.failed |= !right
+            }
+            Repo::State(path, version, state) => {
+                let known = match (self.held.get_mut(&path), state) {
+                    (Some(held), Some(state)) if held.0 == version => {
+                        held.1 = Some(state);
+                        true
+                    }
+                    _ => false,
+                };
+                if known && !self.running {
+                    self.hold()?
+                }
             }
             _ => {}
         }

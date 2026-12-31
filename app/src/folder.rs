@@ -77,7 +77,7 @@ pub struct State {
 impl Talk {
     /// File content, which may take long. Everything else goes first.
     pub fn bulk(&self) -> bool {
-        matches!(self, Talk::Sums(..) | Talk::Block(..) | Talk::Version(..) | Talk::Files(..) | Talk::Repo(Repo::Objects(..) | Repo::Whole(..)))
+        matches!(self, Talk::Sums(..) | Talk::Block(..) | Talk::Version(..) | Talk::Files(..) | Talk::Repo(Repo::Objects(..) | Repo::Whole(..) | Repo::State(..)))
     }
 }
 impl State {
@@ -94,6 +94,8 @@ pub enum Event {
     Up(u32),
     Down,
     Peer(Talk),
+    /// This is what the other laptop is called.
+    Called(String),
     /// A person looks at the list of files, which should have what was saved while the other laptop is away.
     Seen,
     /// A person wants it now.
@@ -165,6 +167,10 @@ pub struct Folder {
     answers: Vec<(Vec<Question>, Keep)>,
     fetch: BTreeMap<Path, Fetch>,
     small: repos::Small,
+    /// Questions about repositories: the other laptop's version, and what is in it once that was said.
+    held: BTreeMap<Path, (Hash, Option<Vec<u8>>)>,
+    /// What the other laptop is called.
+    peer: String,
     /// The version that a person wants to see, and the answer.
     shown: Option<(Path, Hash, Option<Option<Saved>>)>,
     /// After `Event::Seen`: until then files are looked at also without the other laptop.
@@ -188,7 +194,7 @@ impl Folder {
     /// `Event::Changed`.
     pub fn new(root: PathBuf, side: PathBuf, me: Side, options: Options, told: impl Fn() -> Box<dyn Fn() + Send> + Send + 'static) -> Self {
         let timers = Timers { reopen: Some(Time::ZERO), ..Timers::default() };
-        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), small: repos::Small::default(), shown: None, seen: Time::ZERO, old: Old::default(), delete: None, timers, said: None, theirs: None, trial: None, check: None, listed: vec![], out: vec![] }
+        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), small: repos::Small::default(), held: BTreeMap::new(), peer: "other".into(), shown: None, seen: Time::ZERO, old: Old::default(), delete: None, timers, said: None, theirs: None, trial: None, check: None, listed: vec![], out: vec![] }
     }
     /// When `Tick` is due.
     pub fn next(&self) -> Option<Time> {
@@ -265,6 +271,13 @@ impl Folder {
                 }
                 if self.timers.reopen.is_some() {
                     self.timers.reopen = Some(now)
+                }
+            }
+            Event::Called(name) => {
+                // As git allows it for a remote.
+                let name: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+                if !name.trim_matches('-').is_empty() {
+                    self.peer = name.trim_matches('-').into()
                 }
             }
             Event::Seen => self.seen = now + PATIENT,
@@ -455,7 +468,7 @@ impl Folder {
                 }
                 return Ok(());
             }
-            Talk::Repo(ask @ (Repo::AskObjects(_) | Repo::AskWhole(_))) => return self.tell_repo(ask),
+            Talk::Repo(ask @ (Repo::AskObjects(_) | Repo::AskWhole(_) | Repo::AskState(..))) => return self.tell_repo(ask),
             _ => {}
         }
         if let Talk::Round(round, _) = &talk {
@@ -486,7 +499,10 @@ impl Folder {
                     self.timers.retry = news.then_some(now + self.timers.wait)
                 }
                 self.want(wants);
-                self.ask_objects(asks)
+                self.ask_objects(asks);
+                if !self.running {
+                    self.hold()?
+                }
             }
             Talk::Sums(want, first, sums) => {
                 let Some(fetch) = self.fetch.get_mut(&want.path).filter(|f| f.want == want && f.waits_for_sums && f.next == first) else { return Ok(()) };
@@ -514,7 +530,8 @@ impl Folder {
     }
     fn stop_fetch(&mut self) {
         self.fetch.clear();
-        self.small = repos::Small::default()
+        self.small = repos::Small::default();
+        self.held.clear()
     }
     /// The other laptop does not have this file any more as it was.
     fn lost(&mut self, path: &Path) {
@@ -616,7 +633,18 @@ impl Folder {
     pub fn recent(&self, find: &str, most: usize) -> Vec<(Recent, bool)> {
         let Some((place, _)) = &self.on else { return vec![] };
         let open: BTreeSet<Path> = place.open_rows().into_iter().map(|r| r.0).collect();
-        place.recent(find, most).unwrap_or_default().into_iter().map(|r| { let same = !open.contains(&r.path); (r, same) }).collect()
+        place.recent(find, most).unwrap_or_default().into_iter().map(|r| { let same = !open.contains(&place.item_of(&r.path)); (r, same) }).collect()
+    }
+    /// For a person, and why if that is known.
+    pub fn denied_now(&self) -> Vec<String> {
+        let why = |p: &Path| self.on.as_ref().and_then(|(place, _)| place.why(p));
+        self.denied().iter().map(|p| {
+            let name = crate::say::name(&String::from_utf8_lossy(p.bytes()));
+            why(p).map_or(name.clone(), |why| format!("{name}: {why}"))
+        }).collect()
+    }
+    pub fn has_repos(&self) -> bool {
+        self.on.as_ref().is_some_and(|(place, _)| place.has_repos())
     }
     pub fn denied(&self) -> Vec<Path> {
         // What somebody changes in the copy of a trial goes nowhere.

@@ -286,6 +286,28 @@ impl Place {
         self.pending.insert(Path::new(&join(&dir, b".git")));
         covers && !moved
     }
+    pub fn has_repos(&self) -> bool {
+        !self.repos.is_empty()
+    }
+    /// What the core knows this file as: itself, or the repository that it belongs to.
+    pub fn item_of(&self, path: &Path) -> Path {
+        match self.repo_of(path.bytes()) {
+            Some((dir, _)) if self.covered(path.bytes()) => Path::new(&join(dir, b".git")),
+            _ => path.clone(),
+        }
+    }
+    /// Why this is not synced now, if that is known.
+    pub fn why(&self, path: &Path) -> Option<&str> {
+        let (dir, _) = item(path.bytes())?;
+        if self.apart.contains(dir) {
+            return Some("a worktree or a submodule, which cannot be synced yet");
+        }
+        self.repos.get(dir)?.trouble.as_deref().or(self.git_errors.get(dir).map(|e| &**e))
+    }
+    /// Every file that belongs to a repository, with its time.
+    pub(crate) fn covered_files(&self) -> impl Iterator<Item = (Vec<u8>, Sig)> + '_ {
+        self.repos.iter().flat_map(|(dir, repo)| repo.files().map(move |(p, sig)| (join(dir, p), sig)))
+    }
     /// All items of all repositories below `top`.
     pub(crate) fn repo_items(&mut self, top: &[u8]) -> Result<Vec<Vec<u8>>> {
         let mut out = vec![];
@@ -375,7 +397,10 @@ impl Place {
             if e.one_file {
                 repo.stale = true;
                 self.denied.insert(Path::new(&join(dir, b".git")));
+                self.git_errors.insert(dir.into(), e.what.clone());
             }
+        } else {
+            self.git_errors.remove(dir);
         }
         r
     }
@@ -419,7 +444,7 @@ impl Place {
             if why.contains("damaged") {
                 return Ok(Some(why));
             }
-            repo.trouble = Some(format!("cannot be synced yet: {why}"));
+            repo.trouble = Some(why.into());
             (repo.raw, repo.stale) = (raw, false);
             return Ok(None);
         }

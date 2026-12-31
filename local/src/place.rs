@@ -1,6 +1,6 @@
 //! One laptop: the synced folder and what Syncia keeps beside it.
 use crate::{
-    git::state::{item, Item, Repo},
+    git::{format::Oid, state::{item, join, Item, Repo}},
     ignore::{Rules, LIST},
     files::{self, absolute, boot, flush_dir, prepare_program, Body, Clock, Kind, Lease, Renamed, Tree},
     os::{self, fs, thread, time::{Instant, SystemTime, UNIX_EPOCH}},
@@ -78,6 +78,10 @@ pub struct Place {
     /// Repositories of which objects are missing, and what the other laptop has of them.
     pub(crate) asks: BTreeSet<Path>,
     pub(crate) told: HashMap<Vec<u8>, crate::git::fetch::ObjectFiles>,
+    /// Why the last look into a repository failed.
+    pub(crate) git_errors: HashMap<Vec<u8>, String>,
+    /// Is the second commit in the history of the first? That never changes.
+    pub(crate) contained: HashMap<(Oid, Oid), bool>,
     /// A repository is being looked into, so nothing else begins that.
     pub(crate) gathering: bool,
     /// Some files may belong to a repository now, or no longer.
@@ -187,7 +191,7 @@ impl Place {
         }
         let rules: Vec<Vec<u8>> = records.meta("rules")?.map_or(Ok(vec![]), |b| postcard::from_bytes(&b))?;
         let rules = rules.into_iter().map(Rules::new).collect();
-        let mut place = Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), repos: BTreeMap::new(), apart: BTreeSet::new(), asks: BTreeSet::new(), told: HashMap::new(), gathering: false, mixed: Cell::new(false), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, #[cfg(test)] steps: None, error: RefCell::new(None), _alone: alone };
+        let mut place = Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), repos: BTreeMap::new(), apart: BTreeSet::new(), asks: BTreeSet::new(), told: HashMap::new(), contained: HashMap::new(), git_errors: HashMap::new(), gathering: false, mixed: Cell::new(false), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, #[cfg(test)] steps: None, error: RefCell::new(None), _alone: alone };
         place.finish_landings()?;
         Ok(place)
     }
@@ -308,6 +312,10 @@ impl Place {
                 self.root.also(path.bytes())
             }
         }
+        let since = self.opened.2 + ago * (Clock::LONG / 120);
+        let git = self.repos.iter().flat_map(|(dir, repo)| repo.sigs().map(move |(n, sig)| (join(&join(dir, b".git"), n), sig)));
+        let late: Vec<Vec<u8>> = self.covered_files().chain(git).filter(|f| f.1.changed > since && !self.options.read_only).map(|f| f.0).collect();
+        late.iter().for_each(|path| self.root.also(path));
         self.flush_files()?;
         self.still_there()?; // or nothing of it was flushed
         if !self.options.read_only {
@@ -329,7 +337,9 @@ impl Place {
     /// Files and folders that Syncia leaves alone for now, because a program locks them, they belong to somebody else, or
     /// this system cannot have them.
     pub fn denied(&self) -> Vec<Path> {
-        self.denied.iter().chain(&self.impossible).cloned().chain(self.root.unread.iter().map(|p| Path::new(p))).collect()
+        let apart = self.apart.iter().map(|dir| Path::new(&join(dir, b".git")));
+        let trouble = self.repos.iter().filter(|r| r.1.trouble.is_some()).map(|r| Path::new(&join(r.0, b".git"))).filter(|p| !self.denied.contains(p));
+        self.denied.iter().chain(&self.impossible).cloned().chain(apart).chain(trouble).chain(self.root.unread.iter().map(|p| Path::new(p))).collect()
     }
     /// An answer about one file. If it is the person's, and it cannot be read now, it looks as it did last time: an
     /// error must never look like a deletion. Any other such file is as good as none.
@@ -1082,7 +1092,8 @@ impl Store for Place {
         // Nothing is written that was decided from an answer which failed.
         self.keep_error(Ok(()))?;
         // What was put in place went by the folder's name, on Windows. If that is another folder now, nothing arrived.
-        let r = self.still_there().and_then(|_| self.records.commit(change));
+        let noted = change.rows.iter().try_for_each(|(path, row)| self.note_agreed(path, row));
+        let r = noted.and_then(|_| self.still_there()).and_then(|_| self.records.commit(change));
         self.keep_error(r)
     }
     fn flush_records(&mut self) -> Res<()> {

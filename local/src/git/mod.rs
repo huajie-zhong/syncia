@@ -2,6 +2,7 @@
 //! that is not open is another one. See `git-as-built.md` in the design.
 pub mod fetch;
 pub mod format;
+pub mod held;
 pub mod ignored;
 pub mod landing;
 pub mod objects;

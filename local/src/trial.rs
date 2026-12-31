@@ -64,6 +64,13 @@ impl Place {
         use syncia_core::Body as _;
         let mut out = vec![];
         for path in paths {
+            if self.is_virtual(path) {
+                out.push(match self.virtual_file(path.bytes()) {
+                    Err(e) if e.one_file => None,
+                    r => Some(r?.map(|x| x.0.hash)),
+                });
+                continue;
+            }
             let large = self.options.large;
             let body = self.root.read(path.bytes()).and_then(|f| f.map(|f| f.body(large, || true)).transpose());
             let body = match body {

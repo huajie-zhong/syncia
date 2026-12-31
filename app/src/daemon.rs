@@ -123,11 +123,14 @@ pub struct TrialStatus {
     pub clean: Option<u32>,
     /// Files that differed in the last one, and Syncia did not know it.
     pub differ: Vec<String>,
+    /// There are repositories in it, so it takes longer.
+    #[serde(default)]
+    pub git: bool,
 }
 impl TrialStatus {
-    fn new(which: Trial, report: Option<syncia_local::Report>) -> Self {
+    fn new(which: Trial, report: Option<syncia_local::Report>, git: bool) -> Self {
         let differ = report.iter().flat_map(|r| &r.differ).map(|p| String::from_utf8_lossy(p.bytes()).into()).collect();
-        TrialStatus { which, clean: report.map(|r| r.clean), differ }
+        TrialStatus { which, clean: report.map(|r| r.clean), differ, git }
     }
 }
 /// A file that was saved, for people.
@@ -231,6 +234,9 @@ fn run_until(home: &Path, port: Option<u16>) -> io::Result<()> {
                         continue;
                     }
                     Route::Name(name) => {
+                        for room in rooms.iter() {
+                            let _ = room.to.send(Do::Event(Event::Called(name.clone())));
+                        }
                         let mut other = lock(&other);
                         if other.as_ref() != Some(&name) {
                             if let Err(e) = config::save_other(&beside, &name) {
@@ -451,11 +457,11 @@ fn status(rooms: &[Room]) -> Vec<(FolderStatus, Old)> {
             done: f.done(),
             error: f.error.clone(),
             questions: f.questions().iter().map(Shown::new).collect(),
-            denied: f.denied().iter().map(|p| String::from_utf8_lossy(p.bytes()).into()).collect(),
-            trial: trial.map(|which| TrialStatus::new(which, f.last_report())),
+            denied: f.denied_now(),
+            trial: trial.map(|which| TrialStatus::new(which, f.last_report(), f.has_repos())),
         }, f.old.clone()));
         // A long answer means that it is busy.
-        status.unwrap_or_else(|| (FolderStatus { name: room.config.name.clone(), root: room.config.root.clone(), here: State { busy: true, ..State::default() }, trial: trial.map(|which| TrialStatus::new(which, None)), ..FolderStatus::default() }, Old::default()))
+        status.unwrap_or_else(|| (FolderStatus { name: room.config.name.clone(), root: room.config.root.clone(), here: State { busy: true, ..State::default() }, trial: trial.map(|which| TrialStatus::new(which, None, false)), ..FolderStatus::default() }, Old::default()))
     });
     folders.collect()
 }

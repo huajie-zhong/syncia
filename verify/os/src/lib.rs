@@ -46,3 +46,7 @@ pub fn boot() -> std::io::Result<Vec<u8>> { kernel::call("boot", |c, _| Ok(c.boo
 pub fn random(bytes: &mut [u8]) -> std::io::Result<()> { for b in bytes { *b = kernel::random() as u8 } Ok(()) }
 /// The other thread of the program: `turn` after every `wait`, until it says no.
 pub fn background(_wait: impl FnMut() + 'static, turn: impl FnMut() -> bool + 'static) -> std::io::Result<()> { kernel::background(turn); Ok(()) }
+/// Whatever runs git here ends its commands within one step.
+pub fn git_commands(_: &std::path::Path) -> Vec<u32> {
+    vec![]
+}
