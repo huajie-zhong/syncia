@@ -372,6 +372,8 @@ impl Now {
                 if self.judge.down[l] { return Err(Code::NoEntry) } // not in the second in which Syncia repairs after a power cut: it says that its records are damaged
                 if computer(l, |c, _| c.find(TOP, AWAY.as_bytes(), true).is_ok()) { return Err(Code::NoEntry) } // it would take the other folder for the right one, and copy everything into it
                 let (_, before) = left_on(l);
+                // A repository that Syncia takes away just now is in pieces there until the next batch.
+                if computer(l, |c, _| files_if(c, BESIDE, |p| p.starts_with("work/")).keys().any(|p| p.ends_with(".old") || p.ends_with(".journal"))) { self.judge.apart(l) }
                 computer(l, |c, now| { let mut left = vec![c.find(TOP, BESIDE.as_bytes(), true)?]; let mut dirs = vec![]; while let Some(d) = left.pop() { dirs.push(d); let all: Vec<(Vec<u8>, u64)> = c.dir(d)?.iter().map(|x| (x.0.clone(), *x.1)).collect(); for (name, n) in all { if c.dir(n).is_ok() { left.push(n) } else { let _ = c.remove(d, &name, false, now); } } } for d in dirs.into_iter().rev() { if let Some((a, name)) = c.parent(d) { let _ = c.remove(a, &name, true, now); } } Ok(()) })?;
                 let (own, left) = left_on(l);
                 let here = computer(l, |c, _| files(c, ROOT));

@@ -184,6 +184,8 @@ impl Judge {
             if before.contains(t) && !left.contains(t) { v.gone = true }
         }
     }
+    /// What is in repositories on `l` may be in pieces there.
+    pub fn apart(&mut self, l: usize) { for (i, v) in self.all.iter().enumerate() { if v.path.contains("/.git") { self.replaced[l].insert(i); } } }
     /// A person wants old versions deleted on `l`: these. `here`: which of them are then nowhere on `l`, and `all`: nor on the other laptop.
     pub fn delete(&mut self, l: usize, files: &Files, these: &BTreeSet<String>, here: &BTreeSet<String>, all: &BTreeSet<String>) {
         for (i, v) in self.all.iter_mut().enumerate() {

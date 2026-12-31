@@ -486,6 +486,8 @@ impl Command {
                 }
                 Do::Drop(b) => { let name = format!("refs/heads/{b}"); if Some(&name) == branch.as_ref() { return Err("it is open".into()) } let old = refs.get(&name).ok_or("no such branch")?; steps.push(Step::Point(name, Some(old.clone()), None)); return Ok((steps, index.clone(), index, None)) }
                 Do::Pack => {
+                    // Git leaves out a name whose file is damaged.
+                    let refs: BTreeMap<String, String> = refs.into_iter().filter(|r| parse(&r.1).is_some()).collect();
                     let mut all = BTreeMap::new();
                     for id in refs.values().filter_map(|t| parse(t)).chain(tip).flat_map(|t| r.before(t)) { let o = r.object(&id).ok_or("a commit is damaged")?; all.insert(id, o); fn trees(r: &Repo, id: Id, all: &mut BTreeMap<Id, Object>) -> Option<()> { let o = r.object(&id)?; let mut rest = &o.1[..]; if o.0 == "tree" { while !rest.is_empty() { let end = rest.iter().position(|b| *b == 0)?; trees(r, rest[end + 1..end + 21].try_into().unwrap(), all)?; rest = &rest[end + 21..] } } all.insert(id, o); Some(()) } trees(&r, r.commit(&id).unwrap().0, &mut all).ok_or("an object is damaged")? }
                     for e in index.values() { all.insert(e.1, r.object(&e.1).ok_or("a file is damaged")?); }

@@ -234,7 +234,7 @@ impl Place {
         Ok(())
     }
     /// The commit of this branch when both had it open and agreed.
-    fn agreed_tip(&self, dir: &[u8], head: &[u8]) -> Result<Option<Oid>> {
+    pub(super) fn agreed_tip(&self, dir: &[u8], head: &[u8]) -> Result<Option<Oid>> {
         Ok(self.records.meta(&agreed(dir))?.and_then(|b| postcard::from_bytes::<BTreeMap<Vec<u8>, Oid>>(&b).ok()).and_then(|all| all.get(head).copied()))
     }
     /// Both have this checkout: which commit was open when they agreed last?

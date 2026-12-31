@@ -294,6 +294,7 @@ impl Place {
                 continue;
             }
             if let (Some((_, Item::Ref(_))), Some(_), Some(Some(hash))) = (item(path.bytes()), row.seen, row.agreed) {
+                let hash = self.moved_on(path.bytes())?.unwrap_or(hash);
                 settled.push((path, Row { seen: Some(Seen { sig: None, hash }), agreed: Some(Some(hash)), ..Row::default() }))
             }
         }

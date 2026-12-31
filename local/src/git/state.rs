@@ -275,9 +275,19 @@ impl Place {
             let row = self.records.row(&Path::new(path))?;
             // A deletion may have arrived there already, so that is told to the end: until both have this branch open.
             let both = || Ok::<_, Error>(!self.records.row(&Path::new(&join(item(path).unwrap().0, b".git")))?.open());
-            return Ok(row.odd() || row.changed() && (row.here().is_some() || both()?));
+            return Ok(row.odd() || row.changed() && (row.here().is_some() || both()?) || self.moved_on(path)?.is_some());
         }
         Ok(true)
+    }
+    /// What both have of the open branch, if they agreed about its repository since they did about the branch by itself.
+    pub(crate) fn moved_on(&self, path: &[u8]) -> Result<Option<Hash>> {
+        let Some((dir, Item::Ref(name))) = item(path) else { return Ok(None) };
+        let known = self.records.row(&Path::new(path))?.agreed.flatten();
+        if known.is_none() || !self.covered(path) || self.splits.contains_key(dir) || self.records.row(&Path::new(&join(dir, b".git")))?.open() {
+            return Ok(None);
+        }
+        let tip = self.agreed_tip(dir, &[b"ref: ", &name[..]].concat())?;
+        Ok(tip.map(|id| Body::new(Kind::File, format!("{id}\n").into_bytes()).hash()).filter(|h| Some(*h) != known))
     }
     /// It belongs to a repository that both have again. Then it counts as new, and the laptop that has it sends it.
     pub(crate) fn together(&self, path: &[u8]) -> Result<bool> {
