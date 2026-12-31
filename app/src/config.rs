@@ -1,5 +1,5 @@
 //! What Syncia remembers besides the folders: `config.json` in its own folder.
-use crate::{link::Key, setup};
+use crate::{folder::Trial, link::Key, setup};
 use std::{fs, io, net::SocketAddr, path::{Path, PathBuf}, time::{Duration, Instant}};
 use syncia_core::{Id, Side};
 
@@ -43,12 +43,23 @@ pub struct FolderConfig {
     pub name: String,
     pub root: PathBuf,
     pub side: PathBuf,
+    /// `None`: it is synced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<Trial>,
 }
 impl FolderConfig {
     /// The first common checkpoint of a folder. Both laptops compute the same.
     pub fn first(&self, key: &Key) -> Id {
-        let hash = blake3::keyed_hash(key, format!("first {}", self.name).as_bytes());
+        let hash = blake3::keyed_hash(key, format!("first {}{}", self.name, if self.trial.is_some() { "\n" } else { "" }).as_bytes());
         Id(u128::from_be_bytes(hash.as_bytes()[..16].try_into().unwrap()))
+    }
+    /// For the other laptop: what must fit there. No name has a line break.
+    pub fn wire(&self) -> String {
+        match self.trial {
+            None => self.name.clone(),
+            Some(Trial::Real) => format!("{}\nreal", self.name),
+            Some(Trial::Copy) => format!("{}\ncopy", self.name),
+        }
     }
 }
 

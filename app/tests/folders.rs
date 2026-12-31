@@ -20,6 +20,8 @@ struct World {
     up: bool,
     wire: VecDeque<(usize, Vec<u8>)>,
     sent: usize,
+    /// What the real folder of a trial says about the file `0/0`: as if Syncia had missed a change.
+    lie: Option<Option<syncia_core::Version>>,
 }
 fn folder(root: &File, l: usize, large: u64) -> Folder {
     let options = Options { packs: 1 << 20, large, patience: Duration::from_millis(100), pads: 2, log: 1 << 16, ..Options::default() };
@@ -27,17 +29,25 @@ fn folder(root: &File, l: usize, large: u64) -> Folder {
 }
 impl World {
     fn new(large: u64) -> Self {
+        Self::with(large, [None; 2])
+    }
+    fn with(large: u64, trial: [Option<Trial>; 2]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let roots = ["valeria", "aria"].map(|n| dir.path().join(n));
         for r in &roots {
             fs::create_dir(r).unwrap();
             Place::open(r, &r.with_extension("side"), Options { packs: 1 << 20, ..Options::default() }).unwrap().pair(syncia_core::Id(1)).unwrap()
         }
-        let folders = [folder(&roots[0], 0, large), folder(&roots[1], 1, large)];
-        World { _dir: dir, roots, folders, now: Time::ZERO, link: 0, up: false, wire: VecDeque::new(), sent: 0 }
+        let folders = [0, 1].map(|l| folder(&roots[l], l, large).trial(trial[l]));
+        World { _dir: dir, roots, folders, now: Time::ZERO, link: 0, up: false, wire: VecDeque::new(), sent: 0, lie: None }
     }
     fn step(&mut self, l: usize, event: Event) {
-        for talk in self.folders[l].step(self.now, event) {
+        for mut talk in self.folders[l].step(self.now, event) {
+            if let Talk::Files(_, files, _) = &mut talk {
+                for (path, what) in files.iter_mut().filter(|f| self.lie.is_some() && f.0.bytes() == b"0/0") {
+                    *what = self.lie.unwrap_or_else(|| panic!("{path:?}"))
+                }
+            }
             if self.up {
                 self.sent += 1;
                 self.wire.push_back((1 - l, postcard::to_stdvec(&talk).unwrap()))
@@ -386,5 +396,111 @@ fn drive() {
             assert_eq!(texts(&w.roots[0]).len(), 6 + early as usize);
             run(&["umount", "-l", &text(&place)])
         }
+    }
+}
+
+/// Everything about the files and folders that a change would change.
+#[cfg(unix)]
+fn exactly(root: &File) -> BTreeMap<PathBuf, Vec<i64>> {
+    use std::os::unix::fs::MetadataExt;
+    let mut out = BTreeMap::new();
+    let mut left = vec![root.to_path_buf()];
+    while let Some(at) = left.pop() {
+        let m = fs::symlink_metadata(&at).unwrap();
+        out.insert(at.clone(), vec![m.ino() as i64, m.size() as i64, m.mode() as i64, m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()]);
+        if m.is_dir() {
+            left.extend(fs::read_dir(&at).unwrap().map(|e| e.unwrap().path()))
+        }
+    }
+    out
+}
+const TRIAL: [Option<Trial>; 2] = [Some(Trial::Real), Some(Trial::Copy)];
+
+/// The copy follows the real folder, and nobody ever touches that one, whatever happens to the copy.
+#[test]
+#[cfg(unix)]
+fn trial_only_reads() {
+    for seed in 0..12 {
+        let mut w = World::with(1 << 12, TRIAL);
+        let mut dice = Dice(seed);
+        let names = ["a", "b/c", "b/d", "e/f/g", "e/f"];
+        for i in 0..80 {
+            let path = names[dice.roll(5) as usize];
+            // More often the real one.
+            let l = (dice.roll(4) == 0) as usize;
+            let at = w.roots[l].join(path);
+            match dice.roll(10) {
+                0..4 => {
+                    if at.parent().unwrap().is_dir() || fs::create_dir_all(at.parent().unwrap()).is_ok() {
+                        let _ = fs::write(&at, format!("{seed}.{i}{}", if dice.roll(6) == 0 { ".".repeat(300_000) } else { String::new() }));
+                    }
+                }
+                4 => drop(fs::remove_file(&at)),
+                5 => drop(fs::remove_dir_all(w.roots[l].join(["b", "e"][dice.roll(2) as usize]))),
+                6 => w.connect(!w.up),
+                7 => {
+                    let keep = if dice.roll(2) == 0 { Keep::Mine } else { Keep::Theirs };
+                    let before = exactly(&w.roots[0]);
+                    w.answer(l, keep);
+                    assert_eq!(exactly(&w.roots[0]), before)
+                }
+                _ => {}
+            }
+            let before = exactly(&w.roots[0]);
+            w.step(l, Event::Changed);
+            if dice.roll(3) == 0 { w.deliver(dice.roll(9)) } else { w.wait(Duration::from_secs(dice.roll(90))) }
+            assert_eq!(exactly(&w.roots[0]), before, "seed {seed}, step {i}")
+        }
+        if !w.up {
+            w.connect(true)
+        }
+        let before = exactly(&w.roots[0]);
+        // The copy starts anew: then it has what the real one has.
+        fs::remove_dir_all(w.roots[1].with_extension("side")).unwrap();
+        fs::remove_dir_all(&w.roots[1]).unwrap();
+        fs::create_dir(&w.roots[1]).unwrap();
+        w.connect(false);
+        w.folders[1] = folder(&w.roots[1], 1, 1 << 12).trial(TRIAL[1]);
+        w.connect(true);
+        for _ in 0..4 {
+            w.wait(Duration::from_secs(400));
+            w.answer(1, Keep::Theirs)
+        }
+        w.wait(Duration::from_secs(400));
+        assert_eq!(w.files(0), w.files(1), "seed {seed}: {:?} {:?}", w.folders[1].state(), w.folders[1].denied());
+        assert_eq!(exactly(&w.roots[0]), before)
+    }
+}
+
+/// Once all is copied, both folders are read and compared. What differs without a reason is named on both laptops.
+#[test]
+fn trial_compares() {
+    for wrong in 0..5 {
+        let mut w = World::with(1 << 20, TRIAL);
+        w.lie = [None, Some(Some(Some(syncia_core::Hash([7; 32])))), Some(Some(None)), Some(None), None][wrong];
+        for i in 0..1200 {
+            let at = w.roots[0].join(format!("{}/{i}", i % 7));
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, format!("{i}")).unwrap()
+        }
+        w.connect(true);
+        while !w.wire.iter().any(|m| matches!(postcard::from_bytes(&m.1).unwrap(), Talk::AskFiles(_))) {
+            if w.wire.is_empty() { w.wait(Duration::from_secs(1)) } else { w.deliver(1) }
+        }
+        assert_eq!(w.files(1).len(), 1200);
+        if wrong == 4 {
+            fs::write(w.roots[0].join("0/14"), "this comes a moment later").unwrap();
+            fs::remove_file(w.roots[1].join("0/7")).unwrap() // and this is known
+        }
+        w.wait(Duration::from_secs(300));
+        let reports = [0, 1].map(|l| w.folders[l].last_report().unwrap());
+        assert_eq!(reports[0], reports[1]);
+        let differ: Vec<_> = reports[0].differ.iter().map(|p| String::from_utf8_lossy(p.bytes()).into_owned()).collect();
+        assert_eq!((reports[0].clean, differ), if matches!(wrong, 1 | 2) { (0, vec!["0/0".to_string()]) } else { (1, vec![]) }, "{wrong}");
+        assert_eq!(reports[0].files, if matches!(wrong, 2 | 3) { 1199 } else { 1200 });
+        // It is not due again, so nothing is said.
+        w.lie = None;
+        w.wait(Duration::from_secs(7200));
+        assert_eq!(w.folders[0].last_report().as_ref(), Some(&reports[0]))
     }
 }

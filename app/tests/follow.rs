@@ -22,7 +22,7 @@ fn follow() {
     for i in 0..2 {
         let (home, top) = (dir.path().join(format!("home{i}")), dir.path().join(format!("laptop{i}")));
         fs::create_dir_all(&home).unwrap();
-        let folder = FolderConfig { name: "a".into(), root: top.join("a"), side: top.join(".syncia/a") };
+        let folder = FolderConfig { name: "a".into(), root: top.join("a"), side: top.join(".syncia/a"), trial: None };
         daemon::prepare(&folder, &[7; 32]).unwrap();
         Config { pair: Some(Pair::new(i == 0, &[7; 32]).unwrap()), folders: vec![folder] }.save(&home).unwrap();
         config::save_address(&home, ([127, 0, 0, 1], ports[1 - i]).into()).unwrap()

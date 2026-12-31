@@ -75,7 +75,7 @@ use Op::*;
 /// Each step happens so many calls of the programs after the one before, or as soon as all is quiet.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(bound(deserialize = "'de: 'static"))]
-pub struct Case { pub windows: [bool; 2], pub steps: Vec<(u32, Op)>, pub seed: u64 }
+pub struct Case { pub windows: [bool; 2], pub steps: Vec<(u32, Op)>, pub seed: u64, /** Laptop 0 has the real folder, and the other one a copy. */ #[serde(default)] pub trial: bool }
 
 pub const START: i64 = 1_800_000_000_000_000_000;
 const AWAY: &str = "home/away";
@@ -118,6 +118,9 @@ struct Now {
     quiet: bool,
     /// It goes on and on.
     endless: bool,
+    /// In a trial: how the real folder looked after people and programs did something last, and whether Syncia changed it.
+    real: Option<u64>,
+    touched: Option<String>,
 }
 type Shared = Rc<RefCell<Now>>;
 
@@ -361,7 +364,19 @@ impl Now {
         }
         Ok(())
     }
+    /// Only people change the real folder. `false`: they just did.
+    fn untouched(&mut self, look: bool) {
+        let Some(was) = self.real else { return };
+        let now = computer(0, |c, _| print(c));
+        if look && now != was && self.touched.is_none() { self.touched = Some(format!("TOUCHED: the real folder of a trial, before call {}", self.calls)) }
+        self.real = Some(now)
+    }
     fn happen(&mut self, op: Op) {
+        self.untouched(true);
+        self.happens(op);
+        self.untouched(false)
+    }
+    fn happens(&mut self, op: Op) {
         self.calm &= matches!(op, Power { .. });
         let r = self.act(&op);
         if self.trace { println!("    @{} {op:?}{}", self.calls, match &r { Ok(()) => String::new(), Err(e) => format!(": {e:?}") }) }
@@ -377,11 +392,24 @@ fn deepest(c: &Computer, top: &str) -> Option<u64> { let mut at = c.find(TOP, to
 
 pub struct Outcome { /** For each call, if asked for. */ pub marks: Vec<(Mark, [u64; 6])>, pub calls: u64, pub seconds: u64, pub log: Vec<(usize, &'static str)>, pub steps: Vec<usize> }
 /// Everything of one case. `Err`: what must never happen.
+/// Everything about the files in the person's folder, and about their folders.
+fn print(c: &Computer) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    let mut left: Vec<u64> = [ROOT, AWAY].iter().filter_map(|t| c.find(TOP, t.as_bytes(), true).ok()).collect();
+    while let Some(id) = left.pop() {
+        let n = c.node(id);
+        (id, n.mode, n.modified, n.changed).hash(&mut h);
+        match &n.what { kernel::What::Dir(d) => { d.hash(&mut h); left.extend(d.values()) } kernel::What::Link(to) => to.hash(&mut h), kernel::What::File(_) => c.bytes(id).hash(&mut h) }
+    }
+    h.finish()
+}
 pub fn run(case: &Case, trace: bool) -> Result<Outcome, String> { play(case, trace, false) }
 pub fn play(case: &Case, trace: bool, marks: bool) -> Result<Outcome, String> {
     kernel::start(&case.windows, case.seed);
     for m in 0..2 { computer(m, |c, now| { dir(c, ROOT, now).unwrap(); if case.seed % 2 == 1 { c.grain = 1 } }); Program::first(m); computer(m, |c, _| { c.settle(); if marks { c.counted = c.find(TOP, ROOT.as_bytes(), true).ok() } }) }
-    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, left_at: 0, n: 0, held: vec![], aside: [""; 2], links: vec![], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false }));
+    let shared: Shared = Rc::new(RefCell::new(Now { judge: Judge::new(case.windows[0]), steps: case.steps.iter().cloned().collect(), left: case.steps.first().map_or(u32::MAX, |s| s.0), calls: 0, left_at: 0, n: 0, held: vec![], aside: [""; 2], links: vec![], waits: vec![], calm: false, fail: [false; 2], kill: [None, None], rest: 0, net: Network::new(trace && *sim_os::TALK), asleep: [None, None], log: vec![], begun: vec![], marks: vec![], turns: 0, trace, quiet: false, endless: false, real: case.trial.then_some(0), touched: None }));
+    shared.borrow_mut().untouched(false);
     let hooked = shared.clone();
     kernel::hook(Some(Rc::new(move |m, name| {
         let mut n = hooked.borrow_mut();
@@ -394,7 +422,8 @@ pub fn play(case: &Case, trace: bool, marks: bool) -> Result<Outcome, String> {
         if n.calls > 200_000 { n.endless = true; return Verdict::Fail(Code::Broken) }
         if std::mem::take(&mut n.fail[m]) { Verdict::Fail(Code::Broken) } else { Verdict::Go }
     })));
-    let mut r = drive(&shared, case.windows, trace);
+    let mut r = drive(&shared, case, trace);
+    { let mut n = shared.borrow_mut(); n.untouched(true); if let Some(e) = n.touched.take() { r = Err(e) } }
     if shared.borrow().endless { r = Err("ENDLESS".into()) }
     kernel::hook(None);
     kernel::stop();
@@ -436,14 +465,14 @@ fn after(l: usize, names: u8, blocks: u8) -> u64 { let mut c = world(|w| w.all[l
 /// The ways in which the power goes in the systematic search.
 pub const CUTS: [(u8, u8); 6] = [(0, 0), (0, 8), (4, 0), (4, 8), (8, 0), (8, 8)];
 
-struct Laptops { /** Parts of large files that were sent, while nothing happens. */ parts: Option<u32>, on: [Option<Program>; 2], said: [Option<String>; 2], failed: [bool; 2], trace: bool, turns: u32, done: bool, /** What was on a laptop before the power went, until Syncia is open there again. */ cut: [Option<BTreeSet<String>>; 2] }
+struct Laptops { trial: bool, /** Parts of large files that were sent, while nothing happens. */ parts: Option<u32>, on: [Option<Program>; 2], said: [Option<String>; 2], failed: [bool; 2], trace: bool, turns: u32, done: bool, /** What was on a laptop before the power went, until Syncia is open there again. */ cut: [Option<BTreeSet<String>>; 2] }
 fn real() -> Duration { Duration::from_nanos((world(|w| w.now) - START) as u64) }
 /// What the clock of this laptop's programs says.
 fn clock(l: usize) -> Duration { Duration::from_nanos((world(|w| w.now - w.all[l].slept) - START) as u64) }
 
 impl Laptops {
     fn step(&mut self, now: &Shared, l: usize, what: What) { now.borrow_mut().turns += 1; if let Some(p) = &mut self.on[l] { let out = p.step(clock(l), what); if let Some(n) = &mut self.parts { *n += out.iter().filter(|t| p.show(&t.1).starts_with("Block(")).count() as u32 } if self.trace && *sim_os::TALK { for t in &out { println!("      {l} says {}", p.show(&t.1)) } } now.borrow_mut().net.say(l, clock(l), out, p.waiting()); let e = p.state().error; if e != self.said[l] { if self.trace { println!("    laptop {l}: {e:?}") } if e.is_some() { self.failed[l] = true } self.said[l] = e } } }
-    fn start(&mut self, now: &Shared, l: usize) { self.on[l] = Some(Program::new(l)); now.borrow_mut().net.start(l, clock(l)) }
+    fn start(&mut self, now: &Shared, l: usize) { self.on[l] = Some(Program::new(l, self.trial)); now.borrow_mut().net.start(l, clock(l)) }
     /// Does whatever can be done now. `false`: nothing.
     fn turn(&mut self, now: &Shared, trace: bool) -> bool {
         for l in 0..2 {
@@ -458,6 +487,7 @@ impl Laptops {
             }
             if let Power { names, blocks, .. } = op {
                 let mut n = now.borrow_mut();
+                n.untouched(true);
                 n.held.retain(|h| h.0 != l);
                 // Syncia cannot see what the cut did to a file that is shut to it.
                 let shut = || -> Vec<String> { computer(l, |c, _| own(c).into_keys().filter(|p| p.match_indices('/').map(|m| m.0).chain([p.len()]).any(|end| c.find(TOP, format!("{}/{}", if c.find(TOP, AWAY.as_bytes(), true).is_ok() { AWAY } else { ROOT }, &p[..end]).as_bytes(), true).is_ok_and(|x| c.node(x).mode == 0))).collect()) };
@@ -474,6 +504,7 @@ impl Laptops {
                     c.off = false;
                     (was, before, own(c))
                 });
+                n.untouched(false);
                 n.judge.unseen(l, behind());
                 n.judge.unseen(l, shut());
                 let (own, left) = left_on(l);
@@ -549,8 +580,33 @@ fn impossible() -> BTreeSet<String> {
     out.extend(all.iter().filter(|p| tops(p).any(|t| names.iter().any(|n| *n != t && n.to_lowercase() == t.to_lowercase()))).cloned());
     out
 }
-fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
-    let mut all = Laptops { parts: None, on: [None, None], said: [None, None], failed: [false; 2], trace, turns: 0, done: false, cut: [None, None] };
+/// The end of a trial. The copy is as the real folder, or it is said why not; and two days later both know of two good comparisons.
+fn trial(now: &Shared, all: &mut Laptops, trace: bool) -> Result<(), String> {
+    let days = |all: &mut Laptops, hours: u64| { now.borrow_mut().calls = 0; all.turns = 0; all.until(now, trace, Duration::from_secs(3600 * hours), real() + Duration::from_secs(3600 * hours)); };
+    days(all, 1);
+    let first = all.on[1].as_ref().and_then(|p| p.state().report).map_or(0, |r| r.time);
+    days(all, 60);
+    if now.borrow().endless { return Ok(()) }
+    let f = [0, 1].map(|l| computer(l, |c, _| files(c, ROOT)));
+    let states: Vec<_> = all.on.iter().flatten().map(|p| p.state()).collect();
+    if trace { println!("  real: {:?}\n  copy: {:?}\n  {states:?}", f[0], f[1]) }
+    let told: BTreeSet<Vec<u8>> = states.iter().flat_map(|s| s.questions.iter().chain(&s.denied).chain(s.report.iter().flat_map(|r| &r.differ))).cloned().collect();
+    let (odd, lists) = (impossible(), now.borrow().judge.lists.clone());
+    let all_paths: BTreeSet<&String> = f[0].keys().chain(f[1].keys()).collect();
+    for p in all_paths { if f[0].get(p) != f[1].get(p) && !odd.contains(p) && !lists.iter().any(|line| crate::judge::hides(line, p)) && !told.iter().any(|t| p.as_bytes().starts_with(t) || t.starts_with(p.as_bytes())) { return Err(format!("SILENT: {p} is {:?}, and in the copy {:?}, and nobody says so", f[0].get(p), f[1].get(p))) } }
+    match (&states[0].report, &states[1].report) {
+        (Some(a), Some(b)) if a == b && a.time > first && (!a.differ.is_empty() || a.clean > 0) => {}
+        (a, b) => return Err(format!("REPORT: {a:?} and {b:?}, the first at {first}")),
+    }
+    // Syncia missed something, and it was a lie to say that all is well. Only a power cut is a reason: what it damages in the real folder
+    // is not Syncia's to flush, nor to repair.
+    if now.borrow().judge.went[0] { return Ok(()) }
+    if let Some(p) = states[1].report.as_ref().and_then(|r| r.differ.first()) { return Err(format!("MISSED: {:?}", String::from_utf8_lossy(p))) }
+    Ok(())
+}
+fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
+    let windows = case.windows;
+    let mut all = Laptops { trial: case.trial, parts: None, on: [None, None], said: [None, None], failed: [false; 2], trace, turns: 0, done: false, cut: [None, None] };
 
     // What a person does while all is quiet comes one after the other.
     while !now.borrow().endless {
@@ -579,12 +635,15 @@ fn drive(now: &Shared, windows: [bool; 2], trace: bool) -> Result<(), String> {
         n.fail = [false; 2];
         n.asleep = [None, None];
         late = !n.held.is_empty();
-        for l in 0..2 { while n.held.iter().any(|h| h.0 == l) { n.happen(Close { l }) } n.happen(Room { l }); computer(l, |c, now| { let shut: Vec<u64> = c.nodes.iter().filter(|x| x.1.mode == 0).map(|x| *x.0).collect(); for s in shut { let m = if c.dir(s).is_ok() { 0o755 } else { 0o644 }; c.own(s, true, now); c.rights(s, m, now).unwrap() } }); n.happen(Front { l }); n.happen(Back { l }); n.happen(Tell { l }); }
+        n.untouched(true);
+        for l in 0..2 { while n.held.iter().any(|h| h.0 == l) { n.happen(Close { l }) } n.happen(Room { l }); computer(l, |c, now| { let shut: Vec<u64> = c.nodes.iter().filter(|x| x.1.mode == 0).map(|x| *x.0).collect(); for s in shut { let m = if c.dir(s).is_ok() { 0o755 } else { 0o644 }; c.own(s, true, now); c.rights(s, m, now).unwrap() } }); n.untouched(false); n.happen(Front { l }); n.happen(Back { l }); n.happen(Tell { l }); }
+        n.untouched(false);
         for op in std::mem::take(&mut n.waits) { n.happen(op) }
         // A firewall and a slow network may stay as they are.
         let mut w = n.net.wires.borrow_mut();
         (w.awake, w.down, w.mute) = ([true; 2], false, false)
     }
+    if case.trial { return trial(now, &mut all, trace) }
     let end = real() + Duration::from_secs(1800);
     let ready = |all: &Laptops| { let questions: Vec<Vec<u8>> = all.on.iter().flatten().flat_map(|p| p.state().questions).collect(); all.on.iter().flatten().all(|p| { let s = p.state(); s.denied.iter().all(|d| s.questions.iter().chain(&questions).any(|q| q.starts_with(d) || d.starts_with(q))) && (s.done || !s.questions.is_empty() && (s.waits == 0 || all.on.iter().flatten().any(|p| !p.state().denied.is_empty()) || s.questions.iter().any(|q| q == LIST.as_bytes()))) }) };
     while !all.until(now, trace, Duration::from_secs(100), end) || !ready(&all) { if now.borrow().endless { return Ok(()) } if real() > end { if !impossible().is_empty() { break } let why: Vec<_> = all.on.iter().flatten().map(|p| p.state()).map(|s| (s.done, s.questions.len(), s.denied.len(), s.error)).collect(); return Err(format!("NEVER DONE: (done, questions, denied, error) {why:?}")) } }

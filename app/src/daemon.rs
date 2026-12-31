@@ -2,7 +2,7 @@
 use crate::{
     compare::{self, Compared},
     config::{self, private, Config, FolderConfig},
-    folder::{Event, Folder, Question, State, Time},
+    folder::{Event, Folder, Question, State, Time, Trial},
     hub::{Class, Line, LinkEvent, Route, Routes},
     link::{self, Link, PORT},
 };
@@ -102,6 +102,23 @@ pub struct FolderStatus {
     pub questions: Vec<Shown>,
     /// Files that are locked or belong to somebody else.
     pub denied: Vec<String>,
+    /// It is not synced for real.
+    #[serde(default)]
+    pub trial: Option<TrialStatus>,
+}
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct TrialStatus {
+    pub which: Trial,
+    /// So many comparisons in a row found no difference. `None`: there was none yet.
+    pub clean: Option<u32>,
+    /// Files that differed in the last one, and Syncia did not know it.
+    pub differ: Vec<String>,
+}
+impl TrialStatus {
+    fn new(which: Trial, report: Option<syncia_local::Report>) -> Self {
+        let differ = report.iter().flat_map(|r| &r.differ).map(|p| String::from_utf8_lossy(p.bytes()).into()).collect();
+        TrialStatus { which, clean: report.map(|r| r.clean), differ }
+    }
 }
 /// A file that was saved, for people.
 #[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
@@ -176,7 +193,7 @@ fn run_until(home: &Path, port: Option<u16>) -> io::Result<()> {
 
     let on = {
         let (rooms, link, current, home, bell, other) = (rooms.clone(), link.clone(), current.clone(), Arc::new(home.to_path_buf()), bell.clone(), other.clone());
-        let routes = Mutex::new(Routes::new(rooms.iter().map(|r| r.config.name.clone()).collect(), config::name()));
+        let routes = Mutex::new(Routes::new(rooms.iter().map(|r| r.config.wire()).collect(), config::name()));
         let mut at = address;
         let beside = home.clone();
         let address = Mutex::new(move |new| {
@@ -260,9 +277,9 @@ fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, li
             Box::new(move || drop(to.send(Do::Event(Event::Changed)))) as Box<dyn Fn() + Send>
         }
     };
-    let (root, side) = (config.root.clone(), config.side.clone());
+    let (root, side, trial) = (config.root.clone(), config.side.clone(), config.trial);
     let work = move || {
-        let mut folder = Folder::new(root, side, me, Options::default(), told);
+        let mut folder = Folder::new(root, side, me, Options::default(), told).trial(trial);
         let mut line = Line::default();
         loop {
             let now = |i: Instant| i.duration_since(start) as Time;
@@ -402,7 +419,7 @@ fn ask_room<T: Send + 'static>(room: &Room, f: impl FnOnce(&mut Folder) -> T + S
 }
 fn status(rooms: &[Room]) -> Vec<FolderStatus> {
     let folders = rooms.iter().map(|room| {
-        let (name, root) = (room.config.name.clone(), room.config.root.clone());
+        let (name, root, trial) = (room.config.name.clone(), room.config.root.clone(), room.config.trial);
         let status = ask_room(room, move |f| FolderStatus {
             name,
             root,
@@ -413,9 +430,10 @@ fn status(rooms: &[Room]) -> Vec<FolderStatus> {
             error: f.error.clone(),
             questions: f.questions().iter().map(Shown::new).collect(),
             denied: f.denied().iter().map(|p| String::from_utf8_lossy(p.bytes()).into()).collect(),
+            trial: trial.map(|which| TrialStatus::new(which, f.last_report())),
         });
         // A long answer means that it is busy.
-        status.unwrap_or_else(|| FolderStatus { name: room.config.name.clone(), root: room.config.root.clone(), here: State { busy: true, ..State::default() }, ..FolderStatus::default() })
+        status.unwrap_or_else(|| FolderStatus { name: room.config.name.clone(), root: room.config.root.clone(), here: State { busy: true, ..State::default() }, trial: trial.map(|which| TrialStatus::new(which, None)), ..FolderStatus::default() })
     });
     folders.collect()
 }
@@ -424,7 +442,8 @@ impl Known {
         let folders = status(&self.rooms);
         let connected = lock(&self.current).is_some();
         let mut same = lock(&self.same);
-        let now = connected && !folders.is_empty() && folders.iter().all(|f| f.done && f.error.is_none());
+        let mut live = folders.iter().filter(|f| f.trial.is_none()).peekable();
+        let now = connected && live.peek().is_some() && live.all(|f| f.done && f.error.is_none());
         if now {
             same[0] = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok().map(|t| t.as_secs())
         }

@@ -2,9 +2,10 @@ use std::{io, net::SocketAddr, process::ExitCode, time::{Duration, Instant}};
 use syncia::{
     config::{self, Config, FolderConfig, Pair},
     daemon::{self, Ask, Status},
+    folder::Trial,
     link::PORT,
     pair as pairing,
-    say::{code, questions, which},
+    say::{self, code, questions, which},
     setup,
 };
 
@@ -13,14 +14,15 @@ syncia setup [undo]            once on Windows: firewall and start at logon
 syncia pair                    show a code for the other laptop
 syncia pair <code> [address]   type that code here
 syncia add <name> <folder>     sync this folder with the one of the same name on the other laptop
-syncia remove <name>           stop syncing it; no file is touched
+syncia try <name> <folder>     a trial: a folder with files is only read, and an empty one gets a copy of it
+syncia remove <name>           stop syncing or trying it; no file is touched
 syncia start                   sync until `syncia stop`; `syncia run` does it in this console
 syncia status [--json]
 syncia now                     sync everything now, and say when it is safe to switch
 syncia answer <number> here|there   which version of a file to keep; the other one goes to history
 syncia stop
 
-`status` and `now` end with 0: safe to switch, 11: syncing, 12: not connected, 13: a question waits for you, 1: error.";
+`status` and `now` end with 0: safe to switch, 11: syncing, 12: not connected, 13: a question waits for you, 14: there is only a trial, 1: error.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -94,7 +96,7 @@ fn command(args: &[&str]) -> io::Result<u8> {
         ["at", at] => {
             config::save_address(&home, address(at)?)?
         }
-        ["add", name, folder] => {
+        [what @ ("add" | "try"), name, folder] => {
             let Some(pair) = &config.pair else { return error("first `syncia pair`") };
             if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || "-_ .".contains(c)) || name.starts_with('.') {
                 return error("a name has letters, digits, spaces, dots, - and _");
@@ -104,9 +106,20 @@ fn command(args: &[&str]) -> io::Result<u8> {
                 return error(format!("`{}` is {} already", old.name, old.root.display()));
             }
             let Some(parent) = root.parent() else { return error("a whole disk cannot be synced") };
-            let new = FolderConfig { name: name.to_string(), side: parent.join(".syncia").join(name), root };
+            // A folder with files in it never becomes a copy, so nothing can go wrong by naming the wrong one.
+            let trial = (*what == "try").then(|| if setup::empty(&root) { Trial::Copy } else { Trial::Real });
+            // A new start after the trial: what was learned there is about a copy.
+            let beside = parent.join(".syncia");
+            let side = if trial.is_some() { beside.join(".trial").join(name) } else { beside.join(name) };
+            setup::apart_from_syncthing(&root, &beside, trial)?;
+            let new = FolderConfig { name: name.to_string(), side, root, trial };
             daemon::prepare(&new, &pair.key()?)?;
-            println!("{} is synced with `{name}` on the other laptop, once it has a folder with this name.", new.root.display());
+            let root = new.root.display();
+            match trial {
+                None => println!("{root} is synced with `{name}` on the other laptop, once it has a folder with this name."),
+                Some(Trial::Real) => println!("A trial: {root} is only read, and nothing in it is changed. On the other laptop: syncia try {name} <a new folder>"),
+                Some(Trial::Copy) => println!("A trial: {root} gets a copy of the folder that the other laptop names with: syncia try {name} <its folder>"),
+            }
             config.folders.push(new);
             config.save(&home)?;
             restart(&running()?)
@@ -176,6 +189,7 @@ fn show(status: &Status) -> u8 {
     let code = code(status);
     println!("{}", ["Safe to switch.", "Something is wrong."].get(code as usize).copied().unwrap_or(match code {
         11 => "Syncing.",
+        14 => "Only a trial: nothing is synced for real.",
         12 => "Not connected with the other laptop.",
         _ => "Waiting for you.",
     }));
@@ -192,6 +206,12 @@ fn show(status: &Status) -> u8 {
             }
         }
         println!("{line}");
+        if let Some(t) = &f.trial {
+            println!("    {}", say::trial(t, f.shared));
+            for path in &t.differ {
+                println!("    differs: {path}")
+            }
+        }
         for path in &f.denied {
             println!("    cannot be synced now: {path}")
         }

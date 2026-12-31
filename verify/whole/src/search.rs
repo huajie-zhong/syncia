@@ -65,7 +65,14 @@ pub fn random(seed: u64) -> Case {
     let bad = d.roll(4);
     let (mut steps, mut last) = (vec![], None);
     for _ in 0..n { let op = if d.roll(10) < bad * 2 { trouble(&mut d) } else { edit(&mut d, last) }; if let Save { l, p, .. } | Delete { l, p } | Open { l, p, .. } = op { last = Some((l, p)) } steps.push((when(&mut d), op)) }
-    Case { windows, steps, seed: d.roll(1 << 20) }
+    Case { windows, steps, seed: d.roll(1 << 20), trial: false }
+}
+/// The same with a trial. Most things happen in the real folder.
+pub fn trial(seed: u64) -> Case {
+    let mut case = random(seed);
+    let mut d = Dice(!seed);
+    for (_, op) in &mut case.steps { if let Save { l, .. } | List { l, .. } | Delete { l, .. } | Move { l, .. } | DeleteDir { l, .. } | Point { l, .. } | Runnable { l, .. } | Foreign { l, .. } = op { if d.roll(5) > 0 { *l = 0 } } }
+    Case { trial: true, ..case }
 }
 /// Small stories, with nothing that goes wrong.
 fn stories() -> Vec<Vec<(u32, Op)>> {
@@ -96,7 +103,7 @@ fn stories() -> Vec<Vec<(u32, Op)>> {
 pub fn every(others: bool, seed: u64) -> (Vec<Case>, Vec<(usize, Case)>) {
     let (mut out, mut left) = (vec![], vec![]);
     for steps in stories() { for windows in [[false, false], [true, true]] {
-        let case = Case { windows, steps: steps.clone(), seed };
+        let case = Case { windows, steps: steps.clone(), seed, trial: false };
         out.push(case.clone());
         let (p, dir) = steps.iter().rev().find_map(|s| match s.1 { Save { p, .. } | Delete { p, .. } | Open { p, .. } => Some(p), _ => None }).map_or(("a", "d"), |p| (p, if p.contains('/') { "d" } else { p }));
         let Ok(o) = play(&case, false, true) else { continue };

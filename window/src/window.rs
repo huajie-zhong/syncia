@@ -602,13 +602,13 @@ fn connect(ui: &MainWindow, app: &Arc<App>) {
         ui.set_new_root(at.to_string_lossy().as_ref().into())
     });
     let a = app.clone();
-    ui.on_add(move |name, root| {
+    ui.on_add(move |name, root, trial| {
         a.work("Looking at this folder", move |a| {
             // The command would make a folder that is not there. In a window that is more likely a mistake in typing.
             if !Path::new(root.as_str()).is_dir() {
                 return Err(io::Error::other(format!("There is no folder {root}")));
             }
-            run::syncia(&["add", name.trim(), &root])?;
+            run::syncia(&[if trial { "try" } else { "add" }, name.trim(), &root])?;
             run::restart(&a.home)
         }, |ui, _| {
             ui.set_new_name("".into());

@@ -293,6 +293,15 @@ const NAMES: u16 = u16::MAX;
 /// What people call the laptop. An older Syncia has no folder with this number, and does not listen.
 const NAME: u16 = u16::MAX - 1;
 
+/// What a folder that goes with this one is called. The real folder of a trial goes only with the copy, and never with one
+/// that is synced for real.
+fn partner(name: &str) -> String {
+    match name.split_once('\n') {
+        Some((name, "real")) => format!("{name}\ncopy"),
+        Some((name, _)) => format!("{name}\nreal"),
+        None => name.into(),
+    }
+}
 /// Which folder of this laptop is which one of the other: they have the same name.
 pub struct Routes {
     me: String,
@@ -336,7 +345,7 @@ impl Routes {
             }
             LinkEvent::Message(NAMES, bytes) => {
                 let (Ok(theirs), Some(link)) = (postcard::from_bytes::<Vec<String>>(&bytes), self.current) else { return vec![] };
-                self.numbers = theirs.iter().enumerate().filter_map(|(there, name)| Some((there as u16, self.names.iter().position(|n| n == name)?))).collect();
+                self.numbers = theirs.iter().enumerate().filter_map(|(there, name)| Some((there as u16, self.names.iter().position(|n| *n == partner(name))?))).collect();
                 self.numbers.values().map(|here| Route::Up(*here, link)).collect()
             }
             LinkEvent::Message(there, bytes) => self.numbers.get(&there).map(|here| Route::Talk(*here, bytes)).into_iter().collect(),

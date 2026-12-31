@@ -7,7 +7,7 @@ mistakes.py check: only whether each mistake can still be put into the code as i
 import os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
 TOP = pathlib.Path(__file__).resolve().parents[2]
-PLACE, FOLDER, LARGE = "local/src/place.rs", "app/src/folder.rs", "local/src/large.rs"
+PLACE, FOLDER, LARGE, TRIAL = "local/src/place.rs", "app/src/folder.rs", "local/src/large.rs", "app/src/folder/trial.rs"
 # Name, how it was found the first time, and in which file what stands instead of what.
 ALL = [
     ("folder-gone", "by accident: the deletion of the whole folder was sent", [(PLACE, "            Ok(id) if id == self.id => Ok(()),", "            _ => Ok(()),")]),
@@ -40,7 +40,7 @@ ALL = [
     ("rounds-while-in-use", "simulator", [(FOLDER, "!place.untold(None).is_empty() || place.open_rows() != self.left;", "news(place) || place.open_rows() != self.left;")]),
     ("unread-after-cut", "simulator", [(PLACE, "if let (true, At::Live(path), Err(e)) = (self.crashed, at, &r)", "if let (true, At::Live(path), Err(e)) = (false, at, &r)")]),
     ("closed-then-cut", "simulator", [(PLACE, "            self.root.also(path.bytes())\n", "            let _ = path;\n")]),
-    ("killed-then-cut", "simulator, a random run on GitHub: `every` had no second fault yet", [(PLACE, "            self.root.also(item.path.bytes());\n            self.side.also(format!(\"work/{no}/{i}.old\").as_bytes())\n", "            let _ = (i, item);\n")]),
+    ("killed-then-cut", "simulator, a random run on GitHub: `every` had no second fault yet", [(PLACE, "            if !self.options.read_only {\n                self.root.also(item.path.bytes())\n            }\n            self.side.also(format!(\"work/{no}/{i}.old\").as_bytes())\n", "            let _ = (i, item);\n")]),
     ("unclear-error", "two real Windows machines: the folder is gone, and Syncia only shows what the system said", [(FOLDER, "place.still_there().err().or(error)", "error")]),
     ("large-sent-again", "while looking at another finding", [(PLACE, "if self.kept_for_later(&path)? {", "if false && self.kept_for_later(&path)? {")]),
     ("name-in-another-case", "simulator", [("local/src/files/windows.rs", "Ok(if self.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })", "Ok(if false && self.twin(to)?.is_some() { Renamed::Busy } else { Renamed::No })")]),
@@ -68,6 +68,9 @@ ALL = [
     ("clock-set-before-the-end", "simulator, long run on GitHub", [(PLACE, "self.records.after(self.opened.2 + ago * (Clock::LONG / 120))?", "{ let _ = ago; self.records.after(self.clock.now()? - Clock::LONG)? }")]),
     ("refused-for-ever", "simulator, long run on GitHub", [(FOLDER, "if let (false, 0, Some((place, _))) = (state.busy, state.open, &mut self.on) {", "if let (true, 1, Some((place, _))) = (false, state.open, &mut self.on) {")]),
     ("landed-counts-as-new", "simulator, long run on GitHub", [("core/src/recover.rs", '!planted("landed")', "false")]),
+    ("trial-writes", "planted: the real folder of a trial gets what the copy has", [(PLACE, "if self.options.read_only && (matches!", "if false && (matches!")]),
+    ("trial-not-told", "planted: only the copy knows how the comparison ended", [(TRIAL, "        self.out.push(Talk::Report(report));\n", "        let _ = report;\n")]),
+    ("trial-false-alarm", "simulator", [(TRIAL, "differ.filter(|(path, _)| !place.may_differ(path))", "differ")]),
     ("named-but-dropped", "simulator, long run on GitHub", [("core/src/recover.rs", '!planted("unkept")', "false")]),
 ]
 

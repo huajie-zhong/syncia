@@ -24,10 +24,12 @@ pub struct Options {
     pub log: u64,
     /// Do not rely on times that differ for any two writes. Only for tests.
     pub coarse: bool,
+    /// Nothing in the synced folder is ever changed, not even flushed: `trial.rs`.
+    pub read_only: bool,
 }
 impl Default for Options {
     fn default() -> Self {
-        Options { patience: Duration::from_secs(2), packs: packs::SIZE, large: 1 << 20, pads: 200, log: 4 << 20, coarse: false }
+        Options { patience: Duration::from_secs(2), packs: packs::SIZE, large: 1 << 20, pads: 200, log: 4 << 20, coarse: false, read_only: false }
     }
 }
 
@@ -181,7 +183,7 @@ impl Place {
     pub(crate) fn hidden(&self, path: &[u8]) -> bool {
         path != LIST && self.rules.iter().any(|r| r.ignored(path))
     }
-    fn list(&mut self, path: &[u8]) -> Result<Vec<Path>> {
+    pub(crate) fn list(&mut self, path: &[u8]) -> Result<Vec<Path>> {
         let rules = &self.rules;
         let mut all = self.root.list(path, |dir| rules.iter().any(|r| r.skipped(dir)))?;
         all.retain(|p| !self.hidden(p));
@@ -263,7 +265,9 @@ impl Place {
         // Whatever the clock says now, no such file has an earlier time than this.
         let ago = self.opened.0.elapsed().as_secs() as i64 - self.behind.get().as_secs() as i64 - 121;
         for path in self.records.after(self.opened.2 + ago * (Clock::LONG / 120))? {
-            self.root.also(path.bytes())
+            if !self.options.read_only {
+                self.root.also(path.bytes())
+            }
         }
         self.flush_files()?;
         self.still_there()?; // or nothing of it was flushed
@@ -594,7 +598,11 @@ impl Place {
             None => None,
         }))
     }
+    /// The only way for a file into the synced folder, or out of it.
     fn rename_path(&mut self, from: &At, a: &[u8], to: &At, b: &[u8]) -> Result<Renamed> {
+        if self.options.read_only && (matches!(from, At::Live(_)) || matches!(to, At::Live(_))) {
+            return Ok(Renamed::Busy);
+        }
         let r = match (matches!(from, At::Live(_)), matches!(to, At::Live(_))) {
             (true, true) => self.root.rename(a, None, b),
             (false, false) => self.side.rename(a, None, b),
@@ -662,6 +670,9 @@ impl Place {
     }
     /// A folder goes with its last file, as in git.
     fn leave(&mut self, path: &Path) -> Result<()> {
+        if self.options.read_only {
+            return Ok(());
+        }
         let mut path = path.bytes();
         if self.root.stat(path)?.is_some() {
             return Ok(());
@@ -909,7 +920,9 @@ impl Disk for Place {
         let pack = self.or_default(r);
         // An earlier run may have put these in place and ended before it flushed them.
         for (i, item) in pack.iter().flat_map(|p| p.items.iter().enumerate()) {
-            self.root.also(item.path.bytes());
+            if !self.options.read_only {
+                self.root.also(item.path.bytes())
+            }
             self.side.also(format!("work/{no}/{i}.old").as_bytes())
         }
         pack

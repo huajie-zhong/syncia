@@ -6,7 +6,11 @@ use std::{
     time::Duration,
 };
 use syncia_core::{Engine, Hash, Keep, Msg, Path, Res, Row, Side, Store, Version};
-use syncia_local::{Body, Options, Place, Recent, Saved, Sum, Want};
+use syncia_local::{Body, Options, Place, Recent, Report, Saved, Sum, Want};
+
+#[path = "folder/trial.rs"]
+mod trial;
+pub use trial::{Trial, Which};
 
 /// Time since the program started.
 pub type Time = Duration;
@@ -48,6 +52,12 @@ pub enum Talk {
     AskVersion(Path, Hash),
     /// `None`: that is not its version any more.
     Version(Path, Hash, Option<Saved>),
+    /// Only in a trial: what is in the real files?
+    AskFiles(Which),
+    /// `true`: there are more.
+    Files(Which, Vec<(Path, Option<Version>)>, bool),
+    /// How the last comparison ended.
+    Report(Report),
 }
 /// What one laptop still has to do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -61,7 +71,7 @@ pub struct State {
 impl Talk {
     /// File content, which may take long. Everything else goes first.
     pub fn bulk(&self) -> bool {
-        matches!(self, Talk::Sums(..) | Talk::Block(..) | Talk::Version(..))
+        matches!(self, Talk::Sums(..) | Talk::Block(..) | Talk::Version(..) | Talk::Files(..))
     }
 }
 impl State {
@@ -122,6 +132,8 @@ struct Timers {
     reopen: Option<Time>,
     walk: Option<Time>,
     day: Option<Time>,
+    /// Of a trial: all files are compared, or some once more.
+    check: Option<Time>,
 }
 
 pub struct Folder {
@@ -151,6 +163,10 @@ pub struct Folder {
     said: Option<State>,
     /// What the other laptop said last on this connection.
     pub theirs: Option<State>,
+    trial: Option<Trial>,
+    check: Option<trial::Check>,
+    /// The files of the real folder while they are compared.
+    listed: Vec<Path>,
     out: Vec<Talk>,
 }
 
@@ -159,7 +175,7 @@ impl Folder {
     /// `Event::Changed`.
     pub fn new(root: PathBuf, side: PathBuf, me: Side, options: Options, told: impl Fn() -> Box<dyn Fn() + Send> + Send + 'static) -> Self {
         let timers = Timers { reopen: Some(Time::ZERO), ..Timers::default() };
-        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), shown: None, seen: Time::ZERO, timers, said: None, theirs: None, out: vec![] }
+        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), shown: None, seen: Time::ZERO, timers, said: None, theirs: None, trial: None, check: None, listed: vec![], out: vec![] }
     }
     /// When `Tick` is due.
     pub fn next(&self) -> Option<Time> {
@@ -168,7 +184,7 @@ impl Folder {
             return [t.reopen, t.walk].into_iter().flatten().min(); // `tick` leaves the others until the round has ended
         }
         // While the other laptop is away no file is read, unless a person looks. All of it waits until it is back.
-        [t.look.filter(|&at| self.link.is_some() || at < self.seen), t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day].into_iter().flatten().min()
+        [t.look.filter(|&at| self.link.is_some() || at < self.seen), t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day, t.check.filter(|_| self.calm())].into_iter().flatten().min()
     }
     /// Returns what to send.
     pub fn step(&mut self, now: Time, event: Event) -> Vec<Talk> {
@@ -212,6 +228,10 @@ impl Folder {
                 (self.link, self.round, self.running, self.again) = (Some(link), 0, false, true);
                 (self.said, self.theirs) = (None, None);
                 self.fetch.clear();
+                self.stop_check(now);
+                if let (Some(Trial::Copy), Some(report)) = (self.trial, self.last_report()) {
+                    self.out.push(Talk::Report(report))
+                }
                 self.shown = None;
                 if self.timers.look.is_some() {
                     self.timers.look = Some(now) // what was saved while it was away
@@ -221,6 +241,7 @@ impl Folder {
                 (self.link, self.running) = (None, false);
                 self.theirs = None;
                 self.shown = None;
+                self.stop_check(now);
                 self.fetch.clear()
             }
             Event::Now => {
@@ -250,7 +271,7 @@ impl Folder {
         if due(&mut self.timers.reopen) {
             self.open(now)?
         }
-        let Some((place, engine)) = &mut self.on else { return Ok(()) };
+        let Some((place, _)) = &mut self.on else { return Ok(()) };
         if due(&mut self.timers.walk) {
             place.look_at_all();
             self.timers.walk = Some(now + DAY);
@@ -261,8 +282,14 @@ impl Folder {
         }
         if due(&mut self.timers.day) {
             self.timers.day = Some(now + HOUR);
-            check(place.count_day(), &mut self.error)?
+            check(place.count_day(), &mut self.error)?;
+            self.plan_check(now)?
         }
+        if self.timers.check.is_some_and(|at| at <= now) && self.calm() {
+            self.timers.check = None;
+            self.go_on_check(now)?
+        }
+        let Some((place, engine)) = &mut self.on else { return Ok(()) };
         if self.link.is_some() && check(place.new_rules(&self.left), &mut self.error)? {
             engine.checkpoint(place)?;
             engine.tidy(place)?;
@@ -335,7 +362,7 @@ impl Folder {
         self.timers.tidy = Some(now + TIDY);
         self.timers.walk = Some(now + DAY);
         self.timers.day = Some(now + HOUR);
-        Ok(())
+        self.plan_check(now)
     }
     /// The disk is full, or broken, or the folder is gone. Whatever it was, a new start repairs what was interrupted.
     fn fail(&mut self, now: Time) {
@@ -345,6 +372,7 @@ impl Folder {
         self.failed += 1;
         self.running = false;
         self.fetch.clear();
+        self.check = None;
         self.timers = Timers { reopen: Some(now + Duration::from_secs(5 << self.failed.min(4))), ..Timers::default() }
     }
 
@@ -371,6 +399,15 @@ impl Folder {
                 return Ok(());
             }
             Talk::Look => return Ok(self.look(now)),
+            // Nobody but the copy of a trial may ask for so much.
+            Talk::AskFiles(which) => return if self.trial == Some(Trial::Real) { self.tell_files(which) } else { Ok(()) },
+            Talk::Files(which, found, more) => return self.compare_files(now, which, found, more),
+            Talk::Report(report) => {
+                if let (Some(Trial::Real), Some((place, _))) = (self.trial, &self.on) {
+                    check(place.set_report(&report), &mut self.error)?
+                }
+                return Ok(());
+            }
             // These always get an answer, or the other laptop would wait for ever.
             Talk::AskSums(want, first) => {
                 let sums = self.on.as_mut().map(|(place, _)| check(place.sums(&want, first, SUMS), &mut self.error)).transpose();
@@ -403,7 +440,6 @@ impl Folder {
         }
         let (Some((place, engine)), Some(link)) = (&mut self.on, self.link) else { return Ok(()) };
         match talk {
-            Talk::State(_) | Talk::Look | Talk::AskSums(..) | Talk::AskBlock(..) | Talk::AskVersion(..) | Talk::Version(..) => {}
             Talk::Round(round, mut msg) if round == self.round => {
                 for want in check(place.lacking(&mut msg), &mut self.error)? {
                     self.fetch.entry(want.path.clone()).and_modify(|f| if f.want != want { *f = Fetch::new(&want) }).or_insert_with(|| Fetch::new(&want));
@@ -419,12 +455,11 @@ impl Folder {
                     let news = news(place);
                     // A file with a question may have changed while the round ran, and then the other laptop shows an old version.
                     self.again |= left != self.left && (news || left.iter().any(|r| r.1.card.is_some()));
-                    self.timers.wait = if left == self.left { (self.timers.wait * 2).clamp(RETRY, PATIENT) } else { RETRY };
+                    self.timers.wait = if left == self.left { (self.timers.wait * 2).clamp(RETRY, if self.trial.is_some() { HOUR } else { PATIENT }) } else { RETRY };
                     self.left = left;
                     self.timers.retry = news.then_some(now + self.timers.wait)
                 }
             }
-            Talk::Round(..) => {}
             Talk::Sums(want, first, sums) => {
                 let Some(fetch) = self.fetch.get_mut(&want.path).filter(|f| f.want == want && f.waits_for_sums && f.next == first) else { return Ok(()) };
                 let Some(sums) = sums else { return Ok(drop(self.fetch.remove(&want.path))) };
@@ -438,6 +473,7 @@ impl Folder {
                 fetch.asked = fetch.asked.saturating_sub(1);
                 check(place.add_block(&want, i, &bytes), &mut self.error)?
             }
+            _ => {} // an old round, or it had its answer above
         }
         self.fetch(now)
     }
@@ -535,7 +571,9 @@ impl Folder {
         place.recent(find, most).unwrap_or_default().into_iter().map(|r| { let same = !open.contains(&r.path); (r, same) }).collect()
     }
     pub fn denied(&self) -> Vec<Path> {
-        self.on.iter().flat_map(|(place, _)| place.denied()).collect()
+        // What somebody changes in the copy of a trial goes nowhere.
+        let copy = self.on.iter().filter(|_| self.trial == Some(Trial::Copy)).flat_map(|(place, _)| place.open_rows()).filter(|r| r.1.card.is_none()).map(|r| r.0);
+        self.on.iter().flat_map(|(place, _)| place.denied()).chain(copy).collect()
     }
 }
 

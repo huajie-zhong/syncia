@@ -28,6 +28,7 @@ mod fits;
 mod packs;
 mod place;
 mod records;
+mod trial;
 mod watch;
 
 pub use files::{Body, Kind};
@@ -37,6 +38,7 @@ pub use large::{Sum, Want, BLOCK};
 pub use look::{Recent, Saved, TEXT};
 pub use place::{absent, Options, Place};
 pub use records::Records;
+pub use trial::Report;
 #[doc(hidden)] // for `verify/same`
 pub use watch::Watch;
 

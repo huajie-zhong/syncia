@@ -122,6 +122,15 @@ fn connect(v: &Laptop, a: &Laptop) {
     assert!(shows.wait().unwrap().success());
 }
 fn pair(dir: &Path) -> ([Laptop; 2], Relay) {
+    let (laptops, relay) = laptops(dir);
+    for l in &laptops {
+        let said = l.say(&["add", "Coding", l.root.to_str().unwrap()]);
+        assert_eq!(said.0, 0, "{}", said.1)
+    }
+    (laptops, relay)
+}
+/// Connected, but without a folder.
+fn laptops(dir: &Path) -> ([Laptop; 2], Relay) {
     let laptop = |name: &str| {
         let top = dir.join(name);
         fs::create_dir_all(top.join("Coding")).unwrap();
@@ -132,10 +141,6 @@ fn pair(dir: &Path) -> ([Laptop; 2], Relay) {
     let relay = Relay::new(a.port, v.port);
     assert_eq!(v.say(&["at", &format!("127.0.0.1:{}", relay.port)]).0, 0);
     assert_eq!(a.say(&["at", "127.0.0.1:1"]).0, 0);
-    for l in [&v, &a] {
-        let said = l.say(&["add", "Coding", l.root.to_str().unwrap()]);
-        assert_eq!(said.0, 0, "{}", said.1)
-    }
     ([v, a], relay)
 }
 fn settle(laptops: &mut [Laptop; 2]) {
@@ -159,6 +164,59 @@ fn settle_with(laptops: &mut [Laptop; 2], answer: &str) {
         assert!(start.elapsed() < Duration::from_secs(60), "{text}\n{:?}", laptops[1].say(&["status"]));
         std::thread::sleep(Duration::from_millis(50))
     }
+}
+
+/// A trial from the command line: the real folder is only read, the copy follows, and it is never "safe to switch".
+#[test]
+fn trial() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut v, mut a], relay) = laptops(dir.path());
+    fs::write(v.root.join("a"), "1").unwrap();
+    // An empty folder becomes a copy, and one with files never does.
+    let root = |l: &Laptop| l.root.to_str().unwrap().to_string();
+    for (l, says) in [(&v, "is only read"), (&a, "gets a copy")] {
+        let (code, text) = l.say(&["try", "Coding", &root(l)]);
+        assert!(code == 0 && text.contains(says), "{text}")
+    }
+    v.start();
+    a.start();
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(60), "{what}: {:?} {:?}", v.say(&["status"]), a.say(&["status"]));
+            std::thread::sleep(Duration::from_millis(100))
+        }
+    };
+    let good = "day 1 of 2: no difference";
+    wait("compared", &|| [&v, &a].iter().all(|l| l.say(&["status"]).1.contains(good)));
+    assert_eq!(a.files(), v.files());
+    let (code, text) = v.say(&["now"]);
+    assert!(code == 14 && !text.contains("Safe"), "{text}");
+    fs::write(a.root.join("b"), "only in the copy").unwrap();
+    wait("told", &|| a.say(&["now"]).1.contains("cannot be synced now: b"));
+    fs::write(v.root.join("a"), "2").unwrap();
+    wait("follows", &|| a.files()["a"] == "2");
+    assert_eq!(v.files(), BTreeMap::from([("a".into(), "2".into())]));
+    // The other laptop has it for real by mistake: these two do not go together, and nothing comes over.
+    relay.cut();
+    for l in [&v, &a] {
+        assert_eq!(l.say(&["stop"]).0, 0)
+    }
+    assert_eq!(a.say(&["remove", "Coding"]).0, 0);
+    assert_eq!(a.say(&["add", "Coding", &root(&a)]).0, 0);
+    drop((v.on.take().unwrap().wait(), a.on.take().unwrap().wait()));
+    v.start();
+    a.start();
+    let start = Instant::now();
+    while !v.say(&["status", "--json"]).1.contains("\"connected\": true") {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(100))
+    }
+    fs::write(a.root.join("c"), "for real").unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(v.files().len(), 1);
+    let (code, text) = a.say(&["status"]);
+    assert!(code == 11 && text.contains("no folder with this name"), "{text}")
 }
 
 struct Dice(u64);
