@@ -10,7 +10,7 @@ fn say(home: &Path, args: &[&str]) -> (i32, String) {
     (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into())
 }
 fn paired(home: &Path) -> Config {
-    let config = Config { pair: Some(Pair { leader: true, key: [77; 32] }), folders: vec![] };
+    let config = Config { pair: Some(Pair::new(true, &[77; 32]).unwrap()), folders: vec![] };
     config.save(home).unwrap();
     config
 }
@@ -20,7 +20,7 @@ fn paired(home: &Path) -> Config {
 fn key() {
     let home = tempfile::tempdir().unwrap();
     paired(home.path());
-    assert_eq!(Config::load(home.path()).unwrap().pair.unwrap().key, [77; 32]);
+    assert_eq!(Config::load(home.path()).unwrap().pair.unwrap().key().unwrap(), [77; 32]);
     let text = fs::read_to_string(home.path().join("config.json")).unwrap().replace(char::is_whitespace, "");
     assert_eq!(text.contains("77,77,77,77"), cfg!(unix))
 }

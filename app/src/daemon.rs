@@ -158,6 +158,7 @@ fn run_until(home: &Path, port: Option<u16>) -> io::Result<()> {
     }
     let config = Config::load(home)?;
     let pair = config.pair.clone().ok_or_else(|| io::Error::other("not connected with another laptop yet: `syncia pair`"))?;
+    let key = pair.key()?;
     let _alone = config::alone(home)?;
     let address = config::address(home);
     let start = Instant::now();
@@ -221,7 +222,7 @@ fn run_until(home: &Path, port: Option<u16>) -> io::Result<()> {
             }
         }
     };
-    let config = link::Config { me: pair.side(), key: pair.key, port: port.unwrap_or(PORT), known: address.into_iter().collect(), beacons: port.is_none() };
+    let config = link::Config { me: pair.side(), key, port: port.unwrap_or(PORT), known: address.into_iter().collect(), beacons: port.is_none() };
     let started = Link::start(config, on)?;
     let _ = link.set(started.clone());
 

@@ -24,7 +24,7 @@ fn follow() {
         fs::create_dir_all(&home).unwrap();
         let folder = FolderConfig { name: "a".into(), root: top.join("a"), side: top.join(".syncia/a") };
         daemon::prepare(&folder, &[7; 32]).unwrap();
-        Config { pair: Some(Pair { leader: i == 0, key: [7; 32] }), folders: vec![folder] }.save(&home).unwrap();
+        Config { pair: Some(Pair::new(i == 0, &[7; 32]).unwrap()), folders: vec![folder] }.save(&home).unwrap();
         config::save_address(&home, ([127, 0, 0, 1], ports[1 - i]).into()).unwrap()
     }
     let home = dir.path().join("home0");

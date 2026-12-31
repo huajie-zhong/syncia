@@ -104,13 +104,8 @@ impl Relay {
     }
 }
 
-fn pair(dir: &Path) -> ([Laptop; 2], Relay) {
-    let laptop = |name: &str| {
-        let top = dir.join(name);
-        fs::create_dir_all(top.join("Coding")).unwrap();
-        Laptop { home: top.join("home"), root: top.join("Coding"), port: free_port(), on: None }
-    };
-    let (v, a) = (laptop("valeria"), laptop("aria"));
+/// `v` shows the code, and it is typed on `a`.
+fn connect(v: &Laptop, a: &Laptop) {
     let (port, mut shows, line) = loop {
         let port = free_port();
         let mut shows = v.command(&["pair", "--port", &port.to_string()]).stdout(Stdio::piped()).spawn().unwrap();
@@ -125,6 +120,15 @@ fn pair(dir: &Path) -> ([Laptop; 2], Relay) {
     let said = a.say(&["pair", code, &format!("127.0.0.1:{port}")]);
     assert_eq!(said.0, 0, "{}", said.1);
     assert!(shows.wait().unwrap().success());
+}
+fn pair(dir: &Path) -> ([Laptop; 2], Relay) {
+    let laptop = |name: &str| {
+        let top = dir.join(name);
+        fs::create_dir_all(top.join("Coding")).unwrap();
+        Laptop { home: top.join("home"), root: top.join("Coding"), port: free_port(), on: None }
+    };
+    let (v, a) = (laptop("valeria"), laptop("aria"));
+    connect(&v, &a);
     let relay = Relay::new(a.port, v.port);
     assert_eq!(v.say(&["at", &format!("127.0.0.1:{}", relay.port)]).0, 0);
     assert_eq!(a.say(&["at", "127.0.0.1:1"]).0, 0);
@@ -203,6 +207,39 @@ fn added_again() {
             });
         }
     })
+}
+
+/// Windows cannot read the key any more, for example after a new password. Both connect again and go on as before.
+#[test]
+fn connected_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut laptops, _relay) = pair(dir.path());
+    for name in ["stays", "deleted", "changed"] {
+        fs::write(laptops[0].root.join(name), name).unwrap()
+    }
+    settle(&mut laptops);
+    let addresses = laptops.each_ref().map(|l| fs::read(l.home.join("address")).unwrap());
+    laptops.iter_mut().for_each(Laptop::kill);
+    fs::remove_file(laptops[0].root.join("deleted")).unwrap();
+    fs::write(laptops[1].root.join("changed"), "again").unwrap();
+    let at = laptops[0].home.join("config.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
+    config["pair"]["key"] = serde_json::json!([1, 2, 3]);
+    fs::write(&at, config.to_string()).unwrap();
+    let (code, text) = laptops[0].say(&["run", "--port", "0"]);
+    assert!(code == 1 && text.contains("syncia pair"), "{text}");
+    // The other one shows the code this time, and still it does not lead now.
+    connect(&laptops[1], &laptops[0]);
+    for (l, address) in laptops.iter().zip(addresses) {
+        fs::write(l.home.join("address"), address).unwrap()
+    }
+    laptops.iter_mut().for_each(Laptop::start);
+    let start = Instant::now();
+    while laptops[0].say(&["now"]).0 != 0 {
+        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", laptops[0].say(&["status"])); // and nothing is asked
+    }
+    let files = BTreeMap::from([("stays", "stays"), ("changed", "again")].map(|(a, b)| (a.to_string(), b.to_string())));
+    assert_eq!([laptops[0].files(), laptops[1].files()], [files.clone(), files])
 }
 
 /// Whatever broke the database, both laptops compare their files again, and nothing is lost.

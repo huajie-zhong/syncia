@@ -1,5 +1,5 @@
 //! What Syncia remembers besides the folders: `config.json` in its own folder.
-use crate::link::Key;
+use crate::{link::Key, setup};
 use std::{fs, io, net::SocketAddr, path::{Path, PathBuf}, time::{Duration, Instant}};
 use syncia_core::{Id, Side};
 
@@ -13,25 +13,28 @@ pub struct Config {
 pub struct Pair {
     /// The laptop that showed the code leads. This decides nothing that a person would notice.
     pub leader: bool,
-    #[serde(with = "wrapped")]
-    pub key: Key,
+    /// Both laptops know each other by this if they connect again. Not a secret.
+    pub id: [u8; 16],
+    /// On Windows encrypted for this user. Elsewhere only the rights of the file protect it.
+    key: Vec<u8>,
 }
 impl Pair {
+    pub fn new(leader: bool, key: &Key) -> io::Result<Pair> {
+        let id = blake3::keyed_hash(key, b"pair").as_bytes()[..16].try_into().unwrap();
+        Ok(Pair { leader, id, key: setup::wrap(key)? })
+    }
+    /// The same two laptops with a new key. Which one leads stays, because the records of the folders name the sides.
+    pub fn renew(&mut self, key: &Key) -> io::Result<()> {
+        self.key = setup::wrap(key)?;
+        Ok(())
+    }
+    /// Windows cannot decrypt it any more if somebody else reset this user's password.
+    pub fn key(&self) -> io::Result<Key> {
+        let key = setup::unwrap(&self.key).ok().and_then(|k| k.try_into().ok());
+        key.ok_or_else(|| io::Error::other("the key for the other laptop cannot be read any more. Connect both laptops again: `syncia pair`. The folders stay as they are"))
+    }
     pub fn side(&self) -> Side {
         if self.leader { Side::Leader } else { Side::Follower }
-    }
-}
-/// On Windows the key is encrypted for this user. Elsewhere only the rights of the file protect it.
-mod wrapped {
-    use crate::{link::Key, setup};
-    use serde::{de::Error as _, ser::Error as _, Deserialize, Deserializer, Serialize, Serializer};
-    pub fn serialize<S: Serializer>(key: &Key, s: S) -> Result<S::Ok, S::Error> {
-        setup::wrap(key).map_err(S::Error::custom)?.serialize(s)
-    }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Key, D::Error> {
-        let bytes = Vec::<u8>::deserialize(d)?;
-        let key = setup::unwrap(&bytes).map_err(|e| D::Error::custom(format!("the key cannot be read, so connect the laptops again with `syncia pair`: {e}")))?;
-        key.try_into().map_err(|_| D::Error::custom("the key is damaged"))
     }
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

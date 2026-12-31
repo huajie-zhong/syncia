@@ -67,10 +67,8 @@ fn command(args: &[&str]) -> io::Result<u8> {
             if running()?.is_some() {
                 return error("first `syncia stop`");
             }
-            if config.pair.is_some() && !config.folders.is_empty() {
-                return error("connected with another laptop already. To connect with a new one, remove the folders first");
-            }
-            let (leader, (key, at)) = match rest {
+            let before = pairing::Before { id: config.pair.as_ref().map(|p| p.id), folders: !config.folders.is_empty() };
+            let (leader, done) = match rest {
                 [] | ["--port", _] => {
                     if rest.is_empty() && !setup::allowed()? {
                         return error("first `syncia setup`");
@@ -78,17 +76,20 @@ fn command(args: &[&str]) -> io::Result<u8> {
                     let port = rest.get(1).map(|p| p.parse().map_err(io::Error::other)).transpose()?;
                     let shown = pairing::Shown::new(port.unwrap_or(PORT))?;
                     println!("On the other laptop: syncia pair {}", shown.code());
-                    (true, shown.wait()?)
+                    (true, shown.wait(before)?)
                 }
                 [code, at @ ..] => {
                     let at = at.first().map(|a| address(a)).transpose()?;
-                    (false, pairing::join(code, at)?)
+                    (false, pairing::join(code, at, before)?)
                 }
             };
-            config.pair = Some(Pair { leader, key });
+            match &mut config.pair {
+                Some(pair) if done.again => pair.renew(&done.key)?,
+                pair => *pair = Some(Pair::new(leader, &done.key)?),
+            }
             config.save(&home)?;
-            config::save_address(&home, SocketAddr::new(at, PORT))?;
-            println!("Connected with the laptop at {at}.")
+            config::save_address(&home, SocketAddr::new(done.at, PORT))?;
+            println!("Connected with the laptop at {}.", done.at)
         }
         ["at", at] => {
             config::save_address(&home, address(at)?)?
@@ -104,7 +105,7 @@ fn command(args: &[&str]) -> io::Result<u8> {
             }
             let Some(parent) = root.parent() else { return error("a whole disk cannot be synced") };
             let new = FolderConfig { name: name.to_string(), side: parent.join(".syncia").join(name), root };
-            daemon::prepare(&new, &pair.key)?;
+            daemon::prepare(&new, &pair.key()?)?;
             println!("{} is synced with `{name}` on the other laptop, once it has a folder with this name.", new.root.display());
             config.folders.push(new);
             config.save(&home)?;

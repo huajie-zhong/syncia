@@ -412,7 +412,7 @@ pub fn run(home: &Path, stay: bool) -> Result<(), Box<dyn std::error::Error>> {
     ui.set_me(config::name().into());
     let config = Config::load(home);
     match &config {
-        Ok(c) if c.pair.is_none() => ui.set_page(Page::Connect),
+        Ok(c) if c.pair.as_ref().is_none_or(|p| p.key().is_err()) => ui.set_page(Page::Connect),
         Ok(_) => {}
         Err(e) => ui.set_problem(e.to_string().into()),
     }
