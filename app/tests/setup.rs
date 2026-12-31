@@ -34,7 +34,8 @@ fn setup() {
     paired(home);
     let logon = || {
         let out = Command::new("reg").args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Syncia"]).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).contains("synciad.exe")
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.contains("synciad.exe") || text.contains("syncia-tray.exe")
     };
     let _ = say(home, &["setup", "undo"]);
     let (code, text) = say(home, &["start"]);

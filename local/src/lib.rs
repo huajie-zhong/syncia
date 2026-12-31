@@ -20,6 +20,7 @@
 mod files;
 mod ignore;
 mod large;
+mod look;
 #[cfg(not(feature = "sim"))]
 mod os;
 #[cfg(not(feature = "sim"))]
@@ -33,6 +34,7 @@ pub use files::{Body, Kind};
 #[cfg(not(feature = "sim"))]
 pub use fits::fits;
 pub use large::{Sum, Want, BLOCK};
+pub use look::{Recent, Saved, TEXT};
 pub use place::{absent, Options, Place};
 pub use records::Records;
 #[doc(hidden)] // for `verify/same`

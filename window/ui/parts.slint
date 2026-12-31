@@ -1,0 +1,273 @@
+import { Palette } from "std-widgets.slint";
+
+// Two laptops are two halves. They are one bar when they have the same files. The highlighter marks only what is not
+// the same, and nothing else has a colour, except that something is wrong.
+export global Look {
+    in property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    in property <string> face: "Segoe UI";
+    in property <string> lines: "Consolas";
+    out property <color> ground: dark ? #2A2B2E : #F2F2F3;
+    out property <color> up: dark ? #36373B : #FFFFFF;
+    out property <color> ink: dark ? #ECECED : #222326;
+    out property <color> dim: dark ? #A9AAAE : #63656B;
+    out property <color> over: dark ? #FFFFFF0D : #0000000A;
+    out property <color> down: dark ? #FFFFFF17 : #00000014;
+    out property <color> line: dark ? #FFFFFF1A : #0000001A;
+    out property <color> solid: dark ? #CDCED2 : #3A3C41;
+    out property <color> on-solid: dark ? #1F2023 : #FFFFFF;
+    out property <color> mark: dark ? #F4CF45 : #FFD84A;
+    out property <color> on-mark: #1F2023;
+    out property <color> edge: dark ? #77797F : #92959C;
+    out property <color> wrong: dark ? #FF9A92 : #B3261E;
+    // Yellow on white needs an edge to be seen.
+    out property <length> rim: dark ? 0px : 1px;
+    out property <color> rim-colour: #00000059;
+}
+
+export component Small inherits Text { font-size: 12px; color: Look.dim; accessible-role: text; }
+
+export component Press inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    out property <bool> over: touch.has-hover && enabled;
+    out property <bool> down: touch.pressed;
+    out property <bool> focused: keys.has-focus;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { root.clicked() } }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked() } }
+    // It has the focus only when somebody uses the keyboard.
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) { root.clicked(); return accept; }
+            reject
+        }
+    }
+    @children
+    if keys.has-focus: Rectangle { border-width: 2px; border-color: Look.ink; border-radius: 5px; }
+}
+
+export component Btn inherits Press {
+    in property <string> text;
+    in property <bool> strong;
+    label: text;
+    height: 32px;
+    min-width: shown.preferred-width + 24px;
+    horizontal-stretch: 0;
+    border-radius: 5px;
+    border-width: strong ? 0px : 1px;
+    border-color: Look.line;
+    background: strong ? Look.solid : Look.up;
+    opacity: root.enabled ? 1 : 0.5;
+    Rectangle { border-radius: 5px; background: root.down ? Look.down : root.over ? Look.over : transparent; }
+    shown := Text { text: root.text; font-size: 13px; font-weight: 600; color: strong ? Look.on-solid : Look.ink; accessible-role: none; }
+}
+
+export component Icon inherits Press {
+    in property <string> path;
+    width: 32px;
+    height: 32px;
+    border-radius: 5px;
+    background: root.over ? Look.over : transparent;
+    opacity: root.enabled ? 1 : 0.5;
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.path;
+        stroke: root.over ? Look.ink : Look.dim;
+        stroke-width: 1.4px;
+        stroke-line-cap: round;
+    }
+}
+
+export component Field inherits Rectangle {
+    in property <string> hint;
+    in property <bool> enabled: true;
+    in-out property <string> text;
+    callback edited();
+    callback accepted();
+    callback escape();
+    public function take() { input.focus() }
+    height: 32px;
+    horizontal-stretch: 1;
+    min-width: 80px;
+    forward-focus: input;
+    Rectangle { y: parent.height - 1.5px; height: 1.5px; background: input.has-focus ? Look.ink : Look.edge; }
+    if text == "": Text { x: 0px; text: hint; color: Look.dim; vertical-alignment: center; height: 100%; width: 100%; overflow: elide; accessible-role: none; }
+    view := Rectangle {
+        clip: true;
+        input := TextInput {
+            // The cursor stays in sight.
+            x: min(0px, view.width - self.cursor-position-x - 2px);
+            property <length> cursor-position-x;
+            width: max(view.width, self.preferred-width + 4px);
+            text <=> root.text;
+            enabled: root.enabled;
+            color: Look.ink;
+            single-line: true;
+            vertical-alignment: center;
+            selection-background-color: Look.solid;
+            selection-foreground-color: Look.on-solid;
+            accessible-role: text-input;
+            accessible-label: root.hint;
+            accessible-placeholder-text: root.hint;
+            accessible-value: root.text;
+            accessible-action-set-value(value) => { root.text = value; root.edited() }
+            cursor-position-changed(at) => { self.cursor-position-x = at.x }
+            edited => { root.edited() }
+            accepted => { root.accepted() }
+            key-pressed(e) => {
+                if (e.text == Key.Escape) { root.escape(); return accept; }
+                reject
+            }
+        }
+    }
+}
+
+component Name inherits Text { font-size: 13px; font-weight: 600; overflow: elide; accessible-role: none; }
+component Side inherits Rectangle {
+    in property <string> name;
+    in property <bool> moves;
+    in property <bool> empty;
+    in property <float> done;
+    in property <bool> at-right;
+    // It fills from the right.
+    in property <bool> back;
+    background: empty ? transparent : moves ? Look.mark : Look.solid;
+    border-width: empty ? 1.5px : 0px;
+    border-color: Look.edge;
+    clip: true;
+    Name { x: 12px; width: parent.width - 24px; text: root.name; color: empty ? Look.dim : moves ? Look.on-mark : Look.on-solid; horizontal-alignment: root.at-right ? right : left; }
+    if moves: Rectangle {
+        width: parent.width * clamp(root.done, 0, 1);
+        x: back ? parent.width - self.width : 0px;
+        background: Look.solid;
+        clip: true;
+        property <bool> full: self.width > parent.width - 1px;
+        border-top-left-radius: !back || full ? root.border-top-left-radius : 0px;
+        border-bottom-left-radius: self.border-top-left-radius;
+        border-top-right-radius: back || full ? root.border-top-right-radius : 0px;
+        border-bottom-right-radius: self.border-top-right-radius;
+        animate width { duration: 200ms; }
+        // The name on grey, over the name on yellow.
+        Name { x: 12px - parent.x; width: root.width - 24px; text: root.name; color: Look.on-solid; horizontal-alignment: root.at-right ? right : left; }
+    }
+}
+
+// The two laptops.
+export component Bar inherits Rectangle {
+    in property <string> me;
+    in property <string> other;
+    in property <bool> joined;
+    in property <bool> left-moves;
+    in property <bool> right-moves;
+    in property <bool> left-empty;
+    in property <bool> right-empty;
+    // So much of what moves has arrived.
+    in property <float> done;
+    property <length> gap: joined ? 0px : 10px;
+    property <length> inner: joined ? 0px : 3px;
+    animate gap, inner { duration: 260ms; easing: cubic-bezier(0.3, 0, 0.1, 1); }
+    height: 34px;
+    Side {
+        x: 0px;
+        width: (root.width - gap) / 2;
+        border-top-left-radius: 8px;
+        border-bottom-left-radius: 8px;
+        border-top-right-radius: inner;
+        border-bottom-right-radius: inner;
+        name: me;
+        moves: left-moves;
+        empty: left-empty;
+        done: root.done;
+        back: true;
+    }
+    Side {
+        x: (root.width + gap) / 2;
+        width: (root.width - gap) / 2;
+        border-top-left-radius: inner;
+        border-bottom-left-radius: inner;
+        border-top-right-radius: 8px;
+        border-bottom-right-radius: 8px;
+        name: other;
+        moves: right-moves;
+        empty: right-empty;
+        done: root.done;
+        at-right: true;
+    }
+}
+export struct HalfData { name: string, note: string, line1: string, line2: string, before: string, differs: string, behind: string, action: string }
+// One of two versions, and the button that keeps it.
+export component Half inherits Press {
+    in property <HalfData> data;
+    in property <bool> left;
+    in property <bool> whole;
+    property <bool> on: root.over;
+    property <color> text: on ? Look.on-solid : Look.ink;
+    property <color> soft: on ? Look.on-solid : Look.dim;
+    label: data.action != "" ? data.action + ", " + data.name + (data.note != "" ? ", " + data.note : "") : data.name;
+    height: 134px;
+    clip: true;
+    background: on ? Look.solid : Look.up;
+    border-top-left-radius: left || whole ? 8px : 3px;
+    border-bottom-left-radius: self.border-top-left-radius;
+    border-top-right-radius: left && !whole ? 3px : 8px;
+    border-bottom-right-radius: self.border-top-right-radius;
+    animate width { duration: 260ms; easing: ease-in-out; }
+    if root.width > 60px: Rectangle {
+        x: 14px;
+        width: parent.width - 28px;
+        clip: true;
+        HorizontalLayout {
+            y: 10px;
+            height: 20px;
+            spacing: 5px;
+            alignment: start;
+            Text { text: data.name; font-weight: 600; color: root.text; vertical-alignment: center; overflow: elide; max-width: 145px; accessible-role: none; }
+            Text { text: data.note; font-size: 12px; color: soft; vertical-alignment: center; overflow: elide; accessible-role: none; }
+        }
+        Text { x: 0px; y: 31px; width: 100%; text: data.line1; font-size: 12px; color: soft; overflow: elide; accessible-role: none; }
+        Text { x: 0px; y: 49px; width: 100%; text: data.line2; font-size: 12px; color: soft; overflow: elide; accessible-role: none; }
+        HorizontalLayout {
+            y: 72px;
+            height: 18px;
+            alignment: start;
+            Text { text: data.before; font-family: Look.lines; font-size: 12px; color: root.text; vertical-alignment: center; accessible-role: none; }
+            if data.differs != "": Rectangle {
+                background: Look.mark;
+                border-radius: 2px;
+                HorizontalLayout { padding-left: 2px; padding-right: 2px; Text { text: data.differs; font-family: Look.lines; font-size: 12px; color: Look.on-mark; vertical-alignment: center; accessible-role: none; } }
+            }
+            Text { text: data.behind; font-family: Look.lines; font-size: 12px; color: root.text; vertical-alignment: center; accessible-role: none; }
+        }
+        if data.action != "": Rectangle { y: 98px; height: 1px; background: on ? #80808060 : Look.line; }
+        if data.action != "": Text { x: 0px; y: 107px; width: 100%; text: data.action; font-size: 13px; font-weight: 600; color: root.text; overflow: elide; accessible-role: none; }
+    }
+}
+
+export component Scroll inherits Rectangle {
+    public function see(y: length, h: length) {
+        if (y + flick.content-y < 0px) { flick.content-y = -y }
+        if (y + h + flick.content-y > flick.height) { flick.content-y = flick.height - y - h }
+    }
+    clip: true;
+    flick := Flickable {
+        interactive: false;
+        content-height: inner.preferred-height;
+        inner := VerticalLayout { @children }
+    }
+    if flick.content-height > flick.height: Rectangle {
+        x: parent.width - 5px;
+        width: 3px;
+        border-radius: 1.5px;
+        background: Look.down;
+        height: max(24px, parent.height * (flick.height / flick.content-height));
+        y: (parent.height - self.height) * (-flick.content-y / (flick.content-height - flick.height));
+    }
+}

@@ -142,6 +142,69 @@ fn a_day() {
     assert!(w.folders[0].done() && w.folders[1].done())
 }
 
+/// A person looks at a question, and sees what the other laptop has.
+#[test]
+fn both_versions() {
+    let mut w = World::new(1 << 20);
+    w.connect(true);
+    w.save(0, "a", "old");
+    w.wait(Duration::from_secs(5));
+    w.connect(false);
+    w.save(0, "a", "mine");
+    w.save(1, "a", "yours");
+    w.connect(true);
+    w.wait(Duration::from_secs(5));
+    let q = w.folders[0].questions().remove(0);
+    let (here, there) = (q.here.unwrap(), q.there.unwrap());
+    let show = |w: &mut World| w.step(0, Event::Show(q.path.clone(), there));
+    let text = |s: Option<syncia_local::Saved>| s.map(|s| (s.size, String::from_utf8(s.bytes.unwrap()).unwrap()));
+    assert_eq!(text(w.folders[0].saved(&q.path, here)), Some((4, "mine".into())));
+    assert_eq!(w.folders[0].saved(&q.path, there), None);
+    show(&mut w);
+    assert_eq!(w.folders[0].shown(&q.path, there), None, "no answer yet");
+    w.deliver(2);
+    let seen = w.folders[0].shown(&q.path, there).unwrap().unwrap();
+    let saved = fs::metadata(w.roots[1].join("a")).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    assert_eq!(seen.time as u64, saved);
+    assert_eq!(text(Some(seen)), Some((5, "yours".into())));
+    // The other laptop disappears before it answers, and nobody waits.
+    show(&mut w);
+    w.connect(false);
+    assert_eq!(w.folders[0].shown(&q.path, there), Some(None));
+    show(&mut w);
+    assert_eq!(w.folders[0].shown(&q.path, there), Some(None));
+    w.connect(true);
+    w.wait(Duration::from_secs(5));
+    // It has something else by now, and says so.
+    show(&mut w);
+    fs::write(w.roots[1].join("a"), "yours, but later").unwrap();
+    w.deliver(2);
+    assert_eq!(w.folders[0].shown(&q.path, there), Some(None));
+    // Nothing is told about a file without a question.
+    w.step(1, Event::Changed);
+    w.wait(Duration::from_secs(5));
+    w.answer(0, Keep::Mine);
+    w.wait(Duration::from_secs(5));
+    assert_eq!(w.files(1)["a"], "mine");
+    w.step(0, Event::Show(q.path.clone(), here));
+    w.deliver(2);
+    assert_eq!(w.folders[0].shown(&q.path, here), Some(None));
+    assert!(w.folders[0].done() && w.folders[1].done());
+    // What was saved last.
+    let old = std::time::SystemTime::now() - Duration::from_secs(100);
+    for (name, age) in [("B/New.txt", 1), ("d/older", 2), ("c", 3)] {
+        w.save(0, name, "text");
+        fs::File::options().write(true).open(w.roots[0].join(name)).unwrap().set_modified(old - Duration::from_secs(age)).unwrap()
+    }
+    w.wait(Duration::from_secs(5));
+    let recent = |l: usize, find: &str, most| w.folders[l].recent(find, most).iter().map(|(r, _)| String::from_utf8_lossy(r.path.bytes()).into_owned()).collect::<Vec<_>>();
+    assert_eq!(recent(0, "", 9), ["a", "B/New.txt", "d/older", "c"]);
+    assert_eq!(recent(0, "", 2), ["a", "B/New.txt"]);
+    assert_eq!(recent(0, "new", 9), ["B/New.txt"]);
+    assert_eq!(recent(1, "", 9).len(), 4);
+    assert!(recent(0, "", 0).is_empty())
+}
+
 /// Everything at random: saves, cut connections, programs that end, time that passes.
 #[test]
 fn wild() {
@@ -182,7 +245,7 @@ fn one(seed: u64, lists: bool) {
             w.save(l, ".synciaignore", LISTS[dice.roll(6) as usize].0)
         }
         let path = ["a", "b/c", "b/d", "e/f/g"][dice.roll(4) as usize];
-        match dice.roll(10) {
+        match dice.roll(12) {
             0..3 => {
                 w.files(l).get(path).map(|old| saved.remove(old));
                 w.save(l, path, &format!("{seed}.{i}"));
@@ -202,6 +265,8 @@ fn one(seed: u64, lists: bool) {
             6 => w.answer(l, if dice.roll(2) == 0 { Keep::Mine } else { Keep::Theirs }),
             7 => w.step(l, Event::Now),
             8 => w.deliver(dice.roll(12)),
+            9 => w.folders[l].questions().into_iter().for_each(|q| q.there.into_iter().for_each(|h| w.step(l, Event::Show(q.path.clone(), h)))),
+            10 => w.step(l, Event::Seen),
             _ => w.wait(Duration::from_millis(dice.roll(9000))),
         }
     }
