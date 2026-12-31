@@ -77,7 +77,11 @@ impl Judge {
     fn find(&self, path: &str, text: &str) -> Option<usize> { self.all.iter().rposition(|v| v.path == path && v.text.as_deref() == Some(text)) }
     /// A person on laptop `l` saves, or deletes, where they see `saw`.
     pub fn act(&mut self, l: usize, path: &str, saw: Option<&str>, text: Option<&str>) {
-        if crate::git::covered(path) { return }
+        if crate::git::covered(path) {
+            // Perhaps an ordinary file by now: the repository was deleted on the other laptop.
+            if let Some(saw) = saw { for (i, v) in self.all.iter_mut().enumerate() { if v.by == l && v.text.as_ref().is_some_and(|t| crate::git::with_file(t, saw)) { v.over = true; self.replaced[l].insert(i); } } }
+            return
+        }
         if self.unsure[l] { self.vague.insert(path.into()); }
         if self.full[1 - l] { self.vague.insert(path.into()); } // half of a batch may be in place there, not noted, and this comes on top
         // The power went on the other laptop while its newest save arrived here, and that one gives way to this. Nobody has it then.

@@ -270,8 +270,10 @@ pub fn known(text: &str) -> bool { STATES.with_borrow(|s| s.contains_key(text) |
 pub fn after(new: &str, old: &str) -> bool { let (Some(new), Some(old)) = (parse(new), parse(old)) else { return false }; STATES.with_borrow(|s| s.values().any(|s| s.tip == Some(new) && s.before.contains(&old))) }
 /// This state of a repository needs that commit.
 pub fn needs(text: &str, commit: &str) -> bool { let Some(id) = parse(commit) else { return false }; STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.before.contains(&id))) }
+/// One of its files has this content.
+pub fn with_file(text: &str, file: &str) -> bool { STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.files.contains(file))) }
 /// Everything in it is committed.
-pub fn clean(text: &str) -> bool { STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.clean)) }
+pub fn clean(text: &str) -> bool { STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.clean && s.tip.is_some())) }
 /// All that is in the first one is in the second one too, which came later.
 pub fn within(a: &str, b: &str) -> bool { STATES.with_borrow(|s| match (s.get(a), s.get(b)) { (Some(a), Some(b)) => a.tip.is_none_or(|t| b.before.contains(&t)) && a.staged.is_subset(&b.staged) && a.files.is_subset(&b.files), _ => false }) }
 /// Git works with every repository, and no lock is left.

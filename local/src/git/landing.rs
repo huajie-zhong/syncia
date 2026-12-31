@@ -93,6 +93,10 @@ impl Place {
             use syncia_core::Disk;
             let base = self.pack(slot.0).and_then(|p| p.items.get(slot.1 as usize)?.base);
             let (dir, what) = item(path.bytes()).unwrap();
+            if what == Item::Checkout && self.has_more(dir, &bytes)? {
+                self.side.remove(&slot.file("old"))?;
+                return Ok(Moved::Busy);
+            }
             let done = base == Some(hash) && match what {
                 Item::Checkout => self.land(dir, slot, None)?,
                 _ => self.land_one(path, dir, &what, slot, None)?,
@@ -103,6 +107,23 @@ impl Place {
             }
         }
         Ok(Moved::Done(Some(sig)))
+    }
+    /// The repository is deleted on the other laptop, which never had some of its branches. The next look sees them as a change.
+    fn has_more(&mut self, dir: &[u8], bytes: &[u8]) -> Result<bool> {
+        let refs = self.repos.get(dir).map(|r| r.refs.clone()).unwrap_or_default();
+        let mut names = vec![];
+        for (name, text) in refs {
+            let here = Hash(*blake3::hash(&text).as_bytes());
+            if self.records.row(&Path::new(&join(&join(dir, b".git"), &name)))?.agreed != Some(Some(here)) {
+                names.push(name)
+            }
+        }
+        if Checkout::read(bytes).is_some_and(|c| names.iter().all(|n| c.more.contains(n))) {
+            return Ok(false);
+        }
+        self.records.set_meta(&more(dir), &postcard::to_stdvec(&names)?)?;
+        self.repos.get_mut(dir).into_iter().for_each(|r| r.stale = true);
+        Ok(true)
     }
     fn put_in(&mut self, path: &Path, slot: Slot) -> Result<Moved> {
         let Some(bytes) = self.beside(&slot.file("new"))? else { return Ok(Moved::No) };
@@ -255,6 +276,7 @@ impl Place {
         self.step()?;
         self.side.write(&slot.file("done"), b"", Kind::File)?;
         self.step()?;
+        self.records.forget_meta(&more(dir))?;
         if new.is_none() {
             self.repos.remove(dir);
             return Ok(true);
@@ -609,6 +631,10 @@ impl Place {
         if new.is_some() && after.is_empty() {
             return Ok(false);
         }
+        // Open since a moment ago: it goes with the checkout.
+        if self.covered(path.bytes()) {
+            return Ok(false);
+        }
         for id in &after {
             if !objects.has(&mut self.root, id)? {
                 return Ok(false);
@@ -641,6 +667,14 @@ impl Place {
                 }
             }
             None => {
+                // A command that saw this branch just before may be about to open it.
+                wait_for_git(&self.path_of(dir));
+                if let (Some(head), Some(old)) = (self.there(&join(&git, b"HEAD"))?, before.last()) {
+                    if head.trim_ascii() == [b"ref: ", name].concat() {
+                        self.set_point(&at, Some(format!("{old}\n").as_bytes()))?;
+                        return Ok(false);
+                    }
+                }
                 let packed = join(&git, b"packed-refs");
                 if let Some(text) = self.there(&packed)? {
                     let left = without_packed(&text, name);

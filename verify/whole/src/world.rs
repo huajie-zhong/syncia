@@ -206,6 +206,8 @@ impl Now {
         if let Delete { l, p } | Move { l, p, .. } | Open { l, p, .. } | DeleteDir { l, p } = &mut op { *p = known(*l, p) }
         if let Move { l, to, .. } | Save { l, p: to, how: How::New } = &mut op { let (d, name) = split(to); let d = known(*l, Box::leak(d.to_string().into_boxed_str())); if d != split(to).0 { *to = Box::leak(format!("{d}/{name}").into_boxed_str()) } }
         let op = &op;
+        // A command of git goes on in a folder that is moved away, and git does not promise what comes of that.
+        if let Move { l, .. } | DeleteDir { l, .. } | Gone { l } | Empty { l } = op { if self.running.iter().any(|c| c.l == *l) { return Err(Code::Exists) } }
         match op.clone() {
             Save { .. } | List { .. } => {
                 let (l, p, how) = match *op { Save { l, p, how } => (l, p, how), List { l, .. } => (l, LIST, How::New), _ => unreachable!() };

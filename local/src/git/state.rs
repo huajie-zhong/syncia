@@ -15,6 +15,13 @@ pub struct Checkout {
     /// A merge, a rebase and the like that is not finished.
     pub going_on: BTreeMap<Vec<u8>, Vec<u8>>,
     pub files: Vec<Covered>,
+    /// Branches and the like that the other laptop never had. Only if it deleted the repository: then this is another version, and a person
+    /// decides.
+    pub more: Vec<Vec<u8>>,
+}
+/// Where `more` is written down.
+pub(super) fn more(dir: &[u8]) -> String {
+    format!("more {}", String::from_utf8_lossy(dir))
 }
 #[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Covered {
@@ -581,7 +588,8 @@ impl Place {
         let mut files: Vec<Covered> = repo.files.iter().map(covered).collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
         let going_on = raw.files.iter().filter(|f| going_on(f.0)).map(|f| (f.0.clone(), f.1.clone())).collect();
-        let now = Checkout { tip: now.branch().and_then(|b| refs.get(b).copied()), index, going_on, files, ..now };
+        let more: Vec<Vec<u8>> = self.records.meta(&more(dir))?.and_then(|b| postcard::from_bytes(&b).ok()).unwrap_or_default();
+        let now = Checkout { tip: now.branch().and_then(|b| refs.get(b).copied()), index, going_on, files, more, ..now };
         repo.refs = refs.into_iter().filter(|(name, _)| ref_item(name) && now.branch() != Some(name) && name != b"refs/stash").map(|(name, id)| (name, format!("{id}\n").into_bytes())).collect();
         if let Some(log) = raw.get(b"logs/refs/stash").filter(|_| raw.refs().contains_key(&b"refs/stash"[..])) {
             repo.refs.insert(b"refs/stash".to_vec(), log.to_vec());
