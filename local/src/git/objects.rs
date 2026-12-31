@@ -220,6 +220,23 @@ pub fn whole(name: &str, bytes: &[u8]) -> bool {
         None => bytes.len() > 32 && sha1_smol::Sha1::from(&bytes[..bytes.len() - 20]).digest().bytes() == bytes[bytes.len() - 20..],
     }
 }
+/// The same for one that may be larger than the memory.
+pub fn whole_file(name: &str, file: &Open) -> Result<bool> {
+    let size = file.sig()?.size;
+    if loose_name(name.as_bytes()).is_some() || size < 32 {
+        return Ok(whole(name, &file.read()?));
+    }
+    let (mut sum, mut at) = (sha1_smol::Sha1::new(), 0);
+    while at < size - 20 {
+        let part = file.part(at, (size - 20 - at).min(1 << 20) as usize)?;
+        if part.is_empty() {
+            return Ok(false);
+        }
+        sum.update(&part);
+        at += part.len() as u64
+    }
+    Ok(file.part(at, 21)? == sum.digest().bytes())
+}
 fn readable(root: &mut Tree, path: &[u8]) -> Result<Option<Open>> {
     match root.read(path) {
         Err(e) if e.one_file => Ok(None),

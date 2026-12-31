@@ -2,7 +2,7 @@
 use super::{state::*, tests::git};
 use crate::{Options, Place};
 use std::path::PathBuf;
-use syncia_core::{At, Changes, Disk, Path};
+use syncia_core::{At, Changes, Disk, Engine, Id, Path, Side, Store};
 
 pub struct Laptop {
     pub root: PathBuf,
@@ -18,7 +18,9 @@ impl Laptop {
         new
     }
     pub fn open(&mut self) {
-        self.place = Some(Place::open(&self.root, &self.side, Options::default()).unwrap())
+        // A command that starts in this moment has the lock too.
+        let r = (0..).map(|_| Place::open(&self.root, &self.side, Options::default())).find(|r| !r.as_ref().is_err_and(|e| e.to_string().contains("already")));
+        self.place = Some(r.unwrap().unwrap())
     }
     fn items(&mut self) -> Vec<String> {
         let place = self.place.as_mut().unwrap();
@@ -134,4 +136,288 @@ fn moments() {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(found > 20, "{found}")
     })
+}
+
+/// Two laptops. Everything that one sends reaches the other at once.
+struct Two {
+    dir: tempfile::TempDir,
+    on: [Option<(Laptop, Engine)>; 2],
+    round: u64,
+}
+const SIDES: [Side; 2] = [Side::Leader, Side::Follower];
+impl Two {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let on = ["a", "b"].map(|name| {
+            let mut l = Laptop::new(dir.path(), name);
+            l.place.as_mut().unwrap().pair(Id(1)).unwrap();
+            let engine = l.place.as_mut().unwrap().start(if name == "a" { SIDES[0] } else { SIDES[1] }).unwrap();
+            Some((l, engine))
+        });
+        Two { dir, on, round: 0 }
+    }
+    fn at(&self, l: usize, path: &str) -> PathBuf {
+        self.dir.path().join(["a", "b"][l]).join(path)
+    }
+    fn on(&mut self, l: usize) -> (&mut Place, &mut Engine) {
+        let (laptop, engine) = self.on[l].as_mut().unwrap();
+        (laptop.place.as_mut().unwrap(), engine)
+    }
+    /// The program ends and starts again. `false`: it ended once more at the start.
+    fn again(&mut self, l: usize, power: bool) -> bool {
+        self.on[l] = None;
+        let side = self.dir.path().join(["a.syncia", "b.syncia"][l]);
+        if power {
+            let db = rusqlite::Connection::open(side.join("records.db")).unwrap();
+            db.execute("REPLACE INTO meta VALUES ('running', x'00')", []).unwrap();
+        }
+        let mut laptop = Laptop { side, root: self.at(l, ""), place: None };
+        laptop.open();
+        let engine = laptop.place.as_mut().unwrap().start(SIDES[l]).unwrap();
+        self.on[l] = Some((laptop, engine));
+        true
+    }
+    /// `None`: it stopped at a step.
+    fn once(&mut self) -> Option<()> {
+        self.round += 1;
+        let round = self.round;
+        let mut wire = std::collections::VecDeque::new();
+        for l in 0..2 {
+            let (place, engine) = self.on(l);
+            place.retry();
+            wire.extend(engine.begin(place, round).ok()?.into_iter().map(|m| (1 - l, m)))
+        }
+        while let Some((to, mut msg)) = wire.pop_front() {
+            let (place, _) = self.on(to);
+            let mut wants = place.lacking(&mut msg).unwrap();
+            for git in place.take_asks() {
+                let files = self.on(1 - to).0.object_files(&git).unwrap();
+                wants.extend(self.on(to).0.told_objects(&git, files).ok()?);
+                loop {
+                    for want in std::mem::take(&mut wants) {
+                        let Some(bytes) = self.on(1 - to).0.whole(&want).unwrap() else { continue };
+                        assert!(self.on(to).0.add_whole(&want, &bytes).unwrap(), "{want:?}")
+                    }
+                    wants = self.on(to).0.next_objects(&git).ok()?;
+                    if wants.is_empty() {
+                        break;
+                    }
+                }
+            }
+            for want in wants {
+                let Some(bytes) = self.on(1 - to).0.whole(&want).unwrap() else { continue };
+                assert!(self.on(to).0.add_whole(&want, &bytes).unwrap())
+            }
+            let (place, engine) = self.on(to);
+            wire.extend(engine.receive_msg(place, round, msg).ok()?.into_iter().map(|m| (1 - to, m)))
+        }
+        for l in 0..2 {
+            let (place, engine) = self.on(l);
+            if round % 2 == 0 { engine.tidy(place).ok()? } else { engine.checkpoint(place).ok()? }
+            if place.new_rules(&[]).unwrap() {
+                engine.tidy(place).ok()?;
+                place.take_rules().unwrap()
+            }
+        }
+        Some(())
+    }
+    /// The program of this one ends after so many steps, and starts again. `false`: there were not so many.
+    fn stop(&mut self, l: usize, steps: u32, power: bool) -> bool {
+        self.on(l).0.steps = Some(steps);
+        let stopped = (0..4).any(|_| self.once().is_none());
+        if stopped {
+            self.again(l, power);
+        }
+        self.on(l).0.steps = None;
+        stopped
+    }
+    fn sync(&mut self) {
+        for i in 0..12 {
+            if self.once().is_none() {
+                let e = [0, 1].map(|l| self.on(l).0.error());
+                panic!("{e:?}")
+            }
+            let open = [0, 1].map(|l| self.on(l).0.open_rows());
+            if i > 3 && open.iter().all(|o| o.is_empty()) && [0, 1].iter().all(|&l| !self.on(l).0.new_rules(&[]).unwrap()) {
+                return;
+            }
+        }
+        for l in 0..2 {
+            let denied = self.on(l).0.denied();
+            println!("{l}: {:?} {denied:?}", self.on(l).0.open_rows())
+        }
+        panic!("it does not end")
+    }
+    /// What git says about a repository, and all files.
+    fn says(&self, l: usize, x: &str) -> String {
+        let x = self.at(l, x);
+        let mut out = String::new();
+        let mut settings: Vec<_> = git(&x, &["config", "--local", "--get-regexp", "remote|branch|user"]).lines().map(|l| l.to_string()).collect();
+        settings.sort();
+        out += &settings.join("\n");
+        for args in [&["symbolic-ref", "-q", "HEAD"][..], &["rev-parse", "HEAD"], &["status", "--porcelain=v2", "--untracked-files=all"], &["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags", "refs/stash", "refs/notes"], &["stash", "list"], &["ls-files", "-s"], &["fsck", "--strict", "--no-dangling"]] {
+            out += &format!("{args:?}\n{}\n", git(&x, args))
+        }
+        let mut left = vec![x.clone()];
+        let mut files = vec![];
+        while let Some(at) = left.pop() {
+            for e in std::fs::read_dir(at).unwrap() {
+                let e = e.unwrap();
+                if e.file_type().unwrap().is_dir() {
+                    if e.file_name() != ".git" {
+                        left.push(e.path())
+                    }
+                } else {
+                    files.push(format!("{} {:?} {}", e.path().strip_prefix(&x).unwrap().display(), std::fs::read_link(e.path()).ok(), String::from_utf8_lossy(&std::fs::read(e.path()).unwrap_or_default())))
+                }
+            }
+        }
+        files.sort();
+        out + &files.join("\n")
+    }
+    fn same(&mut self, x: &str) -> String {
+        self.sync();
+        let [a, b] = [0, 1].map(|l| self.says(l, x));
+        if a != b {
+            let (a, b): (Vec<_>, Vec<_>) = (a.lines().collect(), b.lines().collect());
+            a.iter().zip(&b).filter(|(a, b)| a != b).take(9).for_each(|(a, b)| println!("a: {a}\nb: {b}"));
+            panic!("not the same")
+        }
+        a
+    }
+}
+
+/// A day of work, now on one laptop and then on the other.
+#[test]
+fn both_have_the_same_repository() {
+    let mut t = Two::new();
+    let [a, b] = [t.at(0, "p/x"), t.at(1, "p/x")];
+    std::fs::create_dir_all(&a).unwrap();
+    git(&a, &["init", "-q", "-b", "main"]);
+    t.same("p/x");
+    write(&a, &[("f", "1\n"), ("d/g", "2\n"), (".gitignore", "*.log\nout/\n"), ("a.log", "log"), ("out/o", "o"), ("new", "n")]);
+    std::os::unix::fs::symlink("d/g", a.join("link")).unwrap();
+    git(&a, &["add", "f", "d", ".gitignore", "link"]);
+    t.same("p/x");
+    git(&a, &["commit", "-qm", "1"]);
+    git(&a, &["config", "user.name", "Somebody"]);
+    git(&a, &["remote", "add", "origin", "https://example.com/x"]);
+    t.same("p/x");
+    assert_eq!(git(&b, &["log", "--format=%s"]), "1");
+    // On the other one now: branches, tags, a stash, a file that goes, another that moves.
+    git(&b, &["checkout", "-qb", "topic/one"]);
+    write(&b, &[("f", "more\n"), ("d/h", "h")]);
+    git(&b, &["mv", "d/g", "moved"]);
+    git(&b, &["add", "."]);
+    git(&b, &["commit", "-qm", "2"]);
+    t.same("p/x");
+    git(&b, &["tag", "-am", "tag", "v1"]);
+    write(&b, &[("f", "stashed\n")]);
+    git(&b, &["stash", "-q"]);
+    write(&b, &[("f", "again\n")]);
+    git(&b, &["stash", "-q"]);
+    write(&b, &[("d", "")][..0]);
+    t.same("p/x");
+    git(&a, &["checkout", "-q", "main"]);
+    git(&a, &["stash", "drop", "-q"]);
+    write(&a, &[("f", "main\n")]);
+    git(&a, &["commit", "-qam", "3"]);
+    t.same("p/x");
+    // A merge that stops in the middle, and goes on elsewhere.
+    git(&a, &["merge", "topic/one"]);
+    assert!(t.same("p/x").contains("u UU N..."));
+    write(&b, &[("f", "both\n")]);
+    git(&b, &["add", "f"]);
+    git(&b, &["commit", "-qm", "merged"]);
+    git(&b, &["branch", "-d", "topic/one"]);
+    git(&b, &["gc", "-q"]);
+    t.same("p/x");
+    assert!(git(&a, &["log", "--format=%s"]).starts_with("merged\n"));
+    assert!(!git(&a, &["branch"]).contains("topic"));
+    // A branch goes back: the commit that is on no branch any more can still be found.
+    let lost = git(&b, &["rev-parse", "HEAD"]);
+    git(&b, &["reset", "-q", "--hard", "HEAD~"]);
+    std::fs::write(b.join(".gitignore"), "out/\n").unwrap();
+    t.same("p/x");
+    assert!(git(&a, &["for-each-ref", "refs/syncia"]).contains(&lost));
+    // The whole project goes.
+    std::fs::remove_dir_all(&b).unwrap();
+    t.sync();
+    assert!(!a.exists(), "{}", String::from_utf8_lossy(&std::process::Command::new("find").arg(&a).output().unwrap().stdout));
+}
+
+/// The program ends at any step of a landing, with or without the power. Afterwards there is the old or the new one, and it is finished.
+#[test]
+fn stopped_anywhere() {
+    everywhere(|steps, power| {
+        let mut t = Two::new();
+        let [a, b] = [t.at(0, "x"), t.at(1, "x")];
+        std::fs::create_dir_all(&a).unwrap();
+        git(&a, &["init", "-q", "-b", "main"]);
+        write(&a, &[("f", "1\n"), ("d/g", "2\n"), ("gone", "")]);
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-qm", "1"]);
+        git(&a, &["branch", "o"]);
+        t.same("x");
+        write(&a, &[("f", "2\n"), ("h", "h")]);
+        std::fs::remove_file(a.join("gone")).unwrap();
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-qm", "2"]);
+        git(&a, &["branch", "-f", "o"]);
+        write(&a, &[("f", "3\n")]);
+        let stopped = t.stop(1, steps, power);
+        if stopped {
+            let status = git(&b, &["status", "--porcelain"]);
+            assert!(["", " M f"].contains(&&*status), "{steps}: {status}");
+        }
+        t.same("x");
+        assert_eq!(std::fs::read_to_string(b.join("f")).unwrap(), "3\n", "{steps}");
+        stopped
+    })
+}
+/// The same for a repository that is new, and one that goes.
+#[test]
+fn stopped_at_the_first_and_the_last() {
+    everywhere(|steps, power| {
+        let mut t = Two::new();
+        let [a, b] = [t.at(0, "x"), t.at(1, "x")];
+        std::fs::create_dir_all(&a).unwrap();
+        git(&a, &["init", "-q", "-b", "main"]);
+        write(&a, &[("f", "1\n"), ("d/g", "2\n")]);
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-qm", "1"]);
+        git(&a, &["branch", "o"]);
+        write(&a, &[("f", "2\n")]);
+        let first = t.stop(1, steps, power);
+        t.same("x");
+        std::fs::remove_dir_all(&b).unwrap();
+        let last = t.stop(0, steps, power);
+        t.sync();
+        assert!(!a.exists() && !b.exists(), "{steps}");
+        first || last
+    })
+}
+fn everywhere(case: impl Fn(u32, bool) -> bool + Sync) {
+    let next = std::sync::atomic::AtomicU32::new(0);
+    let end = std::sync::atomic::AtomicU32::new(u32::MAX);
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| loop {
+                let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if n / 2 >= end.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(n / 2, n % 2 == 1)));
+                match stopped {
+                    Ok(true) => {}
+                    Ok(false) => drop(end.fetch_min(n / 2, std::sync::atomic::Ordering::Relaxed)),
+                    Err(_) => {
+                        end.store(0, std::sync::atomic::Ordering::Relaxed);
+                        panic!("after {} steps, power {}", n / 2, n % 2 == 1)
+                    }
+                }
+            });
+        }
+    });
+    assert!(end.into_inner() > 20)
 }

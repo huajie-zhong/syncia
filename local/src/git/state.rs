@@ -159,7 +159,7 @@ pub struct Repo {
     pub trouble: Option<String>,
 }
 impl Repo {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Repo { all: true, stale: true, ..Repo::default() }
     }
     /// This file belongs to the checkout, also if there is none now.
@@ -237,19 +237,20 @@ impl Place {
         let dir = item(path).map(|i| i.0).or_else(|| self.repo_of(path).map(|r| r.0));
         dir.and_then(|d| self.repos.get(d)).is_some_and(|r| r.trouble.is_none() && r.seen.is_some()) && self.covered(path)
     }
+    pub(crate) fn is_repo(&mut self, dir: &[u8]) -> Result<bool> {
+        let git = join(dir, b".git");
+        Ok(self.root.is_folder(&git)? && self.root.stat(&join(&git, b"HEAD"))?.is_some())
+    }
     /// Which of these folders are repositories. `top`: all others below it are not there any more.
     pub(crate) fn find_repos(&mut self, top: &[u8], dirs: Vec<Vec<u8>>) -> Result<()> {
         let mut now = BTreeSet::new();
         self.apart.retain(|d| !below(top, d));
         for dir in dirs {
             let git = join(&dir, b".git");
-            let there = match self.root.is_folder(&git) {
-                Err(e) if e.one_file => continue,
-                r => r?,
-            };
-            if there && matches!(self.root.stat(&join(&git, b"HEAD")), Ok(Some(_))) {
+            let repo = self.is_repo(&dir);
+            if repo.as_ref().is_ok_and(|r| *r) || repo.as_ref().is_err_and(|e| e.one_file && self.repos.contains_key(&dir)) {
                 now.insert(dir);
-            } else if !there && matches!(self.root.stat(&git), Ok(Some(_))) {
+            } else if matches!(self.root.stat(&git), Ok(Some(_))) {
                 self.apart.insert(dir); // a worktree, or a submodule
             }
         }
@@ -308,8 +309,12 @@ impl Place {
     /// Content and signature of an item that is no file. `None`: it is not there.
     pub(crate) fn virtual_file(&mut self, path: &[u8]) -> Result<Option<(Seen, Body)>> {
         let Some((dir, what)) = item(path) else { return Ok(None) };
+        // Before the first look at everything nobody has named it yet.
         if !self.repos.contains_key(dir) {
-            return Ok(None);
+            if !self.is_repo(dir)? {
+                return Ok(None);
+            }
+            self.repos.insert(dir.into(), Repo::new());
         }
         self.look_into(dir)?;
         let Some(repo) = self.repos.get(dir) else { return Ok(None) };
@@ -582,13 +587,16 @@ impl Place {
         let git = join(dir, b".git");
         let mut names: Vec<Vec<u8>> = ["HEAD", "index", "packed-refs", "config", "shallow", "info/exclude", "info/attributes", "logs/refs/stash", "objects/info/alternates"].iter().chain(GOING_ON).map(|n| n.as_bytes().to_vec()).collect();
         for lock in ["index.lock", "HEAD.lock", "packed-refs.lock"] {
-            if self.root.stat(&join(&git, lock.as_bytes()))?.is_some() {
+            let lock = join(&git, lock.as_bytes());
+            if self.root.stat(&lock)?.is_some() && !self.is_mine(&lock)? {
                 return Ok(None);
             }
         }
         for top in GOING_ON_DIRS.iter().chain(&["refs"]) {
             for path in self.root.list(&join(&git, top.as_bytes()), |d| d.ends_with(b"/refs/remotes") || d.ends_with(b"/refs/syncia"))? {
-                names.push(path[git.len() + 1..].to_vec())
+                if !path.ends_with(b".lock") {
+                    names.push(path[git.len() + 1..].to_vec())
+                }
             }
         }
         // Its folder may have a name that is never listed.

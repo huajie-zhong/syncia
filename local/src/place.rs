@@ -75,6 +75,9 @@ pub struct Place {
     pub(crate) repos: BTreeMap<Vec<u8>, Repo>,
     /// Folders with a file `.git`: a worktree, or a submodule.
     pub(crate) apart: BTreeSet<Vec<u8>>,
+    /// Repositories of which objects are missing, and what the other laptop has of them.
+    pub(crate) asks: BTreeSet<Path>,
+    pub(crate) told: HashMap<Vec<u8>, crate::git::fetch::ObjectFiles>,
     /// A repository is being looked into, so nothing else begins that.
     pub(crate) gathering: bool,
     /// Some files may belong to a repository now, or no longer.
@@ -85,6 +88,8 @@ pub struct Place {
     pub(crate) brought: HashMap<Vec<u8>, crate::large::Want>,
     /// The next batch has large files.
     pub(crate) placed: bool,
+    #[cfg(test)]
+    pub(crate) steps: Option<u32>,
     /// Set once, and from then on nothing is done any more.
     error: RefCell<Option<Error>>,
     _alone: fs::File,
@@ -182,7 +187,9 @@ impl Place {
         }
         let rules: Vec<Vec<u8>> = records.meta("rules")?.map_or(Ok(vec![]), |b| postcard::from_bytes(&b))?;
         let rules = rules.into_iter().map(Rules::new).collect();
-        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), repos: BTreeMap::new(), apart: BTreeSet::new(), gathering: false, mixed: Cell::new(false), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, error: RefCell::new(None), _alone: alone })
+        let mut place = Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), repos: BTreeMap::new(), apart: BTreeSet::new(), asks: BTreeSet::new(), told: HashMap::new(), gathering: false, mixed: Cell::new(false), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, #[cfg(test)] steps: None, error: RefCell::new(None), _alone: alone };
+        place.finish_landings()?;
+        Ok(place)
     }
     /// From now on only what changes is looked at. `told` is called after every change, from another thread.
     pub fn watch(&mut self, told: impl Fn() + Send + 'static) -> Result<()> {
@@ -398,6 +405,21 @@ impl Place {
         })
     }
 
+    pub(crate) fn watch_is_off(&self) -> bool {
+        self.watch.is_none()
+    }
+    /// A folder below the synced one, for programs that want its whole name.
+    pub(crate) fn path_of(&self, dir: &[u8]) -> std::path::PathBuf {
+        self.at.join(String::from_utf8_lossy(dir).as_ref())
+    }
+    /// Only for tests: here the program ends.
+    pub(crate) fn step(&mut self) -> Result<()> {
+        #[cfg(test)]
+        if let Some(left) = &mut self.steps {
+            *left = left.checked_sub(1).ok_or_else(|| Error::new("stopped"))?
+        }
+        Ok(())
+    }
     /// It stands for a repository, and is no file.
     pub(crate) fn is_virtual(&self, path: &Path) -> bool {
         item(path.bytes()).is_some_and(|i| i.1 != Item::File)
@@ -727,7 +749,7 @@ impl Place {
         }
     }
     /// A folder goes with its last file, as in git.
-    fn leave(&mut self, path: &Path) -> Result<()> {
+    pub(crate) fn leave(&mut self, path: &Path) -> Result<()> {
         if self.options.read_only {
             return Ok(());
         }
@@ -744,6 +766,10 @@ impl Place {
     fn try_keep(&mut self, from: &At, path: Option<&Path>) -> Result<Option<At>> {
         let a = self.find(from)?.1;
         let name = path.map_or(&b"unknown"[..], |p| p.bytes());
+        // The repository itself may go there too.
+        let state = [name, b".state"].concat();
+        let checkout = path.is_some_and(|p| item(p.bytes()).is_some_and(|i| i.1 == Item::Checkout));
+        let name = if checkout { &state } else { name };
         let mut day = [b"history/", date().as_bytes(), b"/", name].concat();
         // An older version of a file that has the name of a folder now: `work` is there, so `work/a` becomes `work~a`.
         for i in day.len() - name.len()..day.len() {
@@ -758,6 +784,9 @@ impl Place {
             match self.rename_path(from, &a, &to, &b)? {
                 Renamed::Yes(..) => {
                     self.kept.insert(n, b);
+                    if let (At::Old(no, i), true) = (from, checkout) {
+                        self.keep_replaced(*no, *i)?
+                    }
                     self.tidy(from)?;
                     if let (At::Old(..), Some(path)) = (from, path) {
                         match self.leave(path) {
@@ -930,7 +959,16 @@ impl Disk for Place {
         self.keep_error(r)
     }
     fn rename(&mut self, from: &At, to: &At) -> Res<Moved> {
-        let r = self.try_rename(from, to);
+        let r = match (from, to) {
+            (At::Live(path), _) | (_, At::Live(path)) if self.is_virtual(path) => {
+                let r = self.move_item(from, to);
+                if let (At::New(..), Ok(Moved::Busy)) = (from, &r) {
+                    self.impossible.insert(path.clone());
+                }
+                r
+            }
+            _ => self.try_rename(from, to),
+        };
         if let (At::Live(path), Ok(Moved::Busy)) = (from, &r) {
             self.denied.insert(path.clone());
         } else {
@@ -1005,7 +1043,8 @@ impl Disk for Place {
     }
     fn drop_packs(&mut self, no: u64) -> Res<()> {
         self.packs.drop_until(no);
-        self.keep_error(Ok(()))
+        let r = self.drop_journals(no);
+        self.keep_error(r)
     }
 }
 
