@@ -67,7 +67,7 @@ These are simplifications of mine. A mistake here would not be noticed by the pr
 | Versions only count as equal or different, so two or three of each kind are enough | the core never orders hashes, see `decide.rs` | reading |
 | Each version that a person saves is a new text (only promise 2) | typing back exactly the deleted text makes a file that is meant to be there | reading |
 | Lists of checkpoints have at most 2 entries, of lost versions 1, of old versions 1 | the core only asks whether something is in them, and which common one is there | reading, and random runs with long lists |
-| Fields that the core does not look at in a case are left out | see the comments with `FULL` in `any.rs` | `FULL=1 EVERY=53 verify any other`: 3.4 million of 175 million cases, all follow the rules |
+| Fields that the core does not look at in a case are left out | see the comments with `FULL` in `any.rs` | `FULL=1 verify any answers`: all 131 million cases, 16 min. `FULL=1 EVERY=53 verify any other`: a sample, 3.4 of 175 million. All follow the rules |
 | A batch that lands meets a file without a question, doubt or lost version | otherwise the leader sends a question and no file | `same` tries all of these, without faults |
 | After the program has ended, it does not end again before what it did is on the disk | without this the list of what a cut can take never ends | **only random runs** |
 | Other files matter only through any answer that the core could get about them | `others` in `closed.rs` | `whole/` with real other files |
