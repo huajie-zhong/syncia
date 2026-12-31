@@ -33,7 +33,11 @@ class Laptop:
     def side(self, _): self.quiet('side')
     def wipe(self, seconds):                                              # the folder is removed; later a person connects the new one
         other = laptops[1 - self.i]; other.ask('pause'); self.ask('pause'); time.sleep(4); had = other.ask('dump')['files']      # what is on its way arrives first
-        self.ask('wipe'); time.sleep(3 + min(seconds, 12)); error = self.say('status')[1]; gone = set(had) - set(other.ask('dump')['files']); other.ask('go')
+        self.ask('wipe'); time.sleep(3 + min(seconds, 12)); error = self.say('status')[1]
+        for _ in range(15):                                               # another error may have come first: it looks again after 10 s
+            if 'is not there' in error: break
+            time.sleep(1); error = self.say('status')[1]
+        gone = set(had) - set(other.ask('dump')['files']); other.ask('go')
         if gone: problems.append(f'laptop {self.i} lost its folder, and {len(gone)} of {len(had)} files are gone from the other')
         if 'is not there' not in error: problems.append(f'laptop {self.i} has no folder and says: {error}')
         self.ask('kill'); self.say('remove', 'Work'); self.say('add', 'Work', self.root); self.ask('start'); self.ask('go')
@@ -103,16 +107,21 @@ def settle(laptops):
     """Quiet, every question answered, and then everything compared."""
     for l in laptops: l.ask('pause')
     for l in laptops: l.ask('start')
-    t = time.time(); asked = 0
+    t = time.time(); asked = 0; slow = iter([30, 90, 150, 1e9]); tell = next(slow)
     while True:
-        code, text = laptops[0].say('now')
+        code, text = laptops[0].say('status')
+        if time.time() - t > tell: print(f'   not quiet after {tell} s:', text, laptops[1].say('status')[1]); tell = next(slow)
+        if code != 11: code, text = laptops[0].say('now')
         if code == 0: break
         if code == 13: laptops[0].say('answer', '1', rng.choice(['here', 'there'])); asked += 1
         else: time.sleep(.3)
         if time.time() - t > 180: print(text, laptops[1].say('status')[1], *(l.ask('dump')['log'] for l in laptops)); return False
     dumps = [l.ask('dump') for l in laptops]; bad = list(problems)
-    before = [l.ask('cpu') for l in laptops]; time.sleep(2); used = [l.ask('cpu') - b for l, b in zip(laptops, before)]
-    if max(used) > .2: bad.append(('CPU time in 2 s without changes', used))
+    for _ in range(5):                                                    # what landed is made durable 3 s after the last round, once
+        before = [l.ask('cpu') for l in laptops]; time.sleep(2); used = [l.ask('cpu') - b for l, b in zip(laptops, before)]
+        if max(used) <= .2: break
+        print('   CPU time in 2 s', used)
+    else: bad.append(('CPU time in 2 s without changes', used))
     if dumps[0]['files'] != dumps[1]['files']: bad.append(('different', [sorted(set(a['files'].items()) - set(b['files'].items()))[:4] for a, b in (dumps, dumps[::-1])]))
     for l, d in zip(laptops, dumps):
         there = {*d['files'].values(), *d['kept']}; lost = l.must - there
