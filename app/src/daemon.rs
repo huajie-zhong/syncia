@@ -457,7 +457,10 @@ fn status(rooms: &[Room]) -> Vec<(FolderStatus, Old)> {
             done: f.done(),
             error: f.error.clone(),
             questions: f.questions().iter().map(Shown::new).collect(),
-            denied: f.denied_now(),
+            denied: f.denied_now().into_iter().map(|(p, why)| {
+                let name = crate::say::name(&String::from_utf8_lossy(p.bytes()));
+                why.map_or(name.clone(), |why| format!("{name}: {why}"))
+            }).collect(),
             trial: trial.map(|which| TrialStatus::new(which, f.last_report(), f.has_repos())),
         }, f.old.clone()));
         // A long answer means that it is busy.

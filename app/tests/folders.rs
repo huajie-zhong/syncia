@@ -708,8 +708,6 @@ fn a_repository_that_never_rests() {
             w.wait(Duration::from_secs(5));
             for l in 0..2 {
                 if merges % 2 == l && w.folders[l].questions().iter().any(|q| q.path.bytes() == b"p/.git") {
-                    let other = ["valeria", "aria"][1 - l];
-                    let _ = other;
                     git(&both[l], &["merge", "-q", "--no-edit", if l == 0 { "aria/main" } else { "valeria/main" }]);
                     merges += 1
                 }

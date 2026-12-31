@@ -72,10 +72,7 @@ impl Place {
             _ => Ok(Moved::No),
         };
         match r {
-            Err(e) if e.one_file => {
-                if std::env::var("SHOW").is_ok() { eprintln!("not landed: {e}") }
-                Ok(Moved::Busy)
-            }
+            Err(e) if e.one_file => Ok(Moved::Busy),
             r => r,
         }
     }
@@ -178,7 +175,7 @@ impl Place {
                 }
                 if start.elapsed() > PATIENCE {
                     self.unlock(dir, &names[..n])?;
-                    return Ok(no(line!()));
+                    return Ok(false);
                 }
                 thread::sleep(Duration::from_millis(5))
             }
@@ -202,7 +199,7 @@ impl Place {
     fn land(&mut self, dir: &[u8], slot: Slot, new: Option<&Checkout>) -> Result<bool> {
         let was = self.beside(&slot.file("old"))?;
         if was.is_none() && (self.repos.contains_key(dir) || self.apart.contains(dir)) {
-            return Ok(no(line!()));
+            return Ok(false);
         }
         let old = was.as_deref().and_then(Checkout::read).unwrap_or_default();
         let mut locks = vec![b"index.lock".to_vec(), b"HEAD.lock".to_vec()];
@@ -210,7 +207,7 @@ impl Place {
         locks.extend(branches.into_iter().flatten());
         locks.dedup();
         if !self.lock(dir, &locks)? {
-            return Ok(no(line!()));
+            return Ok(false);
         }
         let r = self.land_locked(dir, slot, &old, was.as_deref(), new);
         let landed = matches!(r, Ok(true));
@@ -233,16 +230,16 @@ impl Place {
             self.repos.get_mut(dir).into_iter().for_each(|r| r.stale = true);
             self.look_into(dir)?;
             if self.repos.get(dir).is_none_or(|r| r.bytes != was || r.trouble.is_some()) {
-                return Ok(no(line!()));
+                return Ok(false);
             }
         }
-        let Some((journal, sigs)) = self.plan(dir, old, new)? else { return Ok(no(line!())) };
+        let Some((journal, sigs)) = self.plan(dir, old, new)? else { return Ok(false) };
         self.side.write(&slot.file("journal"), &sealed(&journal)?, Kind::File)?;
         files::flush_hard(&mut self.side, self.options.pads)?;
         self.step()?;
         if !self.swap_all(slot, &journal, &sigs)? {
             self.side.remove(&slot.file("journal"))?;
-            return Ok(no(line!()));
+            return Ok(false);
         }
         self.set_points(&journal)?;
         self.step()?;
@@ -318,7 +315,7 @@ impl Place {
                 },
             };
             if self.side.stat(&staged(&full, &f.hash))?.is_none() {
-                {no(line!());return Ok(None);}
+                return Ok(None);
             }
             sigs.push(was.and_then(|w| w.1));
             swaps.push(Swap { path: full, old: was.map(|w| w.0), new: Some((f.kind, f.hash)) })
@@ -428,7 +425,7 @@ impl Place {
                     };
                     r.map(drop).or_else(|e| if e.one_file { Ok(()) } else { Err(e) })?
                 }
-                return Ok(no(line!()));
+                return Ok(false);
             }
         }
         if coming.is_empty() {
@@ -519,7 +516,7 @@ impl Place {
     /// A branch, a tag, a note, the stash or the settings.
     fn land_one(&mut self, path: &Path, dir: &[u8], what: &Item, slot: Slot, new: Option<&[u8]>) -> Result<bool> {
         if !self.repos.get(dir).is_some_and(|r| r.trouble.is_none() && r.seen.is_some()) || self.covered(path.bytes()) {
-            return Ok(no(line!()));
+            return Ok(false);
         }
         let name = match what {
             Item::Ref(name) => name.clone(),
@@ -530,7 +527,7 @@ impl Place {
             locks.push(b"packed-refs.lock".to_vec())
         }
         if !self.lock(dir, &locks)? {
-            return Ok(no(line!()));
+            return Ok(false);
         }
         let r = self.land_one_locked(path, dir, &name, slot, new);
         self.unlock(dir, &locks)?;
@@ -543,7 +540,7 @@ impl Place {
         let now = self.virtual_file(path.bytes())?.and_then(|n| n.1.bytes().map(|b| b.to_vec()));
         // An earlier try may have ended between the two steps below.
         if now != was && now.is_some() {
-            return Ok(no(line!()));
+            return Ok(false);
         }
         let git = join(dir, b".git");
         let at = join(&git, name);
@@ -558,11 +555,11 @@ impl Place {
         let (before, after) = (entries(was.as_deref().unwrap_or_default()), entries(new.unwrap_or_default()));
         let objects = self.objects(dir)?;
         if new.is_some() && after.is_empty() {
-            return Ok(no(line!()));
+            return Ok(false);
         }
         for id in &after {
             if !objects.has(&mut self.root, id)? {
-                return Ok(no(line!()));
+                return Ok(false);
             }
         }
         for id in before.iter().filter(|id| !after.contains(id)) {
@@ -584,7 +581,7 @@ impl Place {
                 let part = slot.file("ref");
                 self.side.write(&part, format!("{id}\n").as_bytes(), Kind::File)?;
                 if !matches!(self.side.rename(&part, Some(&mut self.root), &at)?, Renamed::Yes(..)) {
-                    return Ok(no(line!()));
+                    return Ok(false);
                 }
                 if stash {
                     self.step()?;
@@ -777,12 +774,6 @@ impl Place {
         }
         Ok(())
     }
-}
-fn no(line: u32) -> bool {
-    if std::env::var("SHOW").is_ok() {
-        eprintln!("not landed: line {line}")
-    }
-    false
 }
 fn slot_of(path: &[u8]) -> Option<(Slot, &str)> {
     let (no, name) = std::str::from_utf8(path).ok()?.strip_prefix("work/")?.split_once('/')?;

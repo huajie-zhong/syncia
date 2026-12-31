@@ -636,12 +636,8 @@ impl Folder {
         place.recent(find, most).unwrap_or_default().into_iter().map(|r| { let same = !open.contains(&place.item_of(&r.path)); (r, same) }).collect()
     }
     /// For a person, and why if that is known.
-    pub fn denied_now(&self) -> Vec<String> {
-        let why = |p: &Path| self.on.as_ref().and_then(|(place, _)| place.why(p));
-        self.denied().iter().map(|p| {
-            let name = crate::say::name(&String::from_utf8_lossy(p.bytes()));
-            why(p).map_or(name.clone(), |why| format!("{name}: {why}"))
-        }).collect()
+    pub fn denied_now(&self) -> Vec<(Path, Option<String>)> {
+        self.denied().into_iter().map(|p| { let why = self.on.as_ref().and_then(|(place, _)| place.why(&p)); (p, why.map(|w| w.to_string())) }).collect()
     }
     pub fn has_repos(&self) -> bool {
         self.on.as_ref().is_some_and(|(place, _)| place.has_repos())

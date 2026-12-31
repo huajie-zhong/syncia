@@ -116,7 +116,9 @@ impl Folder {
         match talk {
             Repo::Objects(repo, files) if self.small.repos.get(&repo) == Some(&false) => {
                 let wants = check(place.told_objects(&repo, files), &mut self.error)?;
-                if wants.is_empty() { self.small.repos.remove(&repo); } else { self.small.repos.insert(repo, true); }
+                // Nothing there would help. It is asked again later, not at once.
+                self.small.failed |= wants.is_empty();
+                self.small.repos.insert(repo, true);
                 self.want(wants)
             }
             Repo::Whole(want, bytes) => {
@@ -131,14 +133,15 @@ impl Folder {
                 self.small.failed |= !right
             }
             Repo::State(path, version, state) => {
-                let known = match (self.held.get_mut(&path), state) {
-                    (Some(held), Some(state)) if held.0 == version => {
-                        held.1 = Some(state);
-                        true
-                    }
-                    _ => false,
+                if self.held.get(&path).is_none_or(|held| held.0 != version) {
+                    return Ok(());
+                }
+                let Some(state) = state else {
+                    self.held.remove(&path); // asked again after the next round
+                    return Ok(());
                 };
-                if known && !self.running {
+                self.held.insert(path, (version, Some(state)));
+                if !self.running {
                     self.hold()?
                 }
             }
