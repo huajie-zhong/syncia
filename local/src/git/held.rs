@@ -81,7 +81,12 @@ impl Place {
             None => false,
         };
         if held.theirs != Some(tip) || held.on != on && !on.is_empty() {
-            (held.theirs, held.on, held.had_it) = (Some(tip), on.clone(), has_theirs)
+            // They may have merged it there, and then opened this branch.
+            let merged = match raw.refs().get(&held.on) {
+                Some(before) if held.theirs == Some(tip) && !held.had_it => self.has_commit(&objects, *before, tip)?,
+                _ => false,
+            };
+            (held.theirs, held.on, held.had_it) = (Some(tip), on.clone(), has_theirs && !merged)
         }
         held.had_it &= has_theirs;
 

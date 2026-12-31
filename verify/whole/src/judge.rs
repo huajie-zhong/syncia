@@ -107,7 +107,7 @@ impl Judge {
     /// All is quiet, and laptop `l` shows this. If Syncia is not `done`, what comes next still meets what is on its way.
     pub fn quiet(&mut self, l: usize, files: &Files, done: bool) {
         // What nobody replaced or deleted is still there, also if it would come back later.
-        for &i in &self.shown[l] { let v = &self.all[i]; if !v.over && !v.gone && !self.replaced[l].contains(&i) && !self.vague.contains(&v.path) && !self.cut && files.get(&v.path) != v.text.as_ref() && self.broken.is_none() {
+        for &i in &self.shown[l] { let v = &self.all[i]; if !v.over && !v.gone && !self.replaced[l].contains(&i) && !self.vague.contains(&v.path) && !self.cut && files.get(&v.path) != v.text.as_ref() && !matches!((files.get(&v.path), &v.text), (Some(new), Some(old)) if crate::git::after(new, old)) && self.broken.is_none() {
             self.broken = Some(format!("VANISHED: {:?} of {} on laptop {l}, and nobody did that", v.text.as_ref().unwrap(), v.path))
         } }
         if done { self.old = self.all.len(); self.kinds = Default::default() } self.seen(l, files) }
@@ -251,7 +251,7 @@ impl Judge {
             if vague || self.new.iter().any(|n| n.eq_ignore_ascii_case(p)) { continue }
             let mut heads: BTreeSet<Option<&String>> = self.all.iter().filter(|v| v.path == *p && !v.over && !v.gone).map(|v| v.text.as_ref()).collect();
             // Of two states of a repository, one can have all of the other. Then nobody is asked.
-            let less: Vec<_> = heads.iter().copied().filter(|a| heads.iter().any(|b| a != b && matches!((a, b), (Some(a), Some(b)) if crate::git::within(a, b)))).collect();
+            let less: Vec<_> = heads.iter().copied().filter(|a| heads.iter().any(|b| a != b && matches!((a, b), (Some(a), Some(b)) if crate::git::within(a, b) || crate::git::after(b, a)))).collect();
             if less.len() < heads.len() { heads.retain(|h| !less.contains(h)) }
             if self.wiped && heads.iter().all(Option::is_none) { continue } // Syncia started anew, perhaps while the file could not be read: a deleted one may come back
             if !heads.contains(&now[0]) && !(heads.is_empty() && now[0].is_none()) { return Err(format!("WRONG: {p} is {:?}, the person's last versions are {heads:?}", now[0])) }

@@ -259,6 +259,11 @@ pub fn whole(c: &Computer) -> BTreeSet<String> {
 pub fn start() { STATES.with_borrow_mut(|s| s.clear()) }
 /// A state without anything that is not committed, on this commit.
 pub fn has(text: &str, commit: &str) -> bool { STATES.with_borrow(|s| s.get(text).is_some_and(|s| s.clean && s.tip.is_some_and(|t| hex(&t) == commit))) }
+/// A repository is on its way into the history there, or out of it, and in pieces for now. Syncia finishes that first.
+pub fn moving(l: usize) -> bool { computer(l, |c, _| files_if(c, BESIDE, |p| p.starts_with("work/")).iter().any(|f| f.0.ends_with(".journal"))) }
+pub fn known(text: &str) -> bool { STATES.with_borrow(|s| s.contains_key(text) || parse(text).is_some_and(|id| s.values().any(|s| s.before.contains(&id)))) }
+/// This commit comes after the other one.
+pub fn after(new: &str, old: &str) -> bool { let (Some(new), Some(old)) = (parse(new), parse(old)) else { return false }; STATES.with_borrow(|s| s.values().any(|s| s.tip == Some(new) && s.before.contains(&old))) }
 /// All that is in the first one is in the second one too, which came later.
 pub fn within(a: &str, b: &str) -> bool { STATES.with_borrow(|s| match (s.get(a), s.get(b)) { (Some(a), Some(b)) => a.tip.is_none_or(|t| b.before.contains(&t)) && a.staged.is_subset(&b.staged) && a.files.is_subset(&b.files), _ => false }) }
 /// Git works with every repository, and no lock is left.

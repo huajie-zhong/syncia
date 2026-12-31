@@ -588,7 +588,7 @@ impl Laptops {
             { let mut n = now.borrow_mut(); if n.asleep[l].is_some_and(|t| t <= real()) { n.asleep[l] = None; n.net.wires.borrow_mut().awake[l] = true } if n.asleep[l].is_some() { continue } }
             kernel::run_background(l);
             if self.on[l].is_none() { self.start(now, l); return true }
-            if self.on[l].as_ref().is_some_and(|p| p.open()) { now.borrow_mut().judge.opened[l] = true; if let Some(was) = self.cut[l].take() { let (own, left) = left_on(l); if trace { println!("    after the repair: {own:?}") } now.borrow_mut().judge.repaired(l, &was, &own, &left) } }
+            if self.on[l].as_ref().is_some_and(|p| p.open()) { now.borrow_mut().judge.opened[l] = true; if let Some(mut was) = self.cut[l].take() { if git::moving(l) { was.retain(|t| !git::known(t)) } let (own, left) = left_on(l); if trace { println!("    after the repair: {own:?}") } now.borrow_mut().judge.repaired(l, &was, &own, &left) } }
         }
         for l in 0..2 { if std::mem::take(&mut self.failed[l]) { now.borrow_mut().judge.stops(l) } }
         let awake = { let mut n = now.borrow_mut(); let some = n.net.flow(real(), [clock(0), clock(1)]); if some { return true } [0, 1].map(|l| n.asleep[l].is_none()) };
