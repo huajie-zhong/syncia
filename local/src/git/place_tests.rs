@@ -706,6 +706,36 @@ fn unusual_repositories() {
     git(&b, &["-c", "core.editor=true", "cherry-pick", "--continue"]);
     assert_eq!(git(&b, &["log", "-1", "--format=%s"]), "pick 2");
     t.same("x");
+    // A rebase with a merge in it, in a worktree: it has names of its own for the commits that it goes back to.
+    git(&a, &["worktree", "add", "-q", "-b", "whole", "../y", "side~1"]);
+    let [c, d] = [t.at(0, "y"), t.at(1, "y")];
+    for (branch, file) in [("part", "p"), ("whole", "f")] {
+        git(&c, &["checkout", "-q", "-B", branch, "side~1"]);
+        write(&c, &[(file, branch)]);
+        git(&c, &["add", "."]);
+        git(&c, &["commit", "-qm", branch]);
+    }
+    git(&c, &["merge", "-q", "--no-edit", "part"]);
+    t.same("x");
+    assert!(git(&c, &["rebase", "--rebase-merges", "side"]).contains("could not apply"));
+    t.sync();
+    assert_eq!(git(&d, &["for-each-ref", "refs/rewritten"]), git(&c, &["for-each-ref", "refs/rewritten"]));
+    assert!(!git(&d, &["for-each-ref", "refs/rewritten"]).is_empty());
+    write(&d, &[("f", "both\n")]);
+    git(&d, &["add", "."]);
+    let said = git(&d, &["-c", "core.editor=true", "rebase", "--continue"]);
+    assert_eq!(git(&d, &["log", "-1", "--format=%s"]), "Merge branch 'part' into whole", "{said}");
+    t.sync();
+    assert_eq!(git(&c, &["rev-parse", "HEAD"]), git(&d, &["rev-parse", "HEAD"]));
+    assert!(git(&c, &["for-each-ref", "refs/rewritten"]).is_empty());
+    git(&c, &["bisect", "start", "HEAD", "HEAD~3"]);
+    t.sync();
+    assert!(git(&d, &["bisect", "log"]).contains("good:"));
+    assert!(!git(&d, &["for-each-ref", "refs/bisect"]).is_empty());
+    t.sync();
+    git(&c, &["bisect", "reset"]);
+    t.sync();
+    assert!(git(&d, &["for-each-ref", "refs/bisect"]).is_empty());
 }
 
 /// The person's list hides what git does not track. That is not a deletion on the other laptop.

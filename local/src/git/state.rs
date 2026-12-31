@@ -96,7 +96,7 @@ pub fn inside_git(path: &[u8]) -> bool {
 /// Files with nothing in them but the name of a commit.
 const COMMITS: &[&[u8]] = &[b"autostash", b"MERGE_AUTOSTASH", b"onto", b"orig-head", b"stopped-sha", b"original-commit", b"head", b"abort-safety"];
 const GOING_ON: &[&str] = &["MERGE_HEAD", "MERGE_AUTOSTASH", "MERGE_MSG", "MERGE_MODE", "SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "BISECT_START", "BISECT_TERMS", "BISECT_NAMES", "BISECT_EXPECTED_REV", "BISECT_ANCESTORS_OK"];
-const GOING_ON_DIRS: &[&str] = &["rebase-merge", "rebase-apply", "sequencer", "refs/bisect"];
+const GOING_ON_DIRS: &[&str] = &["rebase-merge", "rebase-apply", "sequencer", "refs/bisect", "refs/rewritten"];
 pub(super) fn going_on(name: &[u8]) -> bool {
     let below = |dir: &&str| name.strip_prefix(dir.as_bytes()).is_some_and(|r| r.starts_with(b"/"));
     GOING_ON.iter().any(|n| n.as_bytes() == name) || GOING_ON_DIRS.iter().any(|d| below(&d)) && !inside_git(name)
