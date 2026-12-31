@@ -1,6 +1,6 @@
 //! One laptop: the synced folder and what Syncia keeps beside it.
 use crate::{
-    git::{format::Oid, state::{item, join, Item, Repo}},
+    git::{format::Oid, state::{item, join, Item, Repo}, worktrees::Link},
     ignore::{Rules, LIST},
     files::{self, absolute, boot, flush_dir, prepare_program, Body, Clock, Kind, Lease, Renamed, Tree},
     os::{self, fs, thread, time::{Instant, SystemTime, UNIX_EPOCH}},
@@ -49,7 +49,7 @@ pub struct Place {
     /// Files that changed in the last minutes. Only used on Windows.
     recent: HashMap<Path, Instant>,
     /// The path of `root`, and what was there at the start.
-    at: std::path::PathBuf,
+    pub(crate) at: std::path::PathBuf,
     id: Vec<u8>,
     /// The path of `side`.
     pub(crate) beside: std::path::PathBuf,
@@ -73,6 +73,8 @@ pub struct Place {
     pub(crate) denied: BTreeSet<Path>,
     /// Every repository, by its folder.
     pub(crate) repos: BTreeMap<Vec<u8>, Repo>,
+    /// Those of them that are worktrees.
+    pub(crate) links: BTreeMap<Vec<u8>, Link>,
     /// Folders with a file `.git`: a worktree, or a submodule.
     pub(crate) splits: BTreeMap<Vec<u8>, crate::git::state::Split>,
     pub(crate) apart: BTreeSet<Vec<u8>>,
@@ -81,6 +83,8 @@ pub struct Place {
     pub(crate) told: HashMap<Vec<u8>, crate::git::fetch::ObjectFiles>,
     /// Why the last look into a repository failed.
     pub(crate) git_errors: HashMap<Vec<u8>, String>,
+    /// Changes that could not be put in place for a reason that a person should know.
+    pub(crate) refused: BTreeMap<Path, String>,
     /// Is the second commit in the history of the first? That never changes.
     pub(crate) contained: HashMap<(Oid, Oid), bool>,
     /// A repository is being looked into, so nothing else begins that.
@@ -194,7 +198,7 @@ impl Place {
         }
         let rules: Vec<Vec<u8>> = records.meta("rules")?.map_or(Ok(vec![]), |b| postcard::from_bytes(&b))?;
         let rules = rules.into_iter().map(Rules::new).collect();
-        let mut place = Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), repos: BTreeMap::new(), splits: BTreeMap::new(), apart: BTreeSet::new(), asks: BTreeSet::new(), told: HashMap::new(), contained: HashMap::new(), git_errors: HashMap::new(), gathering: false, locked: false, mixed: Cell::new(false), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, #[cfg(test)] steps: None, error: RefCell::new(None), _alone: alone };
+        let mut place = Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), repos: BTreeMap::new(), links: BTreeMap::new(), splits: BTreeMap::new(), apart: BTreeSet::new(), asks: BTreeSet::new(), told: HashMap::new(), contained: HashMap::new(), git_errors: HashMap::new(), refused: BTreeMap::new(), gathering: false, locked: false, mixed: Cell::new(false), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, #[cfg(test)] steps: None, error: RefCell::new(None), _alone: alone };
         place.load_splits()?;
         place.finish_landings()?;
         if place.crashed {
@@ -357,7 +361,8 @@ impl Place {
             }
         }
         let since = self.opened.2 + ago * (Clock::LONG / 120);
-        let git = self.repos.iter().flat_map(|(dir, repo)| repo.sigs().map(move |(n, sig)| (join(&join(dir, b".git"), n), sig)));
+        let place = &self;
+        let git = self.repos.iter().flat_map(|(dir, repo)| repo.sigs().map(move |(n, sig)| (place.git_path(dir, n), sig)));
         let late: Vec<Vec<u8>> = self.covered_files().chain(git).filter(|f| f.1.changed > since && !self.options.read_only).map(|f| f.0).collect();
         late.iter().for_each(|path| self.root.also(path));
         self.flush_files()?;
@@ -376,14 +381,15 @@ impl Place {
     }
     /// A round begins, and the other laptop sends again whatever could not be put in place. Or it has nothing to send.
     pub fn retry(&mut self) {
-        self.impossible.clear()
+        self.impossible.clear();
+        self.refused.clear()
     }
     /// Files and folders that Syncia leaves alone for now, because a program locks them, they belong to somebody else, or
     /// this system cannot have them.
     pub fn denied(&self) -> Vec<Path> {
         let apart = self.apart.iter().map(|dir| Path::new(&join(dir, b".git")));
         let trouble = self.repos.iter().filter(|r| r.1.trouble.is_some()).map(|r| Path::new(&join(r.0, b".git"))).filter(|p| !self.denied.contains(p));
-        self.denied.iter().chain(&self.impossible).cloned().chain(apart).chain(trouble).chain(self.root.unread.iter().map(|p| Path::new(p))).collect()
+        self.denied.iter().chain(&self.impossible).chain(self.refused.keys()).cloned().chain(apart).chain(trouble).chain(self.root.unread.iter().map(|p| Path::new(p))).collect()
     }
     /// An answer about one file. If it is the person's, and it cannot be read now, it looks as it did last time: an
     /// error must never look like a deletion. Any other such file is as good as none.

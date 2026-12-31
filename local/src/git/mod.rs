@@ -7,6 +7,7 @@ pub mod ignored;
 pub mod landing;
 pub mod objects;
 pub mod state;
+pub mod worktrees;
 #[cfg(test)]
 mod place_tests;
 #[cfg(test)]

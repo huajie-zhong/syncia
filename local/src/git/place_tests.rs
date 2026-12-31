@@ -263,10 +263,11 @@ impl Two {
         while let Some(at) = left.pop() {
             for e in std::fs::read_dir(at).unwrap() {
                 let e = e.unwrap();
+                if e.file_name() == ".git" {
+                    continue;
+                }
                 if e.file_type().unwrap().is_dir() {
-                    if e.file_name() != ".git" {
-                        left.push(e.path())
-                    }
+                    left.push(e.path())
                 } else {
                     files.push(format!("{} {:?} {}", e.path().strip_prefix(&x).unwrap().display(), std::fs::read_link(e.path()).ok(), String::from_utf8_lossy(&std::fs::read(e.path()).unwrap_or_default())))
                 }
@@ -347,6 +348,182 @@ fn both_have_the_same_repository() {
     std::fs::remove_dir_all(&b).unwrap();
     t.sync();
     assert!(!a.exists());
+}
+
+/// The same with worktrees: one beside the main folder, and one in it.
+#[test]
+fn worktrees() {
+    let mut t = Two::new();
+    let [a, b] = [t.at(0, "p/x"), t.at(1, "p/x")];
+    std::fs::create_dir_all(&a).unwrap();
+    git(&a, &["init", "-q", "-b", "main"]);
+    write(&a, &[("f", "1\n"), ("d/g", "2\n")]);
+    git(&a, &["add", "."]);
+    git(&a, &["commit", "-qm", "1"]);
+    // All of it at once.
+    git(&a, &["worktree", "add", "-q", "-b", "topic", "../w"]);
+    git(&a, &["worktree", "add", "-q", "-b", "agent", ".claude/worktrees/t 1"]);
+    let all = ["p/x", "p/w", "p/x/.claude/worktrees/t 1"];
+    let same = |t: &mut Two| all.map(|x| t.same(x));
+    same(&mut t);
+    assert_eq!(git(&b, &["worktree", "list"]).lines().count(), 3);
+    assert_eq!(git(&b, &["worktree", "prune", "-nv"]), "");
+    // Work in each of them, on either laptop.
+    let [aw, bw, bn] = [t.at(0, all[1]), t.at(1, all[1]), t.at(1, all[2])];
+    write(&bw, &[("f", "topic\n"), ("new", "n")]);
+    git(&bw, &["commit", "-qam", "2"]);
+    write(&bn, &[("d/g", "agent\n")]);
+    git(&bn, &["add", "."]);
+    same(&mut t);
+    assert_eq!(git(&aw, &["log", "-1", "--format=%s"]), "2");
+    git(&aw, &["checkout", "-qb", "other"]);
+    git(&aw, &["commit", "-q", "--allow-empty", "-m", "3"]);
+    git(&a, &["merge", "-q", "topic"]);
+    same(&mut t);
+    git(&b, &["gc", "-q"]);
+    git(&b, &["branch", "-d", "topic"]);
+    git(&bw, &["checkout", "-q", "--detach"]);
+    write(&bw, &[("f", "no branch\n")]);
+    git(&bw, &["commit", "-qam", "4"]);
+    let lost = git(&bw, &["rev-parse", "HEAD"]);
+    same(&mut t);
+    assert_eq!(git(&aw, &["rev-parse", "HEAD"]), lost);
+    // One goes, and its branch stays. The other one goes with its branch.
+    git(&a, &["worktree", "remove", "--force", ".claude/worktrees/t 1"]);
+    t.same(all[0]);
+    t.same(all[1]);
+    assert!(!bn.exists());
+    assert_eq!(git(&b, &["worktree", "list"]).lines().count(), 2);
+    assert!(git(&b, &["branch"]).contains("agent"));
+    git(&b, &["worktree", "remove", "--force", "../w"]);
+    git(&b, &["branch", "-D", "other"]);
+    let end = t.same(all[0]);
+    assert!(!aw.exists() && !end.contains("other"), "{end}");
+    // Then all goes at once.
+    git(&a, &["worktree", "add", "-q", "../w"]);
+    t.same(all[1]);
+    std::fs::remove_dir_all(&bw).unwrap();
+    std::fs::remove_dir_all(&b).unwrap();
+    t.sync();
+    // `git worktree remove` left these folders here.
+    std::fs::remove_dir_all(a.join(".claude")).unwrap();
+    assert!(std::fs::read_dir(&a).is_ok_and(|mut d| d.next().is_none()) && !aw.exists());
+}
+
+/// A branch that is open in another checkout here is not touched: a commit there would undo what came.
+#[test]
+fn a_branch_that_is_open_elsewhere() {
+    let mut t = Two::new();
+    let [a, b] = [t.at(0, "x"), t.at(1, "x")];
+    std::fs::create_dir_all(&a).unwrap();
+    git(&a, &["init", "-q", "-b", "main"]);
+    write(&a, &[("f", "1\n")]);
+    git(&a, &["add", "."]);
+    git(&a, &["commit", "-qm", "1"]);
+    git(&a, &["branch", "topic"]);
+    t.same("x");
+    // A worktree that is not in the synced folder has it open there.
+    let away = t.dir.path().join("away");
+    git(&b, &["worktree", "add", "-q", away.to_str().unwrap(), "topic"]);
+    git(&a, &["checkout", "-q", "topic"]);
+    write(&a, &[("f", "2\n")]);
+    git(&a, &["commit", "-qam", "2"]);
+    (0..6).for_each(|_| t.once().unwrap());
+    assert_eq!(git(&b, &["log", "--all", "--format=%s"]), "1");
+    assert_eq!(git(&b, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    let why = t.on(1).0.refused.values().next().cloned().unwrap_or_default();
+    assert!(why.starts_with("the branch topic is open in ") && why.contains("away"), "{why}");
+    // Work there goes on, and nothing of it is lost.
+    git(&a, &["checkout", "-q", "main"]);
+    (0..6).for_each(|_| t.once().unwrap());
+    assert_eq!(git(&b, &["log", "--all", "--format=%s"]), "1");
+    assert_eq!(git(&away, &["status", "--porcelain"]), "");
+    git(&b, &["worktree", "remove", away.to_str().unwrap()]);
+    t.same("x");
+    assert_eq!(git(&b, &["log", "-1", "--format=%s", "topic"]), "2");
+    // The same for one that is synced: it opens another branch there, while this one is opened in the main folder here.
+    git(&a, &["worktree", "add", "-q", "../w", "topic"]);
+    t.same("w");
+    git(&t.at(0, "w"), &["checkout", "-qb", "new"]);
+    git(&b, &["checkout", "-q", "--detach"]);
+    git(&a, &["checkout", "-q", "topic"]);
+    (0..6).for_each(|_| t.once().unwrap());
+    for l in 0..2 {
+        assert!(git(&t.at(l, "w"), &["status", "--porcelain"]).is_empty());
+        assert_eq!(git(&t.at(l, "x"), &["for-each-ref", "refs/heads", "--format=%(refname:short)"]), "main\nnew\ntopic");
+    }
+    assert_eq!(git(&t.at(1, "w"), &["symbolic-ref", "HEAD"]), "refs/heads/new")
+}
+/// The folders get other names, and git has to be told. Until then nothing is read as a deletion, or put in place.
+#[test]
+fn worktrees_that_git_does_not_find() {
+    let mut t = Two::new();
+    let [a, b] = [t.at(0, "x"), t.at(1, "x")];
+    std::fs::create_dir_all(&a).unwrap();
+    git(&a, &["init", "-q", "-b", "main"]);
+    write(&a, &[("f", "1\n")]);
+    git(&a, &["add", "."]);
+    git(&a, &["commit", "-qm", "1"]);
+    git(&a, &["worktree", "add", "-q", "../w"]);
+    t.same("x");
+    t.same("w");
+    let [y, w, bw] = [t.at(0, "y"), t.at(0, "w"), t.at(1, "w")];
+    std::fs::rename(&a, &y).unwrap();
+    write(&w, &[("f", "2\n")]);
+    (0..8).for_each(|_| t.once().unwrap());
+    let place = t.on(0).0;
+    let broken = Path::new(b"w/.git");
+    assert!(place.denied().contains(&broken) && place.why(&broken).unwrap().contains("git worktree repair"));
+    assert_eq!(std::fs::read_to_string(bw.join("f")).unwrap(), "1\n");
+    assert_eq!(git(&bw, &["status", "--porcelain"]), "");
+    git(&y, &["worktree", "repair", w.to_str().unwrap()]);
+    t.same("y");
+    assert!(t.same("w").contains("M f") || !b.exists());
+    assert!(!b.exists());
+    assert_eq!(git(&bw, &["worktree", "list"]).lines().count(), 2);
+    // The worktree itself, with git.
+    git(&t.at(1, "y"), &["worktree", "move", "../w", "../v"]);
+    t.same("y");
+    t.same("v");
+    assert!(!w.exists());
+    // A question about one of them is one of git, too.
+    write(&t.at(0, "v"), &[("f", "3\n")]);
+    git(&t.at(0, "v"), &["commit", "-qam", "3"]);
+    write(&t.at(1, "v"), &[("f", "4\n")]);
+    git(&t.at(1, "v"), &["commit", "-qam", "4"]);
+    (0..3).for_each(|_| t.once().unwrap());
+    let open = t.on(0).0.open_rows();
+    assert!(open.len() == 1 && open[0].0 == Path::new(b"v/.git") && open[0].1.card.is_some(), "{open:?}");
+}
+/// Every step of the landing of a worktree: a new one, a commit in it, and its end.
+#[test]
+fn worktrees_stopped_anywhere() {
+    everywhere(|steps, power| {
+        let mut t = Two::new();
+        let [a, b] = [t.at(0, "x"), t.at(1, "x")];
+        std::fs::create_dir_all(&a).unwrap();
+        git(&a, &["init", "-q", "-b", "main"]);
+        write(&a, &[("f", "1\n"), ("d/g", "2\n")]);
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-qm", "1"]);
+        t.same("x");
+        git(&a, &["worktree", "add", "-q", "../w"]);
+        let new = t.stop(1, steps, power);
+        t.same("x");
+        t.same("w");
+        write(&t.at(1, "w"), &[("f", "2\n")]);
+        git(&t.at(1, "w"), &["commit", "-qam", "2"]);
+        let next = t.stop(0, steps, power);
+        t.same("w");
+        assert_eq!(git(&a, &["log", "-1", "--format=%s", "w"]), "2");
+        git(&b, &["worktree", "remove", "--force", "../w"]);
+        let end = t.stop(0, steps, power);
+        t.same("x");
+        assert!(!t.at(0, "w").exists(), "{steps}");
+        assert_eq!(git(&a, &["worktree", "list"]).lines().count(), 1, "{steps}");
+        assert_eq!(git(&a, &["log", "-1", "--format=%s", "w"]), "2");
+        new || next || end
+    })
 }
 
 /// The program ends at any step of a landing, with or without the power. Afterwards there is the old or the new one, and it is finished.

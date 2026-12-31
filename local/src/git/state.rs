@@ -1,5 +1,5 @@
 //! How a repository is now: git's own files, and every file that belongs to the checkout.
-use super::{format::*, ignored::Ignored, objects::Objects};
+use super::{format::*, ignored::Ignored, objects::Objects, worktrees::*};
 use crate::{files::{Body, Kind}, os::{thread, time::Instant}, place::Place, Error, Result, WINDOWS};
 use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, time::Duration};
 use syncia_core::{At, Body as _, Hash, Path, Seen, Sig};
@@ -15,6 +15,8 @@ pub struct Checkout {
     /// A merge, a rebase and the like that is not finished.
     pub going_on: BTreeMap<Vec<u8>, Vec<u8>>,
     pub files: Vec<Covered>,
+    /// For a worktree: the main folder of its repository.
+    pub of: Option<Vec<u8>>,
     /// Branches and the like that the other laptop never had. Only if it deleted the repository: then this is another version, and a person
     /// decides.
     pub more: Vec<Vec<u8>>,
@@ -58,7 +60,8 @@ impl Checkout {
         let branch = c.branch().is_none_or(|b| b.starts_with(b"refs/heads/") && good_ref(b));
         let commit = c.branch().is_some() || Oid::parse(&c.head).is_some();
         let safe = c.files.iter().all(|f| !inside_git(&f.path)) && c.files.windows(2).all(|w| w[0].path < w[1].path) && c.going_on.keys().all(|k| going_on(k));
-        (branch && commit && safe).then_some(c)
+        let of = c.of.as_ref().is_none_or(|of| !inside_git(of) && !of.starts_with(b"/") && !of.split(|&b| b == b'/').any(|n| n == b".." || n == b"."));
+        (branch && commit && safe && of).then_some(c)
     }
     pub fn branch(&self) -> Option<&[u8]> {
         self.head.strip_prefix(b"ref: ")
@@ -116,7 +119,7 @@ pub fn item(path: &[u8]) -> Option<(&[u8], Item)> {
         Some(_) => return None,
     }))
 }
-fn ref_item(name: &[u8]) -> bool {
+pub(super) fn ref_item(name: &[u8]) -> bool {
     name == b"refs/stash" || good_ref(name) && ["refs/heads/", "refs/tags/", "refs/notes/"].iter().any(|d| name.starts_with(d.as_bytes()))
 }
 pub fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
@@ -177,6 +180,8 @@ pub struct Repo {
     some: BTreeSet<Vec<u8>>,
     pub stale: bool,
     gone: bool,
+    /// Its worktrees.
+    pub trees: Vec<Tree>,
     /// Why it cannot be synced.
     pub trouble: Option<String>,
 }
@@ -242,7 +247,7 @@ impl Place {
             return match (what, self.repos.get(dir)) {
                 (Item::Own, _) => true,
                 (_, Some(repo)) if repo.trouble.is_some() => true,
-                (Item::Ref(name), Some(repo)) => repo.now.branch() == Some(&name),
+                (Item::Ref(name), Some(_)) => self.holder(dir, &name).is_some(),
                 _ => false,
             };
         }
@@ -274,16 +279,22 @@ impl Place {
         if matches!(item(path), Some((_, Item::Ref(_)))) {
             let row = self.records.row(&Path::new(path))?;
             // A deletion may have arrived there already, so that is told to the end: until both have this branch open.
-            let both = || Ok::<_, Error>(!self.records.row(&Path::new(&join(item(path).unwrap().0, b".git")))?.open());
+            let both = || Ok::<_, Error>(!self.open_checkout(path)?);
             return Ok(row.odd() || row.changed() && (row.here().is_some() || both()?) || self.moved_on(path)?.is_some());
         }
         Ok(true)
+    }
+    /// There is something unfinished about the checkout that has this branch open.
+    fn open_checkout(&self, path: &[u8]) -> Result<bool> {
+        let Some((dir, Item::Ref(name))) = item(path) else { return Ok(false) };
+        let dir = self.holder(dir, &name).unwrap_or(dir.to_vec());
+        Ok(self.records.row(&Path::new(&join(&dir, b".git")))?.open())
     }
     /// What both have of the open branch, if they agreed about its repository since they did about the branch by itself.
     pub(crate) fn moved_on(&self, path: &[u8]) -> Result<Option<Hash>> {
         let Some((dir, Item::Ref(name))) = item(path) else { return Ok(None) };
         let known = self.records.row(&Path::new(path))?.agreed.flatten();
-        if known.is_none() || !self.covered(path) || self.splits.contains_key(dir) || self.records.row(&Path::new(&join(dir, b".git")))?.open() {
+        if known.is_none() || !self.covered(path) || self.splits.contains_key(dir) || self.open_checkout(path)? {
             return Ok(None);
         }
         let tip = self.agreed_tip(dir, &[b"ref: ", &name[..]].concat())?;
@@ -345,8 +356,18 @@ impl Place {
         Ok(again)
     }
     pub(crate) fn is_repo(&mut self, dir: &[u8]) -> Result<bool> {
-        let git = join(dir, b".git");
-        Ok(self.root.is_folder(&git)? && self.root.stat(&join(&git, b"HEAD"))?.is_some())
+        Ok(match self.dot(dir)? {
+            Dot::Broken => true,
+            Dot::Main => {
+                self.links.remove(dir);
+                true
+            }
+            Dot::Worktree(link) => {
+                self.links.insert(dir.into(), link);
+                true
+            }
+            Dot::Other | Dot::Nothing => false,
+        })
     }
     /// Which of these folders are repositories. `top`: all others below it are not there any more.
     pub(crate) fn find_repos(&mut self, top: &[u8], dirs: Vec<Vec<u8>>) -> Result<()> {
@@ -358,13 +379,17 @@ impl Place {
             if repo.as_ref().is_ok_and(|r| *r) || repo.as_ref().is_err_and(|e| e.one_file && self.repos.contains_key(&dir)) {
                 now.insert(dir);
             } else if matches!(self.root.stat(&git), Ok(Some(_))) {
-                self.apart.insert(dir); // a worktree, or a submodule
+                self.apart.insert(dir); // a submodule, or the worktree of something that is not here
             }
         }
         self.repos.retain(|d, _| now.contains(d) || !below(top, d));
+        self.links.retain(|d, _| now.contains(d) || !below(top, d));
         for dir in now {
             if !self.repos.contains_key(&dir) {
                 self.pending.insert(Path::new(&join(&dir, b".git")));
+                // Another branch is open now.
+                let main = self.main_of(&dir).to_vec();
+                self.repos.get_mut(&main).into_iter().for_each(|r| r.stale = true);
                 self.repos.insert(dir, Repo::new());
             }
         }
@@ -375,8 +400,12 @@ impl Place {
         if let Some((dir, what)) = item(path) {
             if let Some(repo) = self.repos.get_mut(dir) {
                 repo.stale = true;
-                let dir = join(dir, b".git");
-                self.pending.insert(Path::new(&dir));
+                let git = join(dir, b".git");
+                self.pending.insert(Path::new(&git));
+                self.mark_trees(dir, path.get(git.len() + 1..).unwrap_or_default());
+                // A worktree that came or went.
+                let main = self.main_of(dir).to_vec();
+                self.repos.get_mut(&main).into_iter().for_each(|r| r.stale = true)
             } else {
                 self.all = true // a new one
             }
@@ -405,9 +434,12 @@ impl Place {
     }
     /// Why this is not synced now, if that is known.
     pub fn why(&self, path: &Path) -> Option<&str> {
+        if let Some(why) = self.refused.get(path) {
+            return Some(why);
+        }
         let (dir, _) = item(path.bytes())?;
         if self.apart.contains(dir) {
-            return Some("a worktree or a submodule, which cannot be synced yet");
+            return Some("a submodule, or a worktree of a repository that is not synced");
         }
         self.repos.get(dir)?.trouble.as_deref().or(self.git_errors.get(dir).map(|e| &**e))
     }
@@ -429,7 +461,7 @@ impl Place {
     fn items_of(&self, dir: &[u8]) -> Vec<Vec<u8>> {
         let git = join(dir, b".git");
         let Some(repo) = self.repos.get(dir).filter(|r| r.trouble.is_none() && r.seen.is_some()) else { return vec![] };
-        let files = [&b"config"[..], b"info/exclude", b"info/attributes"].into_iter().filter(|f| repo.raw.get(f).is_some());
+        let files = [&b"config"[..], b"info/exclude", b"info/attributes"].into_iter().filter(|f| repo.now.of.is_none() && repo.raw.get(f).is_some());
         [git.clone()].into_iter().chain(files.chain(repo.refs.keys().map(|k| &k[..])).map(|n| join(&git, n))).collect()
     }
     /// Content and signature of an item that is no file. `None`: it is not there.
@@ -469,6 +501,7 @@ impl Place {
         match what {
             Item::Checkout => Some(repo.bytes.clone()),
             Item::Ref(name) => repo.refs.get(&name).cloned(),
+            Item::Config if repo.now.of.is_some() => None,
             Item::Config => Some(shared_config(repo.raw.get(b"config").unwrap_or_default())).filter(|c| !c.is_empty()),
             Item::File | Item::Own => None,
         }
@@ -534,9 +567,20 @@ impl Place {
     fn look_once(&mut self, dir: &[u8]) -> Result<Option<&'static str>> {
         let begin = Instant::now();
         let git = join(dir, b".git");
+        match self.dot(dir)? {
+            Dot::Worktree(link) => drop(self.links.insert(dir.into(), link)),
+            Dot::Broken => {
+                self.mixed.set(true);
+                let repo = self.repos.get_mut(dir).unwrap();
+                (repo.trouble, repo.stale) = (Some(BROKEN.into()), false);
+                return Ok(None);
+            }
+            _ => drop(self.links.remove(dir)),
+        }
         let Some(raw) = self.raw(dir)? else { return Ok(Some("git is at work")) };
         if raw.get(b"HEAD").is_none() && !self.is_repo(dir)? {
             self.repos.remove(dir);
+            self.links.remove(dir);
             self.all = true;
             return Ok(None);
         }
@@ -679,8 +723,14 @@ impl Place {
         files.sort_by(|a, b| a.path.cmp(&b.path));
         let going_on = raw.files.iter().filter(|f| going_on(f.0)).map(|f| (f.0.clone(), f.1.clone())).collect();
         let more: Vec<Vec<u8>> = self.records.meta(&more(dir))?.and_then(|b| postcard::from_bytes(&b).ok()).unwrap_or_default();
-        let now = Checkout { tip: now.branch().and_then(|b| refs.get(b).copied()), index, going_on, files, more, ..now };
-        repo.refs = refs.into_iter().filter(|(name, _)| ref_item(name) && now.branch() != Some(name) && name != b"refs/stash").map(|(name, id)| (name, format!("{id}\n").into_bytes())).collect();
+        let of = self.links.get(dir).map(|l| l.main.clone());
+        let trees = if of.is_none() { self.trees(dir, &raw)? } else { vec![] };
+        let opened = |trees: &[Tree]| trees.iter().map(|t| (t.dir.clone(), t.branch.clone())).collect::<Vec<_>>();
+        switched |= opened(&trees) != opened(&repo.trees);
+        repo.trees = trees;
+        let now = Checkout { tip: now.branch().and_then(|b| refs.get(b).copied()), index, going_on, files, of, more, ..now };
+        let held = |name: &Vec<u8>| now.branch() == Some(name) || repo.trees.iter().any(|t| t.dir.is_some() && t.branch.as_ref() == Some(name));
+        repo.refs = refs.into_iter().filter(|(name, _)| now.of.is_none() && ref_item(name) && !held(name) && name != b"refs/stash").map(|(name, id)| (name, format!("{id}\n").into_bytes())).collect();
         if let Some(log) = raw.get(b"logs/refs/stash").filter(|_| raw.refs().contains_key(&b"refs/stash"[..])) {
             repo.refs.insert(b"refs/stash".to_vec(), log.to_vec());
         }
@@ -694,7 +744,7 @@ impl Place {
         repo.seen = Some(made_up(&Body::new(Kind::File, bytes.clone())));
         debug_assert_eq!(repo.seen.map(|s| s.hash), Some(hash));
         // What the core sees of the others may have changed too.
-        for name in repo.refs.keys().chain(raw.refs().keys()).map(|k| &k[..]).chain([&b"config"[..], b"info/exclude", b"info/attributes"]) {
+        for name in repo.refs.keys().chain(raw.refs().keys().filter(|_| now.of.is_none())).map(|k| &k[..]).chain([&b"config"[..], b"info/exclude", b"info/attributes"]).filter(|_| now.of.is_none()) {
             let path = Path::new(&join(git, name));
             if self.records.row(&path)?.seen.is_some() || ref_item(name) {
                 self.pending.insert(path);
@@ -733,25 +783,28 @@ impl Place {
     }
     /// Git's files that matter. `None`: git is writing just now.
     pub(crate) fn raw(&mut self, dir: &[u8]) -> Result<Option<Raw>> {
-        let git = join(dir, b".git");
+        let tree = self.links.contains_key(dir);
         let mut names: Vec<Vec<u8>> = ["HEAD", "index", "packed-refs", "config", "shallow", "info/exclude", "info/attributes", "logs/refs/stash", "objects/info/alternates"].iter().chain(GOING_ON).map(|n| n.as_bytes().to_vec()).collect();
         for lock in ["index.lock", "HEAD.lock", "packed-refs.lock"] {
-            let lock = join(&git, lock.as_bytes());
+            let lock = self.git_path(dir, lock.as_bytes());
             if self.root.stat(&lock)?.is_some() && !self.left_over(&lock)? {
                 return Ok(None);
             }
         }
-        for top in GOING_ON_DIRS.iter().chain(&["refs"]) {
-            for path in self.root.list(&join(&git, top.as_bytes()), |d| d.ends_with(b"/refs/remotes") || d.ends_with(b"/refs/syncia"))? {
+        // The branches of a worktree are looked at with the main folder, except for the one that is open.
+        for top in GOING_ON_DIRS.iter().chain(&["refs", "worktrees"][..if tree { 0 } else { 2 }]) {
+            let at = self.git_path(dir, top.as_bytes());
+            for path in self.root.list(&at, |d| d.ends_with(b"/refs/remotes") || d.ends_with(b"/refs/syncia") || *top == "worktrees" && d.ends_with(b"/logs"))? {
+                let name = [top.as_bytes(), &path[at.len()..]].concat();
                 if path.ends_with(b".lock") {
                     self.left_over(&path)?;
-                } else {
-                    names.push(path[git.len() + 1..].to_vec())
+                } else if *top != "worktrees" || name.split(|&b| b == b'/').count() == 3 && (name.ends_with(b"/HEAD") || name.ends_with(b"/gitdir")) {
+                    names.push(name)
                 }
             }
         }
         // Its folder may have a name that is never listed.
-        let head = self.root.read(&join(&git, b"HEAD"))?.map(|f| f.read()).transpose()?.unwrap_or_default();
+        let head = self.root.read(&self.git_path(dir, b"HEAD"))?.map(|f| f.read()).transpose()?.unwrap_or_default();
         if let Some(branch) = head.trim_ascii().strip_prefix(b"ref: ") {
             if good_ref(branch) {
                 names.push(branch.to_vec())
@@ -759,7 +812,7 @@ impl Place {
         }
         let mut raw = Raw::default();
         for name in names {
-            let path = join(&git, &name);
+            let path = self.git_path(dir, &name);
             let Some(sig) = self.root.stat(&path)? else { continue };
             if let Some((was, bytes)) = self.repos.get(dir).and_then(|r| r.read.get(&name)) {
                 if *was == sig {
@@ -794,7 +847,8 @@ impl Place {
         Ok(mine)
     }
     pub(crate) fn objects(&mut self, dir: &[u8]) -> Result<Objects> {
-        Objects::new(&mut self.root, &join(dir, b".git"))
+        let git = join(self.main_of(dir), b".git");
+        Objects::new(&mut self.root, &git)
     }
 }
 fn named(dir: &[u8], end: &str) -> Vec<u8> {

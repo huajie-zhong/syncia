@@ -1,6 +1,6 @@
 //! Putting a checkout in place, or a branch, a tag, the stash or settings. Git is locked out meanwhile. A checkout goes by a
 //! journal: after a crash it is carried out to the end before anything else, so what is there is the old one or the new one.
-use super::{format::*, ignored::Ignored, state::*};
+use super::{format::*, ignored::Ignored, state::*, worktrees::Link};
 use crate::{files::{self, Kind, Lease, Renamed}, os::{self, thread, time::Instant}, place::{date, Place}, Error, Result, WINDOWS};
 use std::{collections::{HashMap, HashSet}, time::Duration};
 use syncia_core::{At, Hash, Moved, Path, Sig};
@@ -19,10 +19,10 @@ struct Swap {
     old: Option<Hash>,
     new: Option<(Kind, Hash)>,
 }
-/// One of git's own files, below `.git`.
+/// One of git's own files.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Point {
-    name: Vec<u8>,
+    path: Vec<u8>,
     old: Option<Vec<u8>>,
     new: Option<Vec<u8>>,
 }
@@ -34,6 +34,8 @@ struct Journal {
     points: Vec<Point>,
     /// The whole repository goes.
     gone: bool,
+    /// It is a worktree.
+    link: Option<Link>,
 }
 fn sealed(j: &Journal) -> Result<Vec<u8>> {
     let bytes = postcard::to_stdvec(j)?;
@@ -114,7 +116,9 @@ impl Place {
         let mut names = vec![];
         for (name, text) in refs {
             let here = Hash(*blake3::hash(&text).as_bytes());
-            if self.records.row(&Path::new(&join(&join(dir, b".git"), &name)))?.agreed != Some(Some(here)) {
+            // Or it had it open.
+            let open = self.agreed_tip(dir, &[b"ref: ", &name[..]].concat())?.is_some_and(|tip| text == format!("{tip}\n").as_bytes());
+            if !open && self.records.row(&Path::new(&join(&join(dir, b".git"), &name)))?.agreed != Some(Some(here)) {
                 names.push(name)
             }
         }
@@ -151,8 +155,11 @@ impl Place {
     /// The empty folders that are left of a repository.
     fn clear(&mut self, dir: &[u8]) -> Result<()> {
         let git = join(dir, b".git");
-        let dirs = std::cell::RefCell::new(vec![git.clone()]);
-        self.root.list(&git, |d| {
+        let link = self.links.remove(dir);
+        let top = link.as_ref().map_or(git.clone(), |l| l.own());
+        let dirs = std::cell::RefCell::new(vec![top.clone()]);
+        dirs.borrow_mut().extend(link.map(|l| join(&l.main, b".git/worktrees")));
+        self.root.list(&top, |d| {
             dirs.borrow_mut().push(d.to_vec());
             false
         })?;
@@ -183,25 +190,24 @@ impl Place {
     }
 
     /// All of these, or none and `false`. An end of the program must not leave one behind: `unlock_all`.
-    fn lock(&mut self, dir: &[u8], names: &[Vec<u8>]) -> Result<bool> {
-        self.side.replace(b"repos/locks", &postcard::to_stdvec(&(dir, names))?)?;
+    fn lock(&mut self, locks: &[Vec<u8>]) -> Result<bool> {
+        self.side.replace(b"repos/locks", &postcard::to_stdvec(locks)?)?;
         self.locked = true;
         let start = Instant::now();
-        for (n, name) in names.iter().enumerate() {
-            let to = join(&join(dir, b".git"), name);
+        for (n, to) in locks.iter().enumerate() {
             loop {
                 self.step()?;
                 self.side.write(b"repos/lock", MINE, Kind::File)?;
-                if let Renamed::Yes(..) = self.side.rename(b"repos/lock", Some(&mut self.root), &to)? {
+                if let Renamed::Yes(..) = self.side.rename(b"repos/lock", Some(&mut self.root), to)? {
                     break;
                 }
                 // One of ours that stayed there when the folder was away for a moment.
-                if self.is_mine(&to)? {
-                    self.root.remove(&to)?;
+                if self.is_mine(to)? {
+                    self.root.remove(to)?;
                     continue;
                 }
                 if start.elapsed() > PATIENCE {
-                    self.unlock(dir, &names[..n])?;
+                    self.unlock(&locks[..n])?;
                     return Ok(false);
                 }
                 thread::sleep(Duration::from_millis(5))
@@ -209,13 +215,12 @@ impl Place {
         }
         Ok(true)
     }
-    fn unlock(&mut self, dir: &[u8], names: &[Vec<u8>]) -> Result<()> {
+    fn unlock(&mut self, locks: &[Vec<u8>]) -> Result<()> {
         self.locked = false;
-        for name in names {
-            let at = join(&join(dir, b".git"), name);
+        for at in locks {
             self.step()?;
-            if self.is_mine(&at)? {
-                self.root.remove(&at)?
+            if self.is_mine(at)? {
+                self.root.remove(at)?
             }
         }
         self.side.remove(b"repos/locks")
@@ -230,24 +235,69 @@ impl Place {
             return Ok(false);
         }
         let old = was.as_deref().and_then(Checkout::read).unwrap_or_default();
+        let before = self.links.get(dir).cloned();
+        if let Some(new) = new {
+            if !self.link(dir, new, was.is_some())? {
+                return Ok(false);
+            }
+        }
+        let r = self.land_linked(dir, slot, &old, was.as_deref(), new, before.as_ref());
+        if !matches!(r, Ok(true)) && new.is_some() {
+            match before {
+                Some(link) => drop(self.links.insert(dir.into(), link)),
+                None => drop(self.links.remove(dir)),
+            }
+        }
+        r
+    }
+    /// Says what this checkout belongs to from now on. `false`: that is not here.
+    fn link(&mut self, dir: &[u8], new: &Checkout, here: bool) -> Result<bool> {
+        let link = self.links.get(dir).cloned();
+        let Some(main) = &new.of else {
+            if link.is_some() {
+                self.refused.insert(Path::new(&join(dir, b".git")), "here it is a worktree, and on the other laptop a repository of its own".into());
+            }
+            return Ok(link.is_none());
+        };
+        if link.as_ref().is_some_and(|l| l.main == *main) {
+            return Ok(true);
+        }
+        let known = |r: &Repo| r.trouble.is_none() && r.seen.is_some() && r.now.of.is_none();
+        if here && link.is_none() || main == dir || !self.repos.get(main).is_some_and(known) {
+            self.refused.insert(Path::new(&join(dir, b".git")), format!("it is a worktree of {}, which is not here", String::from_utf8_lossy(main)));
+            return Ok(false);
+        }
+        let short: Vec<u8> = dir.rsplit(|&b| b == b'/').next().unwrap_or_default().iter().map(|&b| if b <= b' ' || b"~^:?*[\\".contains(&b) { b'-' } else { b }).collect();
+        let short = short.strip_prefix(b".").map_or(short.clone(), |s| [b"-", s].concat());
+        for n in 0.. {
+            let link = Link { main: main.clone(), name: if n == 0 { short.clone() } else { [&short[..], format!("{n}").as_bytes()].concat() } };
+            if !self.root.is_folder(&link.own())? {
+                self.links.insert(dir.into(), link);
+                break;
+            }
+        }
+        Ok(true)
+    }
+    fn land_linked(&mut self, dir: &[u8], slot: Slot, old: &Checkout, was: Option<&[u8]>, new: Option<&Checkout>, before: Option<&Link>) -> Result<bool> {
         let mut locks = vec![b"index.lock".to_vec(), b"HEAD.lock".to_vec()];
-        let branches = [&old, new.unwrap_or(&old)].map(|c| c.branch().map(|b| [b, b".lock"].concat()));
+        let branches = [old, new.unwrap_or(old)].map(|c| c.branch().map(|b| [b, b".lock"].concat()));
         locks.extend(branches.into_iter().flatten());
         if new.is_some_and(|n| n.branch().is_some() && n.tip.is_none()) {
             locks.push(b"packed-refs.lock".to_vec())
         }
         locks.dedup();
-        if !self.lock(dir, &locks)? {
+        let mut locks: Vec<_> = locks.iter().map(|n| self.git_path(dir, n)).collect();
+        if !self.lock(&locks)? {
             return Ok(false);
         }
-        let r = self.land_locked(dir, slot, &old, was.as_deref(), new);
+        let r = self.land_locked(dir, slot, old, was, new, before);
         let landed = matches!(r, Ok(true));
         if landed {
             wait_for_git(&self.path_of(dir))
         }
         // `index.lock` goes last.
         locks.reverse();
-        let unlocked = self.unlock(dir, &locks);
+        let unlocked = self.unlock(&locks);
         if let (None, true) = (&new, landed) {
             self.clear(dir)?
         }
@@ -255,16 +305,32 @@ impl Place {
         unlocked?;
         Ok(landed)
     }
-    fn land_locked(&mut self, dir: &[u8], slot: Slot, old: &Checkout, was: Option<&[u8]>, new: Option<&Checkout>) -> Result<bool> {
+    fn land_locked(&mut self, dir: &[u8], slot: Slot, old: &Checkout, was: Option<&[u8]>, new: Option<&Checkout>, before: Option<&Link>) -> Result<bool> {
         // Still as it was, now that git waits.
         if let Some(was) = was {
             self.repos.get_mut(dir).into_iter().for_each(|r| r.stale = true);
+            let link = self.links.get(dir).cloned();
             self.look_into(dir)?;
             if self.repos.get(dir).is_none_or(|r| r.bytes != was || r.trouble.is_some()) {
                 return Ok(false);
             }
+            // The one that it gets, not the one that is there.
+            link.into_iter().for_each(|link| drop(self.links.insert(dir.into(), link)))
         }
-        let Some((journal, sigs)) = self.plan(dir, old, new)? else { return Ok(false) };
+        let main = self.main_of(dir).to_vec();
+        if main != dir {
+            self.repos.get_mut(&main).into_iter().for_each(|r| r.stale = true);
+            self.look_into(&main)?
+        }
+        let why = match new {
+            Some(new) => new.branch().and_then(|b| self.elsewhere(dir, b)),
+            None => self.repos.get(dir).and_then(|r| r.trees.first()).map(|t| format!("its worktree {} is still here", t.at)),
+        };
+        if let Some(why) = why {
+            self.refused.insert(Path::new(&join(dir, b".git")), why);
+            return Ok(false);
+        }
+        let Some((journal, sigs)) = self.plan(dir, old, new, before)? else { return Ok(false) };
         if was.is_none() && self.splits.contains_key(dir) {
             self.set_split(dir, Some(Split::Back))?
         }
@@ -280,6 +346,10 @@ impl Place {
         self.side.write(&slot.file("done"), b"", Kind::File)?;
         self.step()?;
         self.records.forget_meta(&more(dir))?;
+        if main != dir {
+            self.repos.get_mut(&main).into_iter().for_each(|r| r.stale = true);
+            self.pending.insert(Path::new(&join(&main, b".git")));
+        }
         if new.is_none() {
             self.repos.remove(dir);
             return Ok(true);
@@ -293,16 +363,24 @@ impl Place {
     }
     /// What has to be done. `None`: something is missing or in the way.
     #[allow(clippy::type_complexity)]
-    fn plan(&mut self, dir: &[u8], old: &Checkout, new: Option<&Checkout>) -> Result<Option<(Journal, Vec<Option<Sig>>)>> {
+    fn plan(&mut self, dir: &[u8], old: &Checkout, new: Option<&Checkout>, before: Option<&Link>) -> Result<Option<(Journal, Vec<Option<Sig>>)>> {
         let git = join(dir, b".git");
+        let link = self.links.get(dir).cloned();
         let (mut swaps, mut sigs) = (vec![], vec![]);
-        let before: HashMap<&[u8], &Covered> = old.files.iter().map(|f| (&f.path[..], f)).collect();
+        let known: HashMap<&[u8], &Covered> = old.files.iter().map(|f| (&f.path[..], f)).collect();
         let sig = |place: &Place, path: &[u8]| place.repos.get(dir).and_then(|r| r.file(path)).map(|f| f.0);
         let Some(new) = new else {
-            // `HEAD` first: without it this is no repository any more.
-            let mut all = self.root.list(&git, |_| false)?;
+            // `HEAD` first, or the file that says where it is: without it this is no repository any more.
+            let own = link.as_ref().map_or(git.clone(), |l| l.own());
+            let mut all = self.root.list(&own, |_| false)?;
             all.retain(|p| !p.ends_with(b".lock"));
-            all.sort_by_key(|p| p[git.len()..] != b"/HEAD"[..]);
+            all.sort_by_key(|p| p[own.len()..] != b"/HEAD"[..]);
+            if link.is_some() {
+                all.insert(0, git);
+                if let (None, Some(id)) = (old.branch(), old.commit()) {
+                    self.save_tip(dir, b"refs/heads/HEAD", &id)? // no branch has it
+                }
+            }
             for path in all {
                 sigs.push(self.root.stat(&path)?);
                 swaps.push(Swap { path, old: None, new: None })
@@ -311,13 +389,21 @@ impl Place {
                 sigs.push(sig(self, &f.path));
                 swaps.push(Swap { path: join(dir, &f.path), old: Some(f.hash), new: None })
             }
-            return Ok(Some((Journal { dir: dir.into(), swaps, points: vec![], gone: true }, sigs)));
+            return Ok(Some((Journal { dir: dir.into(), swaps, points: vec![], gone: true, link }, sigs)));
         };
+        // It belongs to another main folder now, which may be the old one with another name.
+        let moved = before.is_some() && before != link.as_ref();
+        if let Some(before) = before.filter(|_| moved) {
+            for path in self.root.list(&before.own(), |_| false)? {
+                sigs.push(self.root.stat(&path)?);
+                swaps.push(Swap { path, old: None, new: None })
+            }
+        }
         // Files that belonged to the old one and are not in the new one go, except for those that are only ignored now.
-        let exclude = self.there(&join(&git, b"info/exclude"))?.unwrap_or_default();
+        let exclude = self.there(&self.git_path(dir, b"info/exclude"))?.unwrap_or_default();
         let mut ignored = Ignored::new(&exclude, false);
         for f in new.files.iter().filter(|f| f.path.rsplit(|&b| b == b'/').next() == Some(b".gitignore")) {
-            let same = before.get(&f.path[..]).is_some_and(|b| b.hash == f.hash);
+            let same = known.get(&f.path[..]).is_some_and(|b| b.hash == f.hash);
             let full = join(dir, &f.path);
             let text = if same { self.there(&full)? } else { None };
             let Some(text) = text.map_or_else(|| self.beside(&staged(&full, &f.hash)), |t| Ok(Some(t)))?.map_or_else(|| self.there(&full), |t| Ok(Some(t)))? else { return Ok(None) };
@@ -333,7 +419,7 @@ impl Place {
         }
         for f in &new.files {
             let full = join(dir, &f.path);
-            let was = match before.get(&f.path[..]) {
+            let was = match known.get(&f.path[..]) {
                 Some(b) if b.hash == f.hash => continue,
                 Some(b) => Some((b.hash, sig(self, &f.path))),
                 None => match self.steady(&At::Live(Path::new(&full)))? {
@@ -346,7 +432,7 @@ impl Place {
                         }
                         // One that nobody but this laptop knows yet is not put aside.
                         if row.seen.map(|s| s.hash) != Some(here) || row.agreed != Some(Some(here)) {
-                            self.git_errors.insert(dir.into(), format!("{} is here too, and is another file", String::from_utf8_lossy(&f.path)));
+                            self.refused.insert(Path::new(&join(dir, b".git")), format!("{} is here too, and is another file", String::from_utf8_lossy(&f.path)));
                             return Ok(None);
                         }
                         Some((here, sig))
@@ -367,8 +453,18 @@ impl Place {
                 return Ok(None);
             }
         }
-        let raw = self.repos.get(dir).map(|r| r.raw.clone()).unwrap_or_default();
-        let refs = raw.refs();
+        let mut raw = self.repos.get(dir).filter(|_| !moved).map(|r| r.raw.clone()).unwrap_or_default();
+        let refs = self.refs_of(dir);
+        if link.is_some() {
+            // Its branch may not have been open here, and `W/.git` is written like the others.
+            let main = self.repos.get(self.main_of(dir)).map(|r| r.raw.files.clone()).unwrap_or_default();
+            raw.files.extend(main.into_iter().filter(|f| f.0.starts_with(b"refs/") || f.0 == b"packed-refs"));
+            for name in [&b"gitdir"[..], b"commondir"] {
+                if let Some(text) = self.there(&self.git_path(dir, name))? {
+                    raw.files.insert(name.into(), text);
+                }
+            }
+        }
         // No commit is lost.
         let lost = match (new.branch(), new.tip) {
             (Some(branch), tip) => refs.get(branch).filter(|o| Some(**o) != tip).map(|o| (branch.to_vec(), *o)),
@@ -384,9 +480,9 @@ impl Place {
                 continue;
             }
             // There is a question about this branch, or the other laptop never had these commits: that must stay in sight.
-            let row = self.records.row(&Path::new(&join(&git, &name)))?;
+            let row = self.records.row(&Path::new(&self.git_path(dir, &name)))?;
             if row.open() && name.starts_with(b"refs/heads/") && old.branch() != Some(&name) {
-                self.keep_branch(&git, &refs, &name, &id)?
+                self.keep_branch(dir, &refs, &name, &id)?
             } else {
                 self.save_tip(dir, &name, &id)?
             }
@@ -395,10 +491,10 @@ impl Place {
         let mut point = |name: &[u8], new: Option<Vec<u8>>| {
             let old = raw.get(name).map(|b| b.to_vec());
             if old != new {
-                points.push(Point { name: name.into(), old, new })
+                points.push((name.to_vec(), old, new))
             }
         };
-        if raw.get(b"HEAD").is_none() {
+        if raw.get(b"HEAD").is_none() && link.is_none() {
             let more = if WINDOWS { "\tsymlinks = false\n\tignorecase = true\n" } else { "" };
             let config = format!("[core]\n\trepositoryformatversion = 0\n\tfilemode = {}\n\tbare = false\n\tlogallrefupdates = true\n{more}", !WINDOWS);
             if self.there(&join(&git, b"config"))?.is_none() {
@@ -410,6 +506,10 @@ impl Place {
                 point(b"packed-refs", Some(without_packed(text, branch)))
             }
             point(branch, new.tip.map(|tip| format!("{tip}\n").into_bytes()))
+        }
+        if link.is_some() && raw.get(b"gitdir").is_none() {
+            point(b"commondir", Some(b"../..\n".to_vec()));
+            point(b"gitdir", Some([&self.absolute(&git)[..], b"\n"].concat()))
         }
         if raw.get(b"HEAD").map(|h| h.trim_ascii()) != Some(&new.head) {
             point(b"HEAD", Some([&new.head[..], b"\n"].concat()))
@@ -431,7 +531,14 @@ impl Place {
             });
             point(b"index", index)
         }
-        Ok(Some((Journal { dir: dir.into(), swaps, points, gone: false }, sigs)))
+        let mut points: Vec<Point> = points.into_iter().map(|(name, old, new)| Point { path: self.git_path(dir, &name), old, new }).collect();
+        if let Some(link) = &link {
+            let (old, new) = (self.there(&git)?, [b"gitdir: ", &self.absolute(&link.own())[..], b"\n"].concat());
+            if raw.get(b"gitdir").is_none() {
+                points.push(Point { path: git, old, new: Some(new) }) // last, and only now git finds it
+            }
+        }
+        Ok(Some((Journal { dir: dir.into(), swaps, points, gone: false, link }, sigs)))
     }
     /// Every file, each with a last look. If one is in the way, all go back.
     fn swap_all(&mut self, slot: Slot, journal: &Journal, sigs: &[Option<Sig>]) -> Result<bool> {
@@ -514,7 +621,7 @@ impl Place {
     }
     fn set_points(&mut self, journal: &Journal) -> Result<()> {
         let git = join(&journal.dir, b".git");
-        if !journal.gone {
+        if !journal.gone && journal.link.is_none() {
             // Git wants these folders, also if nothing is in them.
             for name in [&b"objects/info"[..], b"refs/heads"] {
                 if !self.root.is_folder(&join(&git, name))? {
@@ -526,7 +633,7 @@ impl Place {
         }
         for p in &journal.points {
             self.step()?;
-            self.set_point(&join(&git, &p.name), p.new.as_deref())?
+            self.set_point(&p.path, p.new.as_deref())?
         }
         Ok(())
     }
@@ -547,10 +654,10 @@ impl Place {
     /// A commit that no branch would have any more, for as long as the old versions of today are kept.
     fn save_tip(&mut self, dir: &[u8], name: &[u8], id: &Oid) -> Result<()> {
         let short = name.strip_prefix(b"refs/heads/").or(name.strip_prefix(b"refs/")).unwrap_or(name);
-        let base = join(&join(dir, b".git"), &[b"refs/syncia/", date().as_bytes(), b"/", short].concat());
+        let base = join(&join(self.main_of(dir), b".git"), &[b"refs/syncia/", date().as_bytes(), b"/", short].concat());
         let text = format!("{id}\n").into_bytes();
         // `git gc` may have moved the ones of before.
-        let git = join(dir, b".git");
+        let git = join(self.main_of(dir), b".git");
         let packed = packed(&self.there(&join(&git, b"packed-refs"))?.unwrap_or_default());
         for n in 1.. {
             let at = if n == 1 { base.clone() } else { [&base[..], format!("-{n}").as_bytes()].concat() };
@@ -568,14 +675,14 @@ impl Place {
         Ok(())
     }
     /// The branch goes on without this commit, so it gets one of its own beside it.
-    fn keep_branch(&mut self, git: &[u8], refs: &std::collections::BTreeMap<Vec<u8>, Oid>, name: &[u8], id: &Oid) -> Result<()> {
+    fn keep_branch(&mut self, dir: &[u8], refs: &std::collections::BTreeMap<Vec<u8>, Oid>, name: &[u8], id: &Oid) -> Result<()> {
         for n in 1.. {
             let name = [name, b"-syncia", if n == 1 { String::new() } else { format!("-{n}") }.as_bytes()].concat();
             match refs.get(&name) {
                 Some(there) if there == id => break,
                 Some(_) => {}
                 None => {
-                    self.show(&join(git, &name), format!("{id}\n").as_bytes())?;
+                    self.show(&self.git_path(dir, &name), format!("{id}\n").as_bytes())?;
                     return files::flush(&mut self.root, &mut self.side);
                 }
             }
@@ -595,18 +702,18 @@ impl Place {
     }
     /// `false`: git is at work.
     pub(super) fn unshow(&mut self, dir: &[u8], name: &[u8]) -> Result<bool> {
-        let git = join(dir, b".git");
-        let (at, locks) = (join(&git, b"packed-refs"), [b"packed-refs.lock".to_vec()]);
+        let git = join(self.main_of(dir), b".git");
+        let (at, locks) = (join(&git, b"packed-refs"), [join(&git, b"packed-refs.lock")]);
         let has = |text: Option<Vec<u8>>| text.filter(|t| packed(t).contains_key(name));
         if has(self.there(&at)?).is_some() {
-            if !self.lock(dir, &locks)? {
+            if !self.lock(&locks)? {
                 return Ok(false);
             }
             let r = match has(self.there(&at)?) {
                 Some(text) => self.set_point(&at, Some(&without_packed(&text, name))),
                 None => Ok(()),
             };
-            self.unlock(dir, &locks)?;
+            self.unlock(&locks)?;
             r?
         }
         self.root.remove(&join(&git, name))?;
@@ -622,7 +729,7 @@ impl Place {
         let line = format!("{} {to} Syncia <syncia> {secs} +0000\tsyncia: from the other laptop\n", from.unwrap_or(Oid([0; 20])));
         let logs = [Some(&b"HEAD"[..]), new.branch().filter(|_| old.branch() == new.branch())];
         for name in logs.into_iter().flatten() {
-            let at = join(&join(dir, b".git/logs"), name);
+            let at = self.git_path(dir, &join(b"logs", name));
             let before = self.there(&at)?.unwrap_or_default();
             self.set_point(&at, Some(&[&before[..], line.as_bytes()].concat()))?
         }
@@ -642,11 +749,12 @@ impl Place {
         if name != b"config" {
             locks.push(b"packed-refs.lock".to_vec())
         }
-        if !self.lock(dir, &locks)? {
+        let locks: Vec<_> = locks.iter().map(|n| self.git_path(dir, n)).collect();
+        if !self.lock(&locks)? {
             return Ok(false);
         }
         let r = self.land_one_locked(path, dir, &name, slot, new);
-        self.unlock(dir, &locks)?;
+        self.unlock(&locks)?;
         self.repos.get_mut(dir).into_iter().for_each(|r| r.stale = true);
         r
     }
@@ -675,6 +783,10 @@ impl Place {
         }
         // Open since a moment ago: it goes with the checkout.
         if self.covered(path.bytes()) {
+            return Ok(false);
+        }
+        if let Some(why) = self.elsewhere(dir, name) {
+            self.refused.insert(path.clone(), why);
             return Ok(false);
         }
         for id in &after {
@@ -747,8 +859,8 @@ impl Place {
         if self.options.read_only {
             return Ok(());
         }
-        if let Some((dir, names)) = self.beside(b"repos/locks")?.and_then(|b| postcard::from_bytes::<(Vec<u8>, Vec<Vec<u8>>)>(&b).ok()) {
-            self.unlock(&dir, &names)?
+        if let Some(locks) = self.beside(b"repos/locks")?.and_then(|b| postcard::from_bytes::<Vec<Vec<u8>>>(&b).ok()) {
+            self.unlock(&locks)?
         }
         let mut old = vec![];
         for path in self.side.list(b"work", |_| false)? {
@@ -756,9 +868,12 @@ impl Place {
             match end {
                 "journal" => match self.beside(&path)?.as_deref().and_then(opened) {
                     Some(journal) => {
+                        if let Some(link) = &journal.link {
+                            self.links.insert(journal.dir.clone(), link.clone());
+                        }
                         if self.crashed || self.side.stat(&slot.file("done"))?.is_none() {
                             self.redo(slot, &journal)?
-                        } else if journal.gone && !self.is_repo(&journal.dir)? {
+                        } else if journal.gone && self.begun(&journal)? {
                             self.clear(&journal.dir)?
                         }
                     }
@@ -789,15 +904,19 @@ impl Place {
         }
         Ok(())
     }
+    /// It is no repository any more.
+    fn begun(&mut self, journal: &Journal) -> Result<bool> {
+        let first = journal.swaps.first().map(|s| s.path.clone()).unwrap_or_default();
+        Ok(self.root.stat(&first)?.is_none())
+    }
     fn redo(&mut self, slot: Slot, journal: &Journal) -> Result<()> {
-        let locks = vec![b"index.lock".to_vec(), b"HEAD.lock".to_vec()];
-        let git = join(&journal.dir, b".git");
+        let begun = !journal.gone || self.begun(journal)?;
+        let locks = [&b"index.lock"[..], b"HEAD.lock"].map(|n| self.git_path(&journal.dir, n));
         // After a power cut a lock of git's own is one that nobody holds any more.
-        let locked = self.lock(&journal.dir, &locks)?;
+        let locked = self.lock(&locks)?;
         if !locked && !self.crashed {
             return Err(Error::new(format!("git is at work in {}, where something is not finished", String::from_utf8_lossy(&journal.dir))));
         }
-        let begun = !journal.gone || self.root.stat(&join(&git, b"HEAD"))?.is_none();
         for (k, s) in journal.swaps.iter().enumerate().filter(|_| begun) {
             self.root.also(&s.path);
             let here = self.hash_of(&s.path, s.new.map(|n| n.0))?;
@@ -821,7 +940,7 @@ impl Place {
         // Unless git has been at work since.
         let mut ours = true;
         for p in &journal.points {
-            let now = self.there(&join(&git, &p.name))?;
+            let now = self.there(&p.path)?;
             let torn = self.crashed && now.as_ref().is_some_and(|n| n.iter().all(|&b| b == 0));
             ours &= torn || now == p.old || now == p.new
         }
@@ -829,13 +948,14 @@ impl Place {
             self.set_points(journal)?
         }
         for p in &journal.points {
-            self.root.also(&join(&git, &p.name));
-            self.root.remove(&join(&git, &[&p.name[..], b".new"].concat()))?
+            self.root.also(&p.path);
+            self.root.remove(&[&p.path[..], b".new"].concat())?
         }
         self.side.write(&slot.file("done"), b"", Kind::File)?;
-        self.unlock(&journal.dir, &locks)?;
-        for p in journal.points.iter().filter(|p| p.name.starts_with(b"refs/")) {
-            self.unshow(&journal.dir, &[&p.name[..], b".new"].concat())?; // git took it for a branch and packed it
+        self.unlock(&locks)?;
+        for p in &journal.points {
+            let Some((dir, Item::Ref(name))) = item(&p.path) else { continue };
+            self.unshow(dir, &[&name[..], b".new"].concat())?; // git took it for a branch and packed it
         }
         if journal.gone && begun {
             self.clear(&journal.dir)?

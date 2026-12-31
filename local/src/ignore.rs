@@ -23,7 +23,8 @@ pub fn unwatched(path: &[u8]) -> bool {
         return true;
     }
     match names.next() {
-        Some(b"objects" | b"hooks" | b"lfs" | b"modules" | b"worktrees" | b"fsmonitor--daemon") => true,
+        Some(b"objects" | b"hooks" | b"lfs" | b"modules" | b"fsmonitor--daemon") => true,
+        Some(b"worktrees") => names.nth(1) == Some(b"logs"),
         Some(b"logs") => path.ends_with(b"/logs/refs/stash") == false && !matches!(names.next(), None | Some(b"refs")),
         Some(_) => path.ends_with(b".lock"),
         None => false,

@@ -104,7 +104,7 @@ impl Folder {
                 }
                 Some((_, None)) => {}
                 Some((_, Some(theirs))) => match check(place.hold(&path, theirs, &self.peer), &mut self.error)? {
-                    Held::Fetch => asks.push(Path::new(&path.bytes()[..path.bytes().windows(4).position(|w| w == b".git").unwrap() + 4])),
+                    Held::Fetch => asks.push(place.objects_of(&path)),
                     Held::Ask => {}
                     Held::Mine => {
                         let row = place.row(&path);

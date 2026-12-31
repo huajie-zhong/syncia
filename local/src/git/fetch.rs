@@ -35,25 +35,33 @@ impl Place {
                 None => return Ok(None),
             },
         };
+        let mut main = self.main_of(dir).to_vec();
         let (mut wants, ids) = match &what {
             Item::Checkout => {
                 let Some(new) = Checkout::read(&bytes).filter(|c| c.files.iter().all(|f| crate::files::Tree::holds(&join(dir, &f.path), Kind::File))) else {
                     self.impossible.insert(offered.path.clone());
                     return Ok(Some(vec![]));
                 };
+                if let Some(of) = &new.of {
+                    // The main folder comes first.
+                    if !self.repos.contains_key(of) || self.links.contains_key(of) {
+                        return Ok(Some(vec![]));
+                    }
+                    main = of.clone()
+                }
                 (self.lacking_files(dir, &new)?, new.objects())
             }
             Item::Ref(_) => (vec![], bytes.split(|&b| b == b'\n').filter_map(|l| super::format::Oid::parse(l.get(41..81).unwrap_or(l))).collect()),
             _ => return Ok(None),
         };
         wants.sort_by(|a, b| a.path.cmp(&b.path));
-        let objects = self.objects(dir)?;
-        let mut all = self.side.stat(&partial(dir))?.is_none();
+        let objects = self.objects(&main)?;
+        let mut all = self.side.stat(&partial(&main))?.is_none();
         for id in &ids {
             all = all && objects.has(&mut self.root, id)?
         }
         if !all {
-            self.asks.insert(Path::new(&join(dir, b".git")));
+            self.asks.insert(Path::new(&join(&main, b".git")));
         }
         Ok((!all || !wants.is_empty()).then_some(wants))
     }
@@ -85,6 +93,11 @@ impl Place {
     /// The repositories of which the other laptop has to say what objects it has.
     pub fn take_asks(&mut self) -> Vec<Path> {
         std::mem::take(&mut self.asks).into_iter().collect()
+    }
+    /// The repository whose objects this item needs, `X/.git`.
+    pub fn objects_of(&self, path: &Path) -> Path {
+        let dir = item(path.bytes()).unwrap().0;
+        Path::new(&join(self.main_of(dir), b".git"))
     }
     /// Sender: all files with objects in this repository.
     pub fn object_files(&mut self, git: &Path) -> Result<ObjectFiles> {

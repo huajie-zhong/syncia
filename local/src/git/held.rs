@@ -23,9 +23,10 @@ struct Note {
     on: Vec<u8>,
     /// Our branch had that commit already when it came. If they went back to it on purpose, that must not be undone.
     had_it: bool,
-    /// Where theirs is shown.
+    /// Where theirs is shown, and in which repository.
     shown: Vec<u8>,
-    /// The branch that is open there.
+    main: Vec<u8>,
+    /// The branch that is open there: its path as an item.
     open: Vec<u8>,
     /// Our version and theirs, when ours was chosen for this. If the question came back, the other laptop had chosen its own.
     chosen: Option<(Hash, Hash)>,
@@ -60,12 +61,14 @@ impl Place {
     /// the repository.
     pub fn end_moot(&mut self) -> Result<()> {
         for (path, row) in self.records.open_rows()? {
-            let Some((dir, Item::Ref(name))) = item(path.bytes()) else { continue };
-            if row.card != Some(None) || row.here().is_none() {
+            if !matches!(item(path.bytes()), Some((_, Item::Ref(_)))) || row.card != Some(None) || row.here().is_none() {
                 continue;
             }
-            let there: Option<Note> = self.records.meta(&note(&Path::new(&join(dir, b".git"))))?.and_then(|b| postcard::from_bytes(&b).ok());
-            let open = there.is_some_and(|n| n.open == name);
+            let mut open = false;
+            for name in self.records.metas("held ")? {
+                let there: Option<Note> = self.records.meta(&name)?.and_then(|b| postcard::from_bytes(&b).ok());
+                open = open || there.is_some_and(|n| n.open == path.bytes())
+            }
             if open {
                 self.records.put(&path, &Row { card: None, choice: None, ..row })?
             }
@@ -91,6 +94,7 @@ impl Place {
         }
         let ours = self.repos[dir].now.clone();
         let raw = self.repos[dir].raw.clone();
+        let refs = self.refs_of(dir);
         let (theirs, branch) = match &what {
             Item::Checkout => match Checkout::read(theirs) {
                 Some(c) => { let branch = c.branch().map(|b| b.to_vec()); (c, branch) }
@@ -101,22 +105,23 @@ impl Place {
         };
         let known = self.records.meta(&note(path))?;
         let mut held: Note = known.as_deref().and_then(|b| postcard::from_bytes(b).ok()).unwrap_or_default();
-        let open = branch.clone().filter(|_| what == Item::Checkout).unwrap_or_default();
+        let its = theirs.of.clone().unwrap_or(dir.to_vec());
+        let open = branch.as_ref().filter(|_| what == Item::Checkout).map(|b| join(&join(&its, b".git"), b)).unwrap_or_default();
         if held.open != open {
             held.open = open;
             self.records.set_meta(&note(path), &postcard::to_stdvec(&held)?)?
         }
         let Some(tip) = theirs.commit() else { return Ok(Held::Ask) };
         let objects = self.objects(dir)?;
-        if self.side.stat(&partial(dir))?.is_some() || !objects.has(&mut self.root, &tip)? {
+        if self.side.stat(&partial(self.main_of(dir)))?.is_some() || !objects.has(&mut self.root, &tip)? {
             return Ok(Held::Fetch);
         }
         let (mine, on) = match &what {
-            Item::Ref(name) => (raw.refs().get(name).copied(), name.clone()),
+            Item::Ref(name) => (refs.get(name).copied(), name.clone()),
             _ => (ours.commit(), ours.branch().unwrap_or_default().to_vec()),
         };
         // They may have merged it into this branch and opened another one since.
-        let same = branch.as_ref().and_then(|b| raw.refs().get(b).copied());
+        let same = branch.as_ref().and_then(|b| refs.get(b).copied());
         let mut has_theirs = false;
         for ours in mine.into_iter().chain(same) {
             has_theirs = has_theirs || self.has_commit(&objects, ours, tip)?
@@ -129,17 +134,18 @@ impl Place {
 
         // `aria/main`, also for the branch that is open here.
         let taken = String::from_utf8_lossy(raw.get(b"config").unwrap_or_default()).contains(&format!("[remote \"{peer}\"]"));
-        let short = branch.as_deref().and_then(|b| b.strip_prefix(b"refs/heads/")).unwrap_or(b"HEAD");
-        let shown = [format!("refs/remotes/{peer}{}/", if taken { "-syncia" } else { "" }).as_bytes(), short].concat();
+        let short = branch.as_deref().and_then(|b| b.strip_prefix(b"refs/heads/")).map_or_else(|| self.links.get(dir).map_or(b"HEAD".to_vec(), |l| [b"HEAD-", &l.name[..]].concat()), |b| b.to_vec());
+        let shown = [format!("refs/remotes/{peer}{}/", if taken { "-syncia" } else { "" }).as_bytes(), &short[..]].concat();
         if !self.options.read_only && good_ref(&shown) {
-            if !held.shown.is_empty() && held.shown != shown {
-                self.unshow(dir, &held.shown.clone())?;
+            let main = self.main_of(dir).to_vec();
+            if !held.shown.is_empty() && (&held.shown, &held.main) != (&shown, &main) {
+                self.unshow(&held.main.clone(), &held.shown.clone())?;
             }
-            let (at, text) = (join(&join(dir, b".git"), &shown), format!("{tip}\n"));
+            let (at, text) = (self.git_path(dir, &shown), format!("{tip}\n"));
             if self.root.read(&at)?.map(|f| f.read()).transpose()?.as_deref() != Some(text.as_bytes()) {
                 self.show(&at, text.as_bytes()).or_else(|e| if e.one_file { Ok(()) } else { Err(e) })?
             }
-            held.shown = shown
+            (held.shown, held.main) = (shown, main)
         }
         let new = postcard::to_stdvec(&held)?;
         if known.as_ref() != Some(&new) {
@@ -220,9 +226,9 @@ impl Place {
                 continue;
             }
             let held: Option<Note> = self.records.meta(&name)?.and_then(|b| postcard::from_bytes(&b).ok());
-            if let (Some(held), Some((dir, _)), false) = (held, item(path.bytes()), self.options.read_only) {
+            if let (Some(held), false) = (held, self.options.read_only) {
                 if good_ref(&held.shown) {
-                    match self.unshow(dir, &held.shown) {
+                    match self.unshow(&held.main, &held.shown) {
                         Err(e) if !e.one_file => return Err(e),
                         Ok(false) => continue, // at the next time
                         _ => {}
@@ -235,7 +241,7 @@ impl Place {
     }
     /// The commit of this branch when both had it open and agreed.
     pub(super) fn agreed_tip(&self, dir: &[u8], head: &[u8]) -> Result<Option<Oid>> {
-        Ok(self.records.meta(&agreed(dir))?.and_then(|b| postcard::from_bytes::<BTreeMap<Vec<u8>, Oid>>(&b).ok()).and_then(|all| all.get(head).copied()))
+        Ok(self.records.meta(&agreed(self.main_of(dir)))?.and_then(|b| postcard::from_bytes::<BTreeMap<Vec<u8>, Oid>>(&b).ok()).and_then(|all| all.get(head).copied()))
     }
     /// Both have this checkout: which commit was open when they agreed last?
     pub(crate) fn note_agreed(&self, path: &Path, row: &Row) -> Result<()> {
@@ -244,16 +250,17 @@ impl Place {
         // After an answer for the other laptop's version, ours only counts as agreed so that theirs can come.
         let answered = self.records.row(path)?.card.is_some();
         if !answered && row.here().is_some() && row.agreed == Some(row.here()) && repo.seen.map(|s| s.hash) == row.here() {
-            let known = self.records.meta(&agreed(dir))?;
+            let main = self.main_of(dir);
+            let known = self.records.meta(&agreed(main))?;
             let mut all: BTreeMap<Vec<u8>, Oid> = known.as_deref().and_then(|b| postcard::from_bytes(b).ok()).unwrap_or_default();
             // Of branches that are gone nobody asks.
-            let refs = repo.raw.refs();
+            let refs = self.refs_of(dir);
             all.retain(|head, _| head.strip_prefix(b"ref: ").is_some_and(|b| refs.contains_key(b)));
             all.extend(repo.now.commit().map(|tip| (repo.now.head.clone(), tip)));
             let new = postcard::to_stdvec(&all)?;
             self.mixed.set(true);
             if known != Some(new.clone()) {
-                self.records.set_meta(&agreed(dir), &new)?
+                self.records.set_meta(&agreed(main), &new)?
             }
         }
         Ok(())
