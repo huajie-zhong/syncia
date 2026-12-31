@@ -299,8 +299,8 @@ impl Now {
                 self.judge.shut = true
             }
             Free { l, p } => { self.judge.unseen(l, vec![p.into()]); computer(l, |c, now| { let n = c.find(TOP, full(p).as_bytes(), true)?; let m = if matches!(c.node(n).what, kernel::What::Dir(_)) { 0o755 } else { 0o644 }; c.rights(n, m, now) })? }
-            Full { l } => { self.judge.full[l] = true; computer(l, |c, _| c.full = true) }
-            Room { l } => computer(l, |c, _| c.full = false),
+            Full { l } => { (self.judge.full[l], self.judge.tight[l]) = (true, true); computer(l, |c, _| c.full = true) }
+            Room { l } => { self.judge.tight[l] = false; computer(l, |c, _| c.full = false) }
             Fail { l } => self.fail[l] = true,
             Kill { l } | Restart { l } | Power { l, .. } if self.kill[l].is_some() => return Err(Code::Exists),
             Kill { l } | Restart { l } => self.kill[l] = Some(op.clone()),

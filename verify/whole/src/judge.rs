@@ -39,6 +39,8 @@ pub struct Judge {
     pub adrift: BTreeSet<String>,
     /// Its disk is full.
     pub full: [bool; 2],
+    /// It is full right now.
+    pub tight: [bool; 2],
     /// Syncia is open on this laptop, or ended without a word, so its records tell of a power cut. It cannot know of one while
     /// it does not run. `new`: what one damaged before that, or while Syncia could not read it.
     pub opened: [bool; 2],
@@ -119,6 +121,8 @@ impl Judge {
         // The power went on both in the same moment: nobody promised that together they still have the newest save.
         // Each one alone still keeps what it had received before (`safe[l]`).
         if self.down[1 - l] { for i in std::mem::take(&mut self.safe[2]) { let v = &mut self.all[i]; if !v.over { v.gone = true; self.vague.insert(v.path.clone()); } } }
+        // The disk of the other one is full, and Syncia says so there: what arrived just before could not be made durable. That is the only copy now.
+        if self.tight[1 - l] { let all = &self.all; self.safe[2].retain(|&i| all[i].text.as_ref().is_some_and(|t| own.contains(t))) }
         (self.down[l], self.went[l]) = (true, true);
         self.ruins[l].extend(after.iter().filter(|(p, t)| before.get(*p) != Some(t)).map(|(p, t)| (p.clone(), t.clone())));
         if !self.opened[l] { self.new.extend(before.keys().chain(after.keys()).filter(|p| before.get(*p) != after.get(*p)).cloned()) }
