@@ -4,7 +4,7 @@ use crate::{ignore::unwatched, os::{fs, rustix::{self,
     fd::OwnedFd,
     fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags},
     io::Errno,
-}}, Result};
+}}, Error, Result};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
@@ -34,7 +34,10 @@ impl Waiter {
 
 impl Source {
     pub fn new(root: &Path) -> Result<Self> {
-        let events = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
+        let events = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).map_err(|e| match std::io::Error::from(e).raw_os_error() {
+            Some(24) => Error::new("too many programs watch folders. More are allowed with: sudo sysctl fs.inotify.max_user_instances=1024"),
+            _ => e.into(),
+        })?;
         let wake = eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC)?;
         let mut source = Source { root: root.into(), events, wake, dirs: BTreeMap::new(), names: BTreeMap::new(), shut: BTreeSet::new(), too_many: false };
         source.add(vec![])?;

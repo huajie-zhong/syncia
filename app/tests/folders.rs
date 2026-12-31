@@ -79,6 +79,10 @@ impl World {
             self.deliver(u64::MAX);
             let Some((at, l)) = (0..2).filter_map(|l| Some((self.folders[l].next()?, l))).min().filter(|x| x.0 <= end) else { break };
             self.now = self.now.max(at);
+            // Linux allows 128 watches at a time for each person, and frees one some time after its folder is closed.
+            if self.folders[l].error.is_some() {
+                std::thread::sleep(Duration::from_millis(20))
+            }
             self.step(l, Event::Tick)
         }
         self.now = end
@@ -302,7 +306,8 @@ fn one(seed: u64, lists: bool) {
     for files in &mut all {
         files.retain(|p, _| !ignored.contains(&&p[..]))
     }
-    assert_eq!(all[0], all[1], "seed {seed}, {list:?}");
+    let states: Vec<_> = w.folders.iter().map(|f| (f.state(), f.error.clone(), f.questions(), f.next())).collect();
+    assert_eq!(all[0], all[1], "seed {seed}, {list:?}, {states:?} now {:?}", w.now);
     for f in &w.folders {
         assert!(f.done(), "seed {seed}: {:?}, {:?}, {:?}, {:?}", f.state(), f.theirs, f.questions(), f.error)
     }
