@@ -188,18 +188,16 @@ impl Folder {
         }
         let Some(Check { files, mut sure, .. }) = self.check.take() else { return Ok(()) };
         sure.sort();
-        if self.trial.is_none() {
-            let report = check(place.compared(files, sure.clone()), &mut self.error)?;
-            self.out.push(Talk::Report(report));
-            return self.read_again(now, &sure);
-        }
-        sure.truncate(NAMED);
-        if !sure.is_empty() {
-            place.look_at_all();
-            self.timers.look = Some(now)
+        let all = sure.clone();
+        if self.trial.is_some() {
+            sure.truncate(NAMED);
+            if !sure.is_empty() {
+                place.look_at_all();
+                self.timers.look = Some(now)
+            }
         }
         let report = check(place.compared(files, sure), &mut self.error)?;
         self.out.push(Talk::Report(report));
-        Ok(())
+        if self.trial.is_none() { self.read_again(now, &all) } else { Ok(()) }
     }
 }
