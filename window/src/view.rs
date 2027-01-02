@@ -4,6 +4,7 @@ use syncia::{
     config::FolderConfig,
     daemon::{FolderStatus, Shown, Status},
     say,
+    space::Space,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,6 +30,8 @@ pub struct View {
     pub moving: [u32; 2],
     pub cards: Vec<Card>,
     pub folders: Vec<Row>,
+    /// It changes nothing about whether it is safe to switch.
+    pub space: Option<Space>,
 }
 /// One question. An answer names the versions that were shown, so it does not count for a file that changed since.
 #[derive(Clone, PartialEq, Debug)]
@@ -73,19 +76,22 @@ pub fn view(status: Result<&Status, &Gone>, clock: impl Fn(u64) -> String) -> Vi
                 Gone::Stopped => "Nothing is synced until you start it.".into(),
                 Gone::Failed(why) => why.clone(),
             };
-            return View { look: Look::Stopped, headline: "Syncia is not running".into(), detail, other: None, moving: [0; 2], cards: vec![], folders: vec![] };
+            return View { look: Look::Stopped, headline: "Syncia is not running".into(), detail, other: None, moving: [0; 2], cards: vec![], folders: vec![], space: None };
         }
     };
     let cards: Vec<Card> = say::questions(status).into_iter().map(|(folder, q)| card(folder, &q)).collect();
-    let shared = || status.folders.iter().filter(|f| f.shared || !status.connected);
+    let shared = || say::live(status).filter(|f| f.shared || !status.connected);
     let moving = [shared().map(|f| f.here.open).sum(), shared().filter_map(|f| f.there).map(|t| t.open).sum()];
     let (look, headline, detail) = headline(status, &cards, moving, clock);
-    View { look, headline, detail, other: status.other.clone(), moving, cards, folders: status.folders.iter().map(|f| row(f, status.connected)).collect() }
+    View { look, headline, detail, other: status.other.clone(), moving, cards, folders: status.folders.iter().map(|f| row(f, status.connected)).collect(), space: status.space.clone() }
 }
 
 fn headline(status: &Status, cards: &[Card], [to, from]: [u32; 2], clock: impl Fn(u64) -> String) -> (Look, String, String) {
     let other = status.other.as_deref();
-    if let Some(f) = status.folders.iter().find(|f| f.error.is_some()) {
+    let live = || say::live(status);
+    // A trial says nothing about the folders that are synced. Its own row tells how it goes.
+    let cards = &cards[..cards.iter().filter(|c| live().next().is_none() || live().any(|f| f.name == c.folder)).count()];
+    if let Some(f) = status.folders.iter().filter(|f| f.trial.is_none() || live().next().is_none()).find(|f| f.error.is_some()) {
         return (Look::Wrong, "Something is wrong".into(), format!("{}: {}", f.name, f.error.as_deref().unwrap_or_default()));
     }
     if status.folders.is_empty() {
@@ -105,7 +111,7 @@ fn headline(status: &Status, cards: &[Card], [to, from]: [u32; 2], clock: impl F
         // Only what this laptop knows: what was done on the other one since then may be anything.
         let had = status.same.map(|at| format!("Both had the same files at {}.", clock(at)));
         // It has not looked at everything yet that was saved here.
-        let busy = status.folders.iter().any(|f| f.here.busy);
+        let busy = live().any(|f| f.here.busy);
         let detail = match (to, had) {
             _ if busy => "What you changed goes over when it is back.".into(),
             (0, Some(had)) => format!("{had} What was done there since then isn't here."),
@@ -114,8 +120,11 @@ fn headline(status: &Status, cards: &[Card], [to, from]: [u32; 2], clock: impl F
         };
         return (Look::Away, format!("{} is away", other.unwrap_or("The other laptop")), detail);
     }
-    if status.folders.iter().all(|f| f.done) {
-        let denied: Vec<_> = status.folders.iter().flat_map(|f| &f.denied).collect();
+    if live().next().is_none() {
+        return (Look::Away, "Trying it out".into(), "Your real folder is only read. Nothing is synced for real yet.".into());
+    }
+    if live().all(|f| f.done) {
+        let denied: Vec<_> = live().flat_map(|f| &f.denied).collect();
         return match denied[..] {
             [] => (Look::Safe, "Safe to switch".into(), "Both laptops have the same files.".into()),
             [one] => (Look::Safe, "Safe, except for one file".into(), format!("{one} can't be synced now.")),
@@ -124,7 +133,7 @@ fn headline(status: &Status, cards: &[Card], [to, from]: [u32; 2], clock: impl F
     }
     // An answer that was given holds a folder up until the other laptop has it too.
     if to + from == 0 {
-        if let Some(f) = status.folders.iter().find(|f| !f.shared) {
+        if let Some(f) = live().find(|f| !f.shared) {
             return (Look::Busy, "Waiting for the other laptop".into(), format!("It has no folder named {} yet. Add it there too.", f.name));
         }
         return (Look::Busy, "Syncing".into(), "Comparing both laptops.".into());
@@ -150,6 +159,7 @@ pub fn silent(f: &FolderConfig) -> Row {
 fn row(f: &FolderStatus, connected: bool) -> Row {
     let text = match &f.error {
         Some(e) => e.clone(),
+        None if let Some(t) = &f.trial => say::trial(t, f.shared),
         None if !connected => String::new(),
         None if !f.shared => "Not on the other laptop yet".into(),
         None if f.done => "The same on both".into(),
@@ -159,13 +169,14 @@ fn row(f: &FolderStatus, connected: bool) -> Row {
             (n, _) => format!("{} on the way", count(n as usize, "file", "files")),
         },
     };
-    Row { name: f.name.clone(), root: f.root.display().to_string(), text, wrong: f.error.is_some(), denied: f.denied.clone() }
+    let differ = || f.trial.iter().flat_map(|t| &t.differ);
+    Row { name: f.name.clone(), root: f.root.display().to_string(), text, wrong: f.error.is_some() || differ().next().is_some(), denied: differ().chain(&f.denied).cloned().collect() }
 }
 
 fn card(folder: &str, files: &[&Shown]) -> Card {
     let one = files.len() == 1;
     let path = say::which(files);
-    let name = if one { path.rsplit('/').next().unwrap_or_default() } else { &path };
+    let name = if one && path == files[0].path { path.rsplit('/').next().unwrap_or_default() } else { &path };
     let is = if one { "is" } else { "are" };
     let pick = |a, b| if one { a } else { b };
     let (title, ask, text, sides) = match (&files[0].here, &files[0].there) {
@@ -194,7 +205,7 @@ fn card(folder: &str, files: &[&Shown]) -> Card {
         after += &format!(" {} there already.", count(lost, "more version is", "more versions are"))
     }
     let both = files[0].here.is_some() && files[0].there.is_some();
-    Card { folder: folder.into(), title, ask, text: text.into(), sides, after, files: files.iter().map(|q| q.path.clone()).collect(), shown: files.iter().map(|&q| q.clone()).collect(), both }
+    Card { folder: folder.into(), title, ask, text: text.into(), sides, after, files: files.iter().map(|q| say::name(&q.path)).collect(), shown: files.iter().map(|&q| q.clone()).collect(), both }
 }
 
 /// The two parts around what is not the same in two lines. `None`: they have too little in common.
@@ -229,6 +240,10 @@ pub fn day(at: i64, now: i64) -> (String, String) {
     };
     (day, at.format("%H:%M").to_string())
 }
+/// Of an old version: `2026-12-03`.
+pub fn date(day: &str) -> String {
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").map_or(day.into(), |d| d.format("%-d %B").to_string())
+}
 fn local(at: i64) -> Option<chrono::DateTime<chrono::Local>> {
     chrono::Local.timestamp_opt(at, 0).single()
 }
@@ -243,7 +258,7 @@ pub fn clock(at: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syncia::folder::State;
+    use syncia::{daemon::TrialStatus, folder::{State, Trial}};
 
     fn folder(name: &str) -> FolderStatus {
         FolderStatus { name: name.into(), root: "/x".into(), shared: true, there: Some(State::default()), done: true, ..FolderStatus::default() }
@@ -274,7 +289,8 @@ mod tests {
                 (true, true) => vec![],
             };
             for connected in [false, true] {
-                let v = at(&Status { connected, same: Some(5), other: None, folders: folders.clone() });
+                let space = bit(0).then(Space::default);
+                let v = at(&Status { connected, same: Some(5), other: None, folders: folders.clone(), space });
                 let truth = connected && !folders.is_empty() && f.done && f.error.is_none();
                 assert_eq!(v.look == Look::Safe, truth, "{folders:?}");
                 assert_eq!(v.headline.starts_with("Safe"), truth);
@@ -290,7 +306,7 @@ mod tests {
     #[test]
     fn texts() {
         let mut f = folder("Coding");
-        let mut s = Status { connected: false, same: Some(7), other: None, folders: vec![f.clone()] };
+        let mut s = Status { connected: false, same: Some(7), other: None, folders: vec![f.clone()], space: None };
         assert_eq!(at(&s).headline, "The other laptop is away");
         assert_eq!(at(&s).detail, "Both had the same files at <7>. What was done there since then isn't here.");
         s.other = Some("Aria".into());
@@ -321,6 +337,31 @@ mod tests {
             ("n is gone from the other laptop", "Delete n?", ["Keep it on both", "Delete it here too"], 1),
             ("a/b changed on both laptops", "Which b?", ["Keep this one"; 2], 1),
         ]);
+    }
+    /// A trial never makes anything green, nor takes the green away.
+    #[test]
+    fn trial() {
+        let t = |clean, differ: &[&str]| TrialStatus { which: Trial::Real, clean, differ: differ.iter().map(|d| d.to_string()).collect(), git: false };
+        let tried = |t| FolderStatus { trial: Some(t), ..folder("Try") };
+        let only = at(&Status { connected: true, folders: vec![tried(t(Some(2), &[]))], ..Status::default() });
+        assert_eq!((only.look, &*only.headline, &*only.folders[0].text), (Look::Away, "Trying it out", "Trial passed: 2 days without a difference"));
+        let mut bad = tried(t(Some(0), &["x"]));
+        bad.done = false;
+        bad.here.open = 3;
+        bad.questions = vec![shown("q", true, true)];
+        for error in [None, Some("the disk is full".to_string())] {
+            bad.error = error;
+            let v = at(&Status { connected: true, folders: vec![bad.clone(), folder("a")], ..Status::default() });
+            assert_eq!((v.look, v.moving, v.cards.len(), v.folders[0].wrong), (Look::Safe, [0; 2], 1, true));
+            assert_eq!(v.folders[0].denied, ["x"])
+        }
+        assert_eq!(at(&Status { connected: true, folders: vec![bad], ..Status::default() }).look, Look::Wrong)
+    }
+    #[test]
+    fn too_much() {
+        let s = Space { bytes: 5_300_000_000, limit: 5_000_000_000, more: 10_000_000_000, until: Some("2026-12-03".into()), frees: 1_400_000_000 };
+        assert_eq!(say::space(&s, date), "Old versions take 5.3 GB, more than 5.0 GB. Deleting those up to 3 December frees 1.4 GB.");
+        assert_eq!(say::space(&Space { until: None, ..s }, date), "Old versions take 5.3 GB, more than 5.0 GB. All are from today, and those stay.")
     }
     #[test]
     fn what_differs() {

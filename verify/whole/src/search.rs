@@ -1,5 +1,5 @@
 //! Finds cases that go wrong, and makes them small.
-use crate::world::{play, run, Case, How, Name, Op, Op::*, Outcome, CUTS, READS};
+use crate::{git::Do, world::{play, run, Case, How, Name, Op, Op::*, Outcome, CUTS, READS}};
 use std::{collections::{hash_map::Entry, BTreeMap, HashMap}, sync::{atomic::{AtomicU64, Ordering}, Mutex}, time::{Duration, Instant}};
 
 pub struct Dice(pub u64);
@@ -65,7 +65,70 @@ pub fn random(seed: u64) -> Case {
     let bad = d.roll(4);
     let (mut steps, mut last) = (vec![], None);
     for _ in 0..n { let op = if d.roll(10) < bad * 2 { trouble(&mut d) } else { edit(&mut d, last) }; if let Save { l, p, .. } | Delete { l, p } | Open { l, p, .. } = op { last = Some((l, p)) } steps.push((when(&mut d), op)) }
-    Case { windows, steps, seed: d.roll(1 << 20) }
+    // Old versions are only deleted on a later day.
+    if d.roll(8) == 0 { let at = d.roll(steps.len() as u64 + 1) as usize; let l = d.roll(2) as usize; steps.splice(at..at, [(u32::MAX, Pause { seconds: 90_000 }), (when(&mut d), DeleteOld { l })]); }
+    Case { windows, steps, seed: d.roll(1 << 20), trial: false }
+}
+/// What a person does with a repository.
+fn repo_edit(d: &mut Dice) -> Op {
+    let (l, p) = (d.roll(2) as usize, d.one(&["r/a", "r/b", "r/d/c"]));
+    let what = match d.roll(24) {
+        0..=5 => return Save { l, p, how: d.one(&[How::Over, How::New, How::Large, How::Dated]) },
+        6 => return Delete { l, p },
+        7 => return if d.roll(3) == 0 { let (p, to) = d.one(&[("r", "s"), ("s", "r"), ("r/a", "r/b"), ("r/d", "r/e")]); Move { l, p, to } } else { Open { l, p, kind: d.roll(2) == 0 } },
+        8 => return if d.roll(4) == 0 { DeleteDir { l, p: "r" } } else { Close { l } },
+        9..=10 => Do::Add(d.one(&["a", "b", "d/c"])),
+        11..=14 => Do::Commit { all: true },
+        15 => Do::Commit { all: false },
+        16..=18 => Do::Switch(d.one(&["main", "x"])),
+        19..=20 => Do::Merge,
+        21 => Do::Drop(d.one(&["main", "x"])),
+        22 => Do::Back,
+        _ => Do::Pack,
+    };
+    Git { l, what, slow: d.roll(2) == 0 }
+}
+/// The same with a worktree.
+pub fn trees(seed: u64) -> Case {
+    let mut case = repos(!seed);
+    let mut d = Dice(seed);
+    let l = d.roll(2) as usize;
+    let tree = |d: &mut Dice, l| Git { l, what: Do::Tree(d.one(&["w", "x", "main"])), slow: d.roll(3) == 0 };
+    for (_, op) in &mut case.steps[3..] {
+        let to = match d.roll(8) { 0 => { let l = d.roll(2) as usize; Some(tree(&mut d, l)) } 1 => Some(Git { l: d.roll(2) as usize, what: Do::Leave, slow: d.roll(3) == 0 }), 2..=4 => None, _ => match op {
+            Save { p, .. } | Delete { p, .. } | Open { p, .. } => { *p = match *p { "r/a" => "w/a", "r/b" => "w/b", "r/d/c" => "w/d/c", p => p }; None }
+            DeleteDir { p, .. } if *p == "r" => { *p = "w"; None }
+            Git { l, what, slow } if !matches!(what, Do::Drop(_) | Do::Pack) => Some(Git { l: *l, what: Do::In(Box::new(what.clone())), slow: *slow }),
+            _ => None,
+        } };
+        if let Some(to) = to { *op = to }
+    }
+    let at = if d.roll(4) == 0 { 3 + d.roll(case.steps.len() as u64 - 2) as usize } else { 3 };
+    let first = tree(&mut d, l);
+    case.steps.insert(at, (if d.roll(3) == 0 { d.roll(1500) as u32 } else { u32::MAX }, first));
+    case
+}
+pub fn repos(seed: u64) -> Case {
+    let mut d = Dice(seed);
+    let windows = d.one(&[[false, false], [true, true]]);
+    let l = d.roll(2) as usize;
+    let mut steps = vec![(u32::MAX, Save { l, p: "r/a", how: How::New }), (u32::MAX, Git { l, what: Do::Init, slow: false }), (u32::MAX, Git { l, what: Do::Commit { all: true }, slow: false })];
+    if d.roll(2) == 0 {
+        // Something small, and while it is on its way one or two things more, at any call.
+        for _ in 0..d.roll(3) { steps.push((u32::MAX, repo_edit(&mut d))) }
+        for _ in 0..1 + d.roll(2) { let op = if d.roll(3) == 0 { trouble(&mut d) } else { repo_edit(&mut d) }; steps.push((d.roll(1500) as u32, op)) }
+        return Case { windows, steps, seed: d.roll(1 << 20), trial: false }
+    }
+    let bad = d.roll(4);
+    for _ in 0..2 + d.roll(12) { let op = if d.roll(10) < bad { trouble(&mut d) } else if d.roll(12) == 0 { match edit(&mut d, None) { List { l, .. } => List { l, what: d.one(&["/d", "/r/d", "b"]) }, op => op } } else { repo_edit(&mut d) }; steps.push((when(&mut d), op)) }
+    Case { windows, steps, seed: d.roll(1 << 20), trial: false }
+}
+/// The same with a trial. Most things happen in the real folder.
+pub fn trial(seed: u64) -> Case {
+    let mut case = random(seed);
+    let mut d = Dice(!seed);
+    for (_, op) in &mut case.steps { if let Save { l, .. } | List { l, .. } | Delete { l, .. } | Move { l, .. } | DeleteDir { l, .. } | Point { l, .. } | Runnable { l, .. } | Foreign { l, .. } = op { if d.roll(5) > 0 { *l = 0 } } }
+    Case { trial: true, ..case }
 }
 /// Small stories, with nothing that goes wrong.
 fn stories() -> Vec<Vec<(u32, Op)>> {
@@ -96,7 +159,7 @@ fn stories() -> Vec<Vec<(u32, Op)>> {
 pub fn every(others: bool, seed: u64) -> (Vec<Case>, Vec<(usize, Case)>) {
     let (mut out, mut left) = (vec![], vec![]);
     for steps in stories() { for windows in [[false, false], [true, true]] {
-        let case = Case { windows, steps: steps.clone(), seed };
+        let case = Case { windows, steps: steps.clone(), seed, trial: false };
         out.push(case.clone());
         let (p, dir) = steps.iter().rev().find_map(|s| match s.1 { Save { p, .. } | Delete { p, .. } | Open { p, .. } => Some(p), _ => None }).map_or(("a", "d"), |p| (p, if p.contains('/') { "d" } else { p }));
         let Ok(o) = play(&case, false, true) else { continue };
@@ -139,10 +202,11 @@ pub fn every(others: bool, seed: u64) -> (Vec<Case>, Vec<(usize, Case)>) {
                     if CUTS[i] == (names, blocks) { add([cuts[i], mark.seen, 0, ends], Power { l, names, blocks }, None) }
                 }
                 // The next run does not know what this one wrote, and says that all is done. Then the power fails.
-                add([disk[0], disk[1], cuts[4], ends], Restart { l }, Some(Power { l, names: 8, blocks: 0 }));
+                add([disk[0], disk[1], cuts[4], cuts[6] ^ ends], Restart { l }, Some(Power { l, names: 8, blocks: 0 }));
                 for (names, blocks, i) in [(8, 0, 4), (0, 8, 1)] {
+                    // The next run may make the disk write its cache, and does not know what was not even there.
                     add([at64, 0, 0, 0], Fail { l }, Some(Power { l, names, blocks }));
-                    add([disk[0], disk[1], cuts[i], ends], Kill { l }, Some(Power { l, names, blocks }))
+                    add([disk[0], disk[1], cuts[i], cuts[if i == 4 { 6 } else { 7 }] ^ ends], Kill { l }, Some(Power { l, names, blocks }))
                 }
             }
         }

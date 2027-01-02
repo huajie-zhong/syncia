@@ -1,10 +1,10 @@
 use super::Marks;
-use crate::{ignore::ignored, os::{fs, rustix::{self, 
+use crate::{ignore::unwatched, os::{fs, rustix::{self, 
     event::{eventfd, poll, EventfdFlags, PollFd, PollFlags},
     fd::OwnedFd,
     fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags},
     io::Errno,
-}}, Result};
+}}, Error, Result};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
@@ -34,7 +34,10 @@ impl Waiter {
 
 impl Source {
     pub fn new(root: &Path) -> Result<Self> {
-        let events = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
+        let events = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).map_err(|e| match std::io::Error::from(e).raw_os_error() {
+            Some(24) => Error::new("too many programs watch folders. More are allowed with: sudo sysctl fs.inotify.max_user_instances=1024"),
+            _ => e.into(),
+        })?;
         let wake = eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC)?;
         let mut source = Source { root: root.into(), events, wake, dirs: BTreeMap::new(), names: BTreeMap::new(), shut: BTreeSet::new(), too_many: false };
         source.add(vec![])?;
@@ -81,7 +84,7 @@ impl Source {
             for entry in entries {
                 let entry = entry?;
                 let name = entry.file_name().into_vec();
-                if entry.file_type().is_ok_and(|t| t.is_dir()) && !ignored(&name) {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) && !unwatched(&join(&dir, &name)) {
                     left.push(join(&dir, &name))
                 }
             }
@@ -135,10 +138,10 @@ impl Source {
                 continue;
             }
             let (Some(dir), Some(name)) = (self.names.get(&event.wd()), event.file_name()) else { continue };
-            if ignored(name.to_bytes()) {
+            let path = join(dir, name.to_bytes());
+            if unwatched(&path) {
                 continue;
             }
-            let path = join(dir, name.to_bytes());
             let mut moved = kind.intersects(ReadFlags::MOVED_FROM | ReadFlags::MOVED_TO | ReadFlags::CREATE | ReadFlags::DELETE);
             if kind.contains(ReadFlags::ISDIR) {
                 if kind.intersects(ReadFlags::MOVED_FROM | ReadFlags::DELETE) {

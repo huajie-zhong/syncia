@@ -126,6 +126,7 @@ pub mod fs {
     #[derive(Clone, Copy, Debug)]
     pub struct Metadata { len: u64, kind: FileType, modified: i64 }
     impl Metadata {
+        pub fn is_symlink(&self) -> bool { self.kind.is_symlink() }
         #[allow(clippy::len_without_is_empty)]
         pub fn len(&self) -> u64 { self.len }
         pub fn is_dir(&self) -> bool { self.kind.is_dir() }

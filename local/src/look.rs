@@ -21,7 +21,7 @@ pub struct Recent {
     pub size: u64,
 }
 /// Windows counts tenths of a microsecond since 1601, Linux nanoseconds since 1970.
-fn seconds(modified: i64) -> i64 {
+pub(crate) fn seconds(modified: i64) -> i64 {
     if WINDOWS {
         modified.div_euclid(10_000_000) - 11_644_473_600
     } else {
@@ -32,6 +32,9 @@ fn seconds(modified: i64) -> i64 {
 impl Place {
     /// `None`: the file is not this version any more, or cannot be read now.
     pub fn saved(&mut self, path: &Path, hash: Hash) -> Result<Option<Saved>> {
+        if self.is_virtual(path) {
+            return self.describe(path, hash);
+        }
         let Some(file) = self.version(path, hash)? else { return Ok(None) };
         let sig = file.sig()?;
         let bytes = if sig.size <= TEXT { Some(file.part(0, sig.size as usize)?) } else { None };
@@ -41,7 +44,7 @@ impl Place {
     /// The newest first. `find`: only those with this in their path, in lower case.
     pub fn recent(&self, find: &str, most: usize) -> Result<Vec<Recent>> {
         let mut newest: BinaryHeap<Reverse<(i64, Path, u64)>> = BinaryHeap::new();
-        self.records.each_time(|modified, size, path| {
+        let mut one = |modified: i64, size: u64, path: &[u8]| {
             if newest.len() >= most && newest.peek().is_none_or(|Reverse((oldest, ..))| modified <= *oldest) {
                 return;
             }
@@ -51,7 +54,9 @@ impl Place {
                     newest.pop();
                 }
             }
-        })?;
+        };
+        self.records.each_time(|modified, size, path| if crate::git::state::item(path).is_none() { one(modified, size, path) })?;
+        self.covered_files().for_each(|(path, sig)| one(sig.modified, sig.size, &path));
         Ok(newest.into_sorted_vec().into_iter().map(|Reverse((modified, path, size))| Recent { time: seconds(modified), path, size }).collect())
     }
 }

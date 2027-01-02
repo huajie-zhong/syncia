@@ -25,7 +25,9 @@ fn enter(c: &mut kernel::Computer, id: u32, from: u64, name: &[u8], flags: OFlag
         _ => {}
     }
     let access = if path { 0 } else if flags.contains(OFlags::RDWR) { READ | WRITE } else if flags.contains(OFlags::WRONLY) { WRITE } else { READ };
-    c.open(id, node, access, 7, path)
+    c.open(id, node, access, 7, path)?;
+    if flags.contains(OFlags::TRUNC) && c.node(node).len > 0 { c.set_len(id, 0, now)? }
+    Ok(())
 }
 pub fn open(at: &Path, flags: OFlags, mode: Mode) -> Result<OwnedFd> { let p = plain(at); errno(OwnedFd::open("open", |c, id, now| enter(c, id, 1, &p, flags, mode, now))) }
 fn dir(c: &kernel::Computer, h: u32) -> Res<u64> { let n = c.open.get(&h).ok_or(Code::Broken)?.node; c.dir(n)?; Ok(n) }

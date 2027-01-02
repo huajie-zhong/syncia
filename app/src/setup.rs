@@ -1,6 +1,7 @@
 //! What Windows needs once: rules in its firewall, before anything listens, or its own question could create rules that
 //! block; and the start at logon. On Linux nothing is needed.
-use std::{io, path::PathBuf};
+use crate::folder::Trial;
+use std::{io, path::{Path, PathBuf}};
 
 /// The program with the window, or without one: `synciad` is the same as `syncia run`, and has no console.
 pub fn program(name: &str) -> io::Result<PathBuf> {
@@ -15,6 +16,25 @@ pub fn start() -> io::Result<()> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
     c.spawn().map(drop)
+}
+
+/// There is no such folder, or nothing is in it.
+pub fn empty(folder: &Path) -> bool {
+    !folder.is_file() && std::fs::read_dir(folder).map_or_else(|e| e.kind() == io::ErrorKind::NotFound, |mut all| all.next().is_none())
+}
+/// Two programs that sync the same folder undo each other's work. A trial may read a folder that Syncthing syncs, if what
+/// Syncia keeps beside it is not synced too.
+pub fn apart_from_syncthing(root: &Path, beside: &Path, trial: Option<Trial>) -> io::Result<()> {
+    let synced = |at: &Path| at.ancestors().find(|a| a.join(".stfolder").exists()).map(Path::to_path_buf);
+    if trial != Some(Trial::Real) {
+        return synced(root).map_or(Ok(()), |at| Err(io::Error::other(format!("Syncthing syncs {}. Remove it there first, on both laptops, and then delete the folder `.stfolder` in it", at.display()))));
+    }
+    let Some(at) = beside.parent().and_then(synced) else { return Ok(()) };
+    let list = at.join(".stignore");
+    if std::fs::read_to_string(&list).is_ok_and(|t| t.lines().any(|l| matches!(l.trim().trim_start_matches("(?d)"), ".syncia" | "**/.syncia"))) {
+        return Ok(());
+    }
+    Err(io::Error::other(format!("Syncthing would sync Syncia's own files. First add the line `.syncia` to {}", list.display())))
 }
 
 #[cfg(unix)]
@@ -149,3 +169,20 @@ mod system {
     }
 }
 pub use system::*;
+
+#[test]
+fn beside_syncthing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, folder) = (dir.path(), dir.path().join("work/notes"));
+    std::fs::create_dir_all(&folder).unwrap();
+    assert!(empty(&folder) && empty(&folder.join("new")) && !empty(top));
+    let may = |trial| apart_from_syncthing(&folder, &top.join("work/.syncia"), trial).is_ok();
+    assert!(may(None) && may(Some(Trial::Real)) && may(Some(Trial::Copy)));
+    // Only what is above Syncia's own files matters for a folder that is only read.
+    std::fs::create_dir(folder.join(".stfolder")).unwrap();
+    assert!(!may(None) && may(Some(Trial::Real)) && !may(Some(Trial::Copy)));
+    std::fs::rename(folder.join(".stfolder"), top.join(".stfolder")).unwrap();
+    assert!(!may(None) && !may(Some(Trial::Real)) && !may(Some(Trial::Copy)));
+    std::fs::write(top.join(".stignore"), "*.tmp\n.syncia\n").unwrap();
+    assert!(!may(None) && may(Some(Trial::Real)) && !may(Some(Trial::Copy)))
+}

@@ -1,10 +1,10 @@
 //! Names that are never synced. They hold what programs make again by themselves, or belong to one laptop only.
-//! And the person's own list, `.synciaignore`. Not yet: what git tracks in spite of its name.
+//! And the person's own list, `.synciaignore`. What git tracks is synced in spite of its name (`git/state.rs`).
 
 const NAMES: &[&str] = &[
     "node_modules", "target", ".venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".nox", ".gradle", ".next", ".turbo",
     ".parcel-cache", ".DS_Store", "Thumbs.db", "desktop.ini", ".syncia", ".stfolder", ".stversions",
-    // Copying this file by file would mix two states of a repository.
+    // Copying this file by file would mix two states of a repository. `git/` takes care of it.
     ".git",
 ];
 
@@ -14,6 +14,21 @@ pub fn ignored(name: &[u8]) -> bool {
 }
 pub fn ignored_path(path: &[u8]) -> bool {
     path.split(|&b| b == b'/').any(ignored)
+}
+
+/// Changes of it are not even looked at. Git's own folder is watched, though not its objects.
+pub fn unwatched(path: &[u8]) -> bool {
+    let mut names = path.split(|&b| b == b'/');
+    if names.by_ref().take_while(|n| *n != b".git").any(ignored) {
+        return true;
+    }
+    match names.next() {
+        Some(b"objects" | b"hooks" | b"lfs" | b"modules" | b"fsmonitor--daemon") => true,
+        Some(b"worktrees") => names.nth(1) == Some(b"logs"),
+        Some(b"logs") => path.ends_with(b"/logs/refs/stash") == false && !matches!(names.next(), None | Some(b"refs")),
+        Some(_) => path.ends_with(b".lock"),
+        None => false,
+    }
 }
 
 /// The person's list, in the top folder, and synced like any other file.
@@ -103,7 +118,7 @@ fn alternatives(text: &str) -> Vec<String> {
     };
     alternatives(after).iter().flat_map(|after| inner.split(',').map(move |one| format!("{before}{one}{after}"))).collect()
 }
-fn fits(glob: &[char], name: &[char]) -> bool {
+pub(crate) fn fits(glob: &[char], name: &[char]) -> bool {
     match glob {
         [] => name.is_empty(),
         ['*', '*', rest @ ..] => (0..=name.len()).any(|i| fits(rest, &name[i..])),

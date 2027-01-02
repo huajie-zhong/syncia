@@ -175,6 +175,8 @@ pub struct Computer {
     pub count: std::cell::Cell<u64>,
     /// How often its programs asked for the time of day.
     pub asked: std::cell::Cell<u64>,
+    /// The commands of git that run.
+    pub commands: Vec<u32>,
 }
 pub const TOP: u64 = 1;
 
@@ -185,7 +187,7 @@ impl Computer {
     pub fn new(windows: bool) -> Self {
         let top = Node { what: What::Dir(BTreeMap::new()), len: 0, mode: 0o755, mine: true, modified: 0, changed: 0, born: 0, device: 1, away: false };
         let nodes: Nodes = [(TOP, Rc::new(top))].into();
-        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0, wrong: 0, counted: None, count: Default::default(), asked: Default::default() }
+        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0, wrong: 0, commands: vec![], counted: None, count: Default::default(), asked: Default::default() }
     }
     pub fn node(&self, id: u64) -> &Node { self.note(id); &self.nodes[&id] }
     /// Something looked at the reports or a lease.
@@ -529,10 +531,12 @@ impl Computer {
         // What is two minutes old the system wrote by itself. Whether the disk still has it in its cache is another matter.
         for c in self.content.values_mut() { if now - c.wrote > 120_000_000_000 { c.handed = c.pending.len(); if !self.windows { let n = c.handed; c.settle(n) } } }
         if let What::File(c) = self.node(id).what { let c = self.content.get_mut(&c).unwrap(); c.handed = c.pending.len(); if through || !self.windows { let n = c.handed; c.settle(n) } }
-        if through && self.windows { for c in self.content.values_mut() { let n = c.handed; c.settle(n) } }
+        if through && self.windows { self.empty_cache() }
         if !through && self.windows { return }
         self.flush_names()
     }
+    /// The disk writes what it has in its cache.
+    pub fn empty_cache(&mut self) { for c in self.content.values_mut() { let n = c.handed; c.settle(n) } }
     pub fn flush_all(&mut self) { for c in self.content.values_mut() { let n = c.pending.len(); c.settle(n) } self.flush_names() }
     fn flush_names(&mut self) {
         self.flushed = self.journal.len() - 1;
@@ -584,6 +588,7 @@ impl Computer {
         self.nodes = nodes;
         self.open.clear();
         self.reports.clear();
+        self.commands.clear();
         self.journal = vec![self.nodes.clone()];
         self.flushed = 0;
         self.boots += 1;

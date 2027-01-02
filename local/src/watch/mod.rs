@@ -1,5 +1,5 @@
 //! Names that may have changed. What the system says about a change is not used: only that there was one, and where.
-use crate::{ignore::ignored_path, os::{self, thread}, Result};
+use crate::{ignore::unwatched, os::{self, thread}, Result};
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -28,7 +28,7 @@ pub struct Marks {
 }
 impl Marks {
     fn add(&mut self, name: Vec<u8>, moved: bool) {
-        if !ignored_path(&name) {
+        if !unwatched(&name) {
             *self.names.entry(name).or_default() |= moved
         }
     }

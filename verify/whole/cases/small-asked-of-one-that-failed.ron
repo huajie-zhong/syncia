@@ -1,0 +1,1 @@
+(windows:(false,false),steps:[(4294967295,Foreign(l:1,p:"b")),(4294967295,Save(l:1,p:"d/b",how:Large)),(13,Shut(l:0,p:"e")),(88,List(l:1,what:"b")),(4,Fail(l:1))],seed:1,trial:false)

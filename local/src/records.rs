@@ -92,6 +92,12 @@ impl Records {
         self.0.prepare_cached("REPLACE INTO meta VALUES (?, ?)")?.execute(params![name, value])?;
         Ok(())
     }
+    /// All names that begin like this.
+    pub fn metas(&self, start: &str) -> Result<Vec<String>> {
+        let mut s = self.0.prepare_cached("SELECT name FROM meta WHERE substr(name, 1, length(?1)) = ?1")?;
+        let rows = s.query_map([start], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
     pub fn forget_meta(&self, name: &str) -> Result<()> {
         self.0.execute("DELETE FROM meta WHERE name = ?", [name])?;
         Ok(())
@@ -183,8 +189,8 @@ impl Records {
         Ok(s.query_row([], |r| r.get(0).map(id)).optional()?)
     }
 
-    /// As if there had never been such files. The next round compares everything if `whole`.
-    pub fn forget(&mut self, hidden: impl Fn(&[u8]) -> bool, whole: bool, rules: &[u8]) -> Result<()> {
+    /// As if there had never been such files, or only these rows. The next round compares everything if `whole`.
+    pub fn forget(&mut self, hidden: impl Fn(&[u8]) -> bool, instead: &[(Path, Row)], whole: bool, rules: &[u8]) -> Result<()> {
         let mut head = self.head()?;
         let t = self.0.transaction()?;
         for table in ["files", "log"] {
@@ -193,6 +199,9 @@ impl Records {
                 t.execute(&format!("DELETE FROM {table} WHERE path = ?"), [path])?;
             }
         }
+        for (path, row) in instead {
+            write(&t, path, row)?
+        }
         if whole {
             (head.point, head.offer) = (None, None);
             t.execute("REPLACE INTO meta VALUES ('head', ?)", [postcard::to_stdvec(&head)?])?;
@@ -200,6 +209,15 @@ impl Records {
         t.execute("REPLACE INTO meta VALUES ('rules', ?)", [rules])?;
         t.commit()?;
         self.flush()
+    }
+    pub fn put(&mut self, path: &Path, row: &Row) -> Result<()> {
+        write(&self.0, path, row)
+    }
+    /// Of every file, and of every past version.
+    pub fn all_paths(&self) -> Result<Vec<Vec<u8>>> {
+        let mut s = self.0.prepare("SELECT path FROM files UNION SELECT path FROM log WHERE path IS NOT NULL")?;
+        let rows = s.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     pub fn commit(&mut self, change: Change) -> Result<()> {
         let head = postcard::to_stdvec(&change.head)?;

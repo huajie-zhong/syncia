@@ -18,6 +18,8 @@
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 mod files;
+mod git;
+mod history;
 mod ignore;
 mod large;
 mod look;
@@ -28,15 +30,19 @@ mod fits;
 mod packs;
 mod place;
 mod records;
+mod trial;
 mod watch;
 
 pub use files::{Body, Kind};
+pub use git::{fetch::ObjectFiles, held::Held};
+pub use history::Old;
 #[cfg(not(feature = "sim"))]
 pub use fits::fits;
 pub use large::{Sum, Want, BLOCK};
 pub use look::{Recent, Saved, TEXT};
 pub use place::{absent, Options, Place};
 pub use records::Records;
+pub use trial::Report;
 #[doc(hidden)] // for `verify/same`
 pub use watch::Watch;
 

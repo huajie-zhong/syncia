@@ -20,24 +20,34 @@ struct World {
     up: bool,
     wire: VecDeque<(usize, Vec<u8>)>,
     sent: usize,
+    /// What the real folder of a trial says about the file `0/0`: as if Syncia had missed a change.
+    lie: Option<Option<syncia_core::Version>>,
 }
 fn folder(root: &File, l: usize, large: u64) -> Folder {
-    let options = Options { packs: 1 << 20, large, patience: Duration::from_millis(100), pads: 2, log: 1 << 16, ..Options::default() };
+    let options = Options { packs: 1 << 20, large, patience: Duration::from_millis(100), pads: 2, log: 1 << 16, coarse: std::env::var("COARSE").is_ok(), ..Options::default() };
     Folder::new(root.into(), root.with_extension("side"), [Side::Leader, Side::Follower][l], options, || Box::new(|| ()))
 }
 impl World {
     fn new(large: u64) -> Self {
+        Self::with(large, [None; 2])
+    }
+    fn with(large: u64, trial: [Option<Trial>; 2]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let roots = ["valeria", "aria"].map(|n| dir.path().join(n));
         for r in &roots {
             fs::create_dir(r).unwrap();
             Place::open(r, &r.with_extension("side"), Options { packs: 1 << 20, ..Options::default() }).unwrap().pair(syncia_core::Id(1)).unwrap()
         }
-        let folders = [folder(&roots[0], 0, large), folder(&roots[1], 1, large)];
-        World { _dir: dir, roots, folders, now: Time::ZERO, link: 0, up: false, wire: VecDeque::new(), sent: 0 }
+        let folders = [0, 1].map(|l| folder(&roots[l], l, large).trial(trial[l]));
+        World { _dir: dir, roots, folders, now: Time::ZERO, link: 0, up: false, wire: VecDeque::new(), sent: 0, lie: None }
     }
     fn step(&mut self, l: usize, event: Event) {
-        for talk in self.folders[l].step(self.now, event) {
+        for mut talk in self.folders[l].step(self.now, event) {
+            if let Talk::Files(_, files, _) = &mut talk {
+                for (path, what) in files.iter_mut().filter(|f| self.lie.is_some() && f.0.bytes() == b"0/0") {
+                    *what = self.lie.unwrap_or_else(|| panic!("{path:?}"))
+                }
+            }
             if self.up {
                 self.sent += 1;
                 self.wire.push_back((1 - l, postcard::to_stdvec(&talk).unwrap()))
@@ -60,10 +70,19 @@ impl World {
     }
     fn wait(&mut self, time: Time) {
         let end = self.now + time;
+        let (mut turns, mut last) = (0, self.now);
         loop {
+            turns = if self.now == last { turns + 1 } else { 0 };
+            last = self.now;
+            let say = |f: &Folder| format!("{:?} {:?} {:?} next {:?}", f.state(), f.error, f.questions(), f.next());
+            assert!(turns < 20_000, "it does not end at {:?}: {} and {}", self.now, say(&self.folders[0]), say(&self.folders[1]));
             self.deliver(u64::MAX);
             let Some((at, l)) = (0..2).filter_map(|l| Some((self.folders[l].next()?, l))).min().filter(|x| x.0 <= end) else { break };
             self.now = self.now.max(at);
+            // Linux allows 128 watches at a time for each person, and frees one some time after its folder is closed.
+            if self.folders[l].error.is_some() {
+                std::thread::sleep(Duration::from_millis(20))
+            }
             self.step(l, Event::Tick)
         }
         self.now = end
@@ -83,7 +102,7 @@ impl World {
                 if at.is_dir() {
                     left.push(at)
                 } else {
-                    out.insert(at.strip_prefix(&self.roots[l]).unwrap().to_str().unwrap().replace('\\', "/"), fs::read_to_string(&at).unwrap());
+                    out.insert(at.strip_prefix(&self.roots[l]).unwrap().to_str().unwrap().replace('\\', "/"), String::from_utf8_lossy(&fs::read(&at).unwrap()).into());
                 }
             }
         }
@@ -287,7 +306,8 @@ fn one(seed: u64, lists: bool) {
     for files in &mut all {
         files.retain(|p, _| !ignored.contains(&&p[..]))
     }
-    assert_eq!(all[0], all[1], "seed {seed}, {list:?}");
+    let states: Vec<_> = w.folders.iter().map(|f| (f.state(), f.error.clone(), f.questions(), f.next())).collect();
+    assert_eq!(all[0], all[1], "seed {seed}, {list:?}, {states:?} now {:?}", w.now);
     for f in &w.folders {
         assert!(f.done(), "seed {seed}: {:?}, {:?}, {:?}, {:?}", f.state(), f.theirs, f.questions(), f.error)
     }
@@ -385,6 +405,352 @@ fn drive() {
             assert_eq!(texts(&w.roots[0]), texts(&w.roots[1]));
             assert_eq!(texts(&w.roots[0]).len(), 6 + early as usize);
             run(&["umount", "-l", &text(&place)])
+        }
+    }
+}
+
+/// Everything about the files and folders that a change would change.
+#[cfg(unix)]
+fn exactly(root: &File) -> BTreeMap<PathBuf, Vec<i64>> {
+    use std::os::unix::fs::MetadataExt;
+    let mut out = BTreeMap::new();
+    let mut left = vec![root.to_path_buf()];
+    while let Some(at) = left.pop() {
+        let m = fs::symlink_metadata(&at).unwrap();
+        out.insert(at.clone(), vec![m.ino() as i64, m.size() as i64, m.mode() as i64, m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()]);
+        if m.is_dir() {
+            left.extend(fs::read_dir(&at).unwrap().map(|e| e.unwrap().path()))
+        }
+    }
+    out
+}
+const TRIAL: [Option<Trial>; 2] = [Some(Trial::Real), Some(Trial::Copy)];
+
+/// The copy follows the real folder, and nobody ever touches that one, whatever happens to the copy.
+#[test]
+#[cfg(unix)]
+fn trial_only_reads() {
+    for seed in 0..12 {
+        let mut w = World::with(1 << 12, TRIAL);
+        let mut dice = Dice(seed);
+        let names = ["a", "b/c", "b/d", "e/f/g", "e/f"];
+        for i in 0..80 {
+            let path = names[dice.roll(5) as usize];
+            // More often the real one.
+            let l = (dice.roll(4) == 0) as usize;
+            let at = w.roots[l].join(path);
+            match dice.roll(10) {
+                0..4 => {
+                    if at.parent().unwrap().is_dir() || fs::create_dir_all(at.parent().unwrap()).is_ok() {
+                        let _ = fs::write(&at, format!("{seed}.{i}{}", if dice.roll(6) == 0 { ".".repeat(300_000) } else { String::new() }));
+                    }
+                }
+                4 => drop(fs::remove_file(&at)),
+                5 => drop(fs::remove_dir_all(w.roots[l].join(["b", "e"][dice.roll(2) as usize]))),
+                6 => w.connect(!w.up),
+                7 => {
+                    let keep = if dice.roll(2) == 0 { Keep::Mine } else { Keep::Theirs };
+                    let before = exactly(&w.roots[0]);
+                    w.answer(l, keep);
+                    assert_eq!(exactly(&w.roots[0]), before)
+                }
+                _ => {}
+            }
+            let before = exactly(&w.roots[0]);
+            w.step(l, Event::Changed);
+            if dice.roll(3) == 0 { w.deliver(dice.roll(9)) } else { w.wait(Duration::from_secs(dice.roll(90))) }
+            assert_eq!(exactly(&w.roots[0]), before, "seed {seed}, step {i}")
+        }
+        if !w.up {
+            w.connect(true)
+        }
+        let before = exactly(&w.roots[0]);
+        // The copy starts anew: then it has what the real one has.
+        fs::remove_dir_all(w.roots[1].with_extension("side")).unwrap();
+        fs::remove_dir_all(&w.roots[1]).unwrap();
+        fs::create_dir(&w.roots[1]).unwrap();
+        w.connect(false);
+        w.folders[1] = folder(&w.roots[1], 1, 1 << 12).trial(TRIAL[1]);
+        w.connect(true);
+        for _ in 0..4 {
+            w.wait(Duration::from_secs(400));
+            w.answer(1, Keep::Theirs)
+        }
+        w.wait(Duration::from_secs(400));
+        assert_eq!(w.files(0), w.files(1), "seed {seed}: {:?} {:?}", w.folders[1].state(), w.folders[1].denied());
+        assert_eq!(exactly(&w.roots[0]), before)
+    }
+}
+
+/// Once all is copied, both folders are read and compared. What differs without a reason is named on both laptops.
+#[test]
+fn trial_compares() {
+    for wrong in 0..5 {
+        let mut w = World::with(1 << 20, TRIAL);
+        w.lie = [None, Some(Some(Some(syncia_core::Hash([7; 32])))), Some(Some(None)), Some(None), None][wrong];
+        for i in 0..1200 {
+            let at = w.roots[0].join(format!("{}/{i}", i % 7));
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, format!("{i}")).unwrap()
+        }
+        w.connect(true);
+        while !w.wire.iter().any(|m| matches!(postcard::from_bytes(&m.1).unwrap(), Talk::AskFiles(_))) {
+            if w.wire.is_empty() { w.wait(Duration::from_secs(1)) } else { w.deliver(1) }
+        }
+        assert_eq!(w.files(1).len(), 1200);
+        if wrong == 4 {
+            fs::write(w.roots[0].join("0/14"), "this comes a moment later").unwrap();
+            fs::remove_file(w.roots[1].join("0/7")).unwrap() // and this is known
+        }
+        w.wait(Duration::from_secs(300));
+        let reports = [0, 1].map(|l| w.folders[l].last_report().unwrap());
+        assert_eq!(reports[0], reports[1]);
+        let differ: Vec<_> = reports[0].differ.iter().map(|p| String::from_utf8_lossy(p.bytes()).into_owned()).collect();
+        assert_eq!((reports[0].clean, differ), if matches!(wrong, 1 | 2) { (0, vec!["0/0".to_string()]) } else { (1, vec![]) }, "{wrong}");
+        assert_eq!(reports[0].files, if matches!(wrong, 2 | 3) { 1199 } else { 1200 });
+        // It is not due again, so nothing is said.
+        w.lie = None;
+        w.wait(Duration::from_secs(7200));
+        assert_eq!(w.folders[0].last_report().as_ref(), Some(&reports[0]))
+    }
+}
+
+fn git(at: &File, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").current_dir(at).args(["-c", "user.name=V", "-c", "user.email=v@example.com", "-c", "core.autocrlf=false"]).args(args).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim_end().into()
+}
+/// A repository with files of all sizes goes over a connection that breaks, and comes whole or not at all.
+#[test]
+fn a_repository() {
+    let mut w = World::new(1 << 20);
+    let [a, b] = [0, 1].map(|l| w.roots[l].join("p"));
+    fs::create_dir(&a).unwrap();
+    git(&a, &["init", "-q", "-b", "main"]);
+    let mut dice = Dice(3);
+    for i in 0..400 {
+        let long = [10, 3000, 300_000, 1_500_000][if i % 100 == 0 { 2 + i / 100 % 2 } else { i % 2 }];
+        fs::create_dir_all(a.join(format!("d{}", i % 7))).unwrap();
+        fs::write(a.join(format!("d{}/{i}", i % 7)), (0..long).map(|_| b'a' + dice.roll(26) as u8).collect::<Vec<_>>()).unwrap();
+        if i % 200 == 199 {
+            git(&a, &["add", "."]);
+            git(&a, &["commit", "-qm", "more"]);
+        }
+        if i == 200 {
+            git(&a, &["gc", "-q"]);
+        }
+    }
+    for _ in 0..60 {
+        w.connect(true);
+        for _ in 0..20 {
+            w.deliver(6);
+            let Some(at) = (0..2).filter_map(|l| w.folders[l].next()).min().filter(|_| w.wire.is_empty()) else { continue };
+            w.now = w.now.max(at);
+            (0..2).for_each(|l| w.step(l, Event::Tick))
+        }
+        w.connect(false);
+        assert!(!b.join(".git/HEAD").exists() || git(&b, &["status", "--porcelain"]).is_empty());
+        assert!(b.join(".git/HEAD").exists() || !b.join("d1").exists())
+    }
+    w.connect(true);
+    w.wait(Duration::from_secs(120));
+    assert!(w.folders[0].done() && w.folders[1].done(), "{:?} {:?}", w.folders[0].denied(), w.folders[1].denied());
+    let says = |at: &File| ["log", "status", "fsck"].map(|c| git(at, &[c]));
+    assert_eq!(says(&a), says(&b));
+    let files = |l| { let mut f = w.files(l); f.retain(|n, _| !n.contains("/.git/")); f };
+    assert!(files(0) == files(1) && files(0).len() == 400);
+    // One commit costs little.
+    w.sent = 0;
+    fs::write(b.join("d1/1"), "new").unwrap();
+    git(&b, &["commit", "-qam", "small"]);
+    w.step(1, Event::Changed);
+    w.wait(Duration::from_secs(20));
+    assert_eq!(says(&a), says(&b));
+    assert!(w.sent < 60, "{}", w.sent);
+}
+
+fn repo_on_both(w: &mut World) -> [PathBuf; 2] {
+    let both = [0, 1].map(|l| w.roots[l].join("p"));
+    fs::create_dir(&both[0]).unwrap();
+    git(&both[0], &["init", "-q", "-b", "main"]);
+    for name in ["f", "g", "h"] {
+        fs::write(both[0].join(name), "1\n").unwrap()
+    }
+    git(&both[0], &["add", "."]);
+    git(&both[0], &["commit", "-qm", "1"]);
+    w.step(0, Event::Called("Aria".into()));
+    w.step(1, Event::Called("Valeria".into()));
+    w.connect(true);
+    changed(w);
+    assert!(w.folders[0].done() && w.folders[1].done());
+    both
+}
+fn changed(w: &mut World) {
+    (0..2).for_each(|l| w.step(l, Event::Changed));
+    w.wait(Duration::from_secs(40))
+}
+fn commit(at: &File, name: &str, text: &str) {
+    fs::write(at.join(name), text).unwrap();
+    git(at, &["add", "."]);
+    git(at, &["commit", "-qm", text.trim()]);
+}
+/// Both laptops worked in the same repository. A person picks one, or merges with git, and then there is nothing to pick.
+#[test]
+fn a_repository_with_a_question() {
+    let mut w = World::new(1 << 20);
+    let [a, b] = repo_on_both(&mut w);
+    let apart = |w: &mut World, more: &str| {
+        w.connect(false);
+        commit(&a, "f", &format!("aria{more}\n"));
+        commit(&b, "g", &format!("valeria{more}\n"));
+        w.connect(true);
+        changed(w)
+    };
+    let same = |w: &World| {
+        assert!(w.folders[0].done() && w.folders[1].done(), "{:?} {:?} {:?}", w.folders[0].state(), w.folders[1].state(), w.folders[1].questions());
+        for c in ["log", "status", "branch"] {
+            assert_eq!(git(&a, &[c, "-a"][..if c == "branch" { 2 } else { 1 }]), git(&b, &[c, "-a"][..if c == "branch" { 2 } else { 1 }]))
+        }
+        assert_eq!(git(&a, &["fsck", "--no-dangling"]), git(&b, &["fsck", "--no-dangling"]))
+    };
+    apart(&mut w, "");
+    let q = w.folders[0].questions();
+    assert_eq!(q.iter().map(|q| String::from_utf8_lossy(q.path.bytes()).into_owned()).collect::<Vec<_>>(), ["p/.git"]);
+    assert_eq!(git(&a, &["log", "-1", "--format=%s", "aria/main"]), "valeria");
+    assert_eq!(git(&b, &["log", "-1", "--format=%s", "valeria/main"]), "aria");
+    let text = String::from_utf8(w.folders[0].saved(&q[0].path, q[0].here.unwrap()).unwrap().bytes.unwrap()).unwrap();
+    assert!(text.starts_with("Branch main\n\nCommits:\n") && text.contains(" aria\n"), "{text}");
+    // Work goes on, and the question stays.
+    commit(&a, "h", "more\n");
+    changed(&mut w);
+    assert_eq!(w.folders[1].questions().len(), 1);
+    w.answer(1, Keep::Mine);
+    changed(&mut w);
+    same(&w);
+    assert_eq!(git(&a, &["log", "-1", "--format=%s"]), "valeria");
+    assert!(git(&a, &["for-each-ref", "refs/syncia"]).contains(&git(&a, &["rev-parse", "main@{1}"])));
+    assert!(git(&a, &["branch", "-r"]).is_empty());
+
+    // A merge on one of them ends it.
+    apart(&mut w, " 2");
+    git(&b, &["merge", "-q", "--no-edit", "valeria/main"]);
+    changed(&mut w);
+    same(&w);
+    assert!(git(&a, &["log", "--format=%s"]).contains("aria 2"), "{}", git(&a, &["log", "--format=%s"]));
+
+    // Not while the other one has something that is not committed.
+    apart(&mut w, " 3");
+    fs::write(a.join("new"), "mine").unwrap();
+    git(&b, &["merge", "-q", "--no-edit", "valeria/main"]);
+    changed(&mut w);
+    assert_eq!(w.folders[0].questions().len(), 1);
+    fs::remove_file(a.join("new")).unwrap();
+    changed(&mut w);
+    same(&w);
+
+    // They went back on purpose, and we went on: nobody but a person can know.
+    w.connect(false);
+    git(&a, &["reset", "-q", "--hard", "HEAD~"]);
+    commit(&b, "h", "on top\n");
+    w.connect(true);
+    changed(&mut w);
+    assert_eq!(w.folders[0].questions().len(), 1);
+    w.answer(0, Keep::Mine);
+    changed(&mut w);
+    same(&w);
+
+    // The same for branches that nobody has open.
+    for x in [&a, &b] {
+        git(x, &["branch", "side"]);
+    }
+    changed(&mut w);
+    w.connect(false);
+    for (x, text) in [(&a, "sa\n"), (&b, "sb\n")] {
+        git(x, &["checkout", "-q", "side"]);
+        commit(x, "f", text);
+        git(x, &["checkout", "-q", "main"]);
+    }
+    w.connect(true);
+    changed(&mut w);
+    assert_eq!(w.folders[0].questions().iter().map(|q| String::from_utf8_lossy(q.path.bytes()).into_owned()).collect::<Vec<_>>(), ["p/.git/refs/heads/side"]);
+    let tip = git(&a, &["commit-tree", "-p", "side", "-p", "aria/side", "-m", "both", "side^{tree}"]);
+    git(&a, &["branch", "-f", "side", &tip]);
+    changed(&mut w);
+    same(&w);
+    assert_eq!(git(&b, &["rev-parse", "side"]), tip);
+}
+
+/// Somebody commits on both laptops all the time while repositories land on them. No commit is lost, and none has a change that its
+/// author did not make: git may have read the old index just before a landing.
+#[test]
+fn a_repository_that_never_rests() {
+    let mut w = World::new(1 << 20);
+    let both = repo_on_both(&mut w);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let on = || !stop.load(std::sync::atomic::Ordering::Relaxed);
+    let secs = std::env::var("SECONDS").map_or(5, |s| s.parse().unwrap());
+    let (mut merges, mut made) = (0, vec![]);
+    std::thread::scope(|s| {
+        let work = |l: usize| {
+            let at = both[l].clone();
+            move || {
+                let mut made = vec![];
+                for i in 0.. {
+                    if !on() {
+                        break;
+                    }
+                    let name = format!("{}{}", ["a", "v"][l], i % 5);
+                    fs::write(at.join(&name), i.to_string()).unwrap();
+                    git(&at, &["add", &name]);
+                    git(&at, &["status"]);
+                    // Only what was added, as a person would see it.
+                    if !git(&at, &["commit", "-qm", &format!("{l} {i}"), "--", &name]).contains("fatal") {
+                        made.push(format!("{l} {i}"))
+                    }
+                    std::thread::sleep(Duration::from_millis([400, 90][(i / 20 + l) % 2]))
+                }
+                made
+            }
+        };
+        let work = [s.spawn(work(0)), s.spawn(work(1))];
+        let end = std::time::Instant::now() + Duration::from_secs(secs);
+        while std::time::Instant::now() < end {
+            (0..2).for_each(|l| w.step(l, Event::Changed));
+            w.wait(Duration::from_secs(5));
+            for l in 0..2 {
+                if merges % 2 == l && w.folders[l].questions().iter().any(|q| q.path.bytes() == b"p/.git") {
+                    git(&both[l], &["merge", "-q", "--no-edit", if l == 0 { "aria/main" } else { "valeria/main" }]);
+                    merges += 1
+                }
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        made = work.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    for _ in 0..4 {
+        changed(&mut w);
+        if !w.folders[1].questions().is_empty() {
+            git(&both[1], &["add", "."]);
+            git(&both[1], &["commit", "-qm", "rest"]);
+            git(&both[0], &["add", "."]);
+            git(&both[0], &["commit", "-qm", "rest"]);
+            changed(&mut w);
+            git(&both[1], &["merge", "-q", "--no-edit", "valeria/main"]);
+        }
+    }
+    assert!(w.folders[0].done() && w.folders[1].done(), "{:?}", w.folders[0].questions());
+    println!("{} and {} commits, {merges} merges", made[0].len(), made[1].len());
+    assert!(merges > 0 && made.iter().all(|m| m.len() > 5));
+    for at in &both {
+        assert_eq!(git(at, &["fsck", "--no-dangling"]), "");
+        let log = git(at, &["log", "--all", "--format=%s"]);
+        let log: BTreeSet<&str> = log.lines().collect();
+        for (l, m) in made.iter().flatten().map(|m| (m[..1].parse::<usize>().unwrap(), m)) {
+            // One that git refused, because a landing had the lock, is not there anywhere.
+            assert!(log.contains(&m[..]) || git(&both[l], &["log", "--all", "--reflog", "--format=%s"]).lines().all(|s| s != m), "{m} is lost")
+        }
+        for id in git(at, &["log", "--all", "--no-merges", "--format=%H %s"]).lines().filter(|l| l[41..].starts_with(['0', '1']) && l.len() > 42) {
+            let files = git(at, &["show", "--format=", "--name-only", &id[..40]]);
+            assert!(files.lines().all(|f| f.starts_with(["a", "v"][id[41..42].parse::<usize>().unwrap()])), "{id}: {files}")
         }
     }
 }

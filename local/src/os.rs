@@ -36,6 +36,45 @@ pub fn set_lease(file: i32, what: i32, lease: i32) -> i32 {
     // SAFETY: only changes or tells the lease of a file that is open.
     unsafe { libc::fcntl(file, what, lease) }
 }
+/// The commands of git that run in this folder now.
+#[cfg(target_os = "linux")]
+pub fn git_commands(dir: &std::path::Path) -> Vec<u32> {
+    let of = |entry: std::io::Result<fs::DirEntry>| {
+        let entry = entry.ok()?;
+        let id = entry.file_name().to_str()?.parse().ok()?;
+        let git = fs::read(entry.path().join("comm")).ok()?.starts_with(b"git");
+        (git && fs::read_link(entry.path().join("cwd")).is_ok_and(|at| at.starts_with(dir))).then_some(id)
+    };
+    fs::read_dir("/proc").into_iter().flatten().filter_map(of).collect()
+}
+#[cfg(all(unix, not(target_os = "linux")))]
+pub fn git_commands(_: &std::path::Path) -> Vec<u32> {
+    vec![]
+}
+/// The commands of git that run now. Windows does not tell in which folder.
+#[cfg(windows)]
+pub fn git_commands(_: &std::path::Path) -> Vec<u32> {
+    use windows_sys::Win32::{Foundation::{CloseHandle, INVALID_HANDLE_VALUE}, System::Diagnostics::ToolHelp::*};
+    let mut out = vec![];
+    // SAFETY: the list is only read, into a structure that says how large it is.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if all == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut one: PROCESSENTRY32W = std::mem::zeroed();
+        one.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(all, &mut one);
+        while more != 0 {
+            if one.szExeFile.starts_with(&"git.exe\0".encode_utf16().collect::<Vec<_>>()) {
+                out.push(one.th32ProcessID)
+            }
+            more = Process32NextW(all, &mut one)
+        }
+        CloseHandle(all);
+    }
+    out
+}
 pub fn random(bytes: &mut [u8]) -> Result<(), getrandom::Error> {
     getrandom::fill(bytes)
 }

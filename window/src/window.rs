@@ -58,6 +58,9 @@ pub fn show(ui: &MainWindow, view: &View, before: Option<&View>, most: u32) {
         Look::Wrong | Look::Stopped => BarState::Apart,
     });
     ui.set_done(1. - (to + from) as f32 / most.max(to + from).max(1) as f32);
+    ui.set_space(view.space.as_ref().map_or("".into(), |s| say::space(s, view::date).into()));
+    ui.set_more(view.space.as_ref().map_or("".into(), |s| format!("Allow {}", say::size(s.more).replace(".0", "")).into()));
+    ui.set_can_delete(view.space.as_ref().is_some_and(|s| s.until.is_some()));
     let card = view.cards.first();
     if before.is_none_or(|b| b.cards.first() != card || b.other != view.other) {
         ui.set_kept(0);
@@ -90,7 +93,7 @@ pub fn show_question(ui: &MainWindow, card: &Card, seen: &Compared, other: &str)
             let more = match side.lines {
                 Some(0) => "No line is only here".into(),
                 Some(n) => view::count(n, "line is only here", "lines are only here"),
-                None => size(side.size),
+                None => say::size(side.size),
             };
             (out.line1, out.line2) = if state.is_empty() { (saved.into(), more.into()) } else { (state.into(), saved.into()) };
             put(&mut out, &marks[i])
@@ -155,7 +158,7 @@ pub fn show_versions(ui: &MainWindow, all: &[Version]) {
     ui.set_versions(model(all.iter().map(|v| {
         let (day, time) = view::day(v.time, now);
         let heading = if day == last { "" } else { &day };
-        let row = VersionData { heading: heading.into(), time: time.into(), text: differs(v).into(), size: size(v.old.size).into() };
+        let row = VersionData { heading: heading.into(), time: time.into(), text: differs(v).into(), size: say::size(v.old.size).into() };
         last = day;
         row
     })))
@@ -172,26 +175,17 @@ fn differs(v: &Version) -> String {
 pub fn show_version(ui: &MainWindow, v: &Version) {
     let marks = marks(v.compared.here.as_ref(), v.compared.there.as_ref());
     let (day, time) = view::day(v.time, view::now());
-    let mut then = HalfData { name: format!("{day} {time}").into(), line1: differs(v).into(), line2: size(v.old.size).into(), action: "Bring this one back".into(), ..HalfData::default() };
+    let mut then = HalfData { name: format!("{day} {time}").into(), line1: differs(v).into(), line2: say::size(v.old.size).into(), action: "Bring this one back".into(), ..HalfData::default() };
     put(&mut then, &marks[0]);
     let mut now = HalfData { name: "Now".into(), line1: "Deleted".into(), ..HalfData::default() };
     if let Some(side) = &v.compared.there {
         now.line1 = format!("Saved {}", view::short(side.time, view::now())).into();
-        now.line2 = size(side.size).into();
+        now.line2 = say::size(side.size).into();
         put(&mut now, &marks[1])
     }
     ui.set_then(then);
     ui.set_now(now)
 }
-fn size(bytes: u64) -> String {
-    match bytes {
-        0..1000 => view::count(bytes as usize, "byte", "bytes"),
-        1000..1_000_000 => format!("{:.0} KB", bytes as f64 / 1e3),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
-        _ => format!("{:.1} GB", bytes as f64 / 1e9),
-    }
-}
-
 /// It ended while it was asked. Windows' words for that mean nothing to a person.
 fn ended(e: io::Error) -> io::Error {
     use io::ErrorKind::*;
@@ -471,6 +465,18 @@ fn connect(ui: &MainWindow, app: &Arc<App>) {
         )
     });
     let a = app.clone();
+    ui.on_make_space(move |delete| {
+        let Some(space) = a.seen().view.as_ref().and_then(|v| v.space.clone()) else { return };
+        let ask = match (delete, space.until) {
+            (true, Some(day)) => Ask::DeleteOld(day),
+            (true, None) => return,
+            (false, _) => Ask::Allow(space.more),
+        };
+        a.work(if delete { "Deleting old versions" } else { "Allowing more" }, move |a| {
+            daemon::ask::<()>(&a.home, &ask).map_err(ended)?.ok_or_else(|| io::Error::other(NOT_RUNNING))
+        }, |_, _| ())
+    });
+    let a = app.clone();
     ui.on_open_folder(move |i| {
         if let Some(f) = a.folder(i) {
             run::open(&f.root)
@@ -602,13 +608,13 @@ fn connect(ui: &MainWindow, app: &Arc<App>) {
         ui.set_new_root(at.to_string_lossy().as_ref().into())
     });
     let a = app.clone();
-    ui.on_add(move |name, root| {
+    ui.on_add(move |name, root, trial| {
         a.work("Looking at this folder", move |a| {
             // The command would make a folder that is not there. In a window that is more likely a mistake in typing.
             if !Path::new(root.as_str()).is_dir() {
                 return Err(io::Error::other(format!("There is no folder {root}")));
             }
-            run::syncia(&["add", name.trim(), &root])?;
+            run::syncia(&[if trial { "try" } else { "add" }, name.trim(), &root])?;
             run::restart(&a.home)
         }, |ui, _| {
             ui.set_new_name("".into());

@@ -1,4 +1,7 @@
 //! `whole random SECONDS [SEED]`: random cases on all processors; what it finds goes to the folder for temporary files.
+//! `whole trial SECONDS SEED`: random cases of a trial, where nothing may ever touch the real folder.
+//! `whole repos SECONDS SEED`: random cases with a repository of git.
+//! `whole trees SECONDS SEED`: the same with a worktree.
 //! `whole every`: small stories with one fault, at every single call.
 //! `whole others [SECONDS]`: the same stories, and at every single call a person, a program or the network does something.
 //! `whole twice SECONDS SEED`: a second fault soon after each of those of `every`, in random order.
@@ -7,6 +10,7 @@
 #[path = "../../../app/src/hub.rs"]
 #[allow(dead_code)]
 mod hub;
+mod git;
 mod judge;
 mod net;
 mod program;
@@ -34,6 +38,9 @@ fn main() {
         ["twice", seconds, seed] => twice(seconds.parse().unwrap(), seed.parse().unwrap()),
         ["random", seconds] => random(seconds.parse().unwrap(), 0, u32::MAX),
         ["random", seconds, seed] => random(seconds.parse().unwrap(), seed.parse().unwrap(), u32::MAX),
+        ["trial", seconds, seed] => { let (start, s, seed) = (Instant::now(), seconds.parse().unwrap(), seed.parse::<u64>().unwrap()); all(&format!("trial-{seed}"), u32::MAX, |n| (start.elapsed() < Duration::from_secs(s)).then(|| search::trial((seed << 32) + n))) }
+        ["repos", seconds, seed] => { let (start, s, seed) = (Instant::now(), seconds.parse().unwrap(), seed.parse::<u64>().unwrap()); all(&format!("repos-{seed}"), u32::MAX, |n| (start.elapsed() < Duration::from_secs(s)).then(|| search::repos((seed << 32) + n))) }
+        ["trees", seconds, seed] => { let (start, s, seed) = (Instant::now(), seconds.parse().unwrap(), seed.parse::<u64>().unwrap()); all(&format!("trees-{seed}"), u32::MAX, |n| (start.elapsed() < Duration::from_secs(s)).then(|| search::trees((seed << 32) + n))) }
         ["cases"] => {
             let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/cases");
             let (mut n, mut bad) = (0, 0);

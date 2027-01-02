@@ -28,7 +28,8 @@ pub fn list(side: &Path, with: &str, most: usize) -> (Vec<Old>, bool) {
                 left.extend(sorted(&at).into_iter().rev())
             } else if let (true, Ok(short)) = (meta.is_file(), at.strip_prefix(&day)) {
                 let path = plain(&short.to_string_lossy().replace('\\', "/"));
-                if !path.to_lowercase().contains(&with) {
+                // What is git's own can only be used by git.
+                if !path.to_lowercase().contains(&with) || format!("/{path}").contains("/.git/") || path.ends_with(".git.state") {
                     continue;
                 }
                 if out.len() == most {

@@ -110,7 +110,7 @@ mod tests {
     use crate::view::Card;
     fn view(look: Look, cards: &[(&str, bool)]) -> View {
         let card = |&(title, both): &(&str, bool)| Card { folder: "a".into(), title: title.into(), ask: String::new(), text: String::new(), sides: [("", ""); 2], after: String::new(), files: vec![], shown: vec![], both };
-        View { look, headline: "h".into(), detail: String::new(), other: None, moving: [0; 2], cards: cards.iter().map(card).collect(), folders: vec![] }
+        View { look, headline: "h".into(), detail: String::new(), other: None, moving: [0; 2], cards: cards.iter().map(card).collect(), folders: vec![], space: None }
     }
     const S: fn(u64) -> Time = Duration::from_secs;
     #[test]

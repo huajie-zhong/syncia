@@ -55,13 +55,30 @@ pub fn forget_old(side: &FsPath) -> Result<()> {
     }
     Ok(())
 }
+/// After a power cut. What came in blocks was flushed before it got its name; what came whole was not, and may be zeros.
+pub fn forget_torn(side: &FsPath) -> Result<()> {
+    for entry in fs::read_dir(side.join("large"))? {
+        let at = entry?.path();
+        let Some(name) = at.file_name().and_then(|n| n.to_str()).filter(|n| !n.ends_with(".part")) else { continue };
+        let meta = fs::symlink_metadata(&at)?;
+        if meta.is_symlink() || meta.len() > BLOCK as u64 {
+            continue;
+        }
+        let content = blake3::hash(&fs::read(&at)?);
+        let whole = [Kind::File, Kind::Program, Kind::Link].iter().any(|k| name.ends_with(&*blake3::Hash::from(k.version(content).0).to_hex()));
+        if !whole {
+            fs::remove_file(at)?
+        }
+    }
+    Ok(())
+}
 
 impl Place {
     /// Takes the large files out of a batch whose content is not here. They are to be fetched.
     pub fn lacking(&mut self, msg: &mut Msg<Body>) -> Result<Vec<Want>> {
         let Msg::Offer(batch) = msg else { return Ok(vec![]) };
         let (mut wants, mut twins, mut copied) = (vec![], None, 0);
-        let mut kept = vec![];
+        let mut kept: Vec<syncia_core::Item<Body>> = vec![];
         for item in std::mem::take(&mut batch.items) {
             if self.hidden(item.path.bytes()) {
                 continue; // the other laptop keeps it for later, until it has the same list
@@ -83,6 +100,14 @@ impl Place {
                         kept.push(item)
                     } else {
                         wants.push(want)
+                    }
+                }
+                _ if self.is_virtual(&item.path) && self.needed_version(&item.path, item.new.as_ref().map(|b| b.hash()))? => {
+                    let git = crate::git::state::join(crate::git::state::item(item.path.bytes()).unwrap().0, b".git");
+                    let coming = kept.iter().any(|k| k.path.bytes() == git);
+                    match self.lacking_git(&item, coming)? {
+                        Some(more) => wants.extend(more),
+                        None => kept.push(item),
                     }
                 }
                 _ => kept.push(item),
@@ -109,12 +134,16 @@ impl Place {
     }
     /// Not if the file is here already, or if it will be asked about first.
     fn needed(&self, want: &Want) -> Result<bool> {
-        let row = self.records.row(&want.path)?;
-        Ok(row.card.is_none() && !row.changed() && row.here() != Some(want.hash))
+        self.needed_version(&want.path, Some(want.hash))
+    }
+    fn needed_version(&self, path: &Path, version: syncia_core::Version) -> Result<bool> {
+        let row = self.records.row(path)?;
+        Ok(row.card.is_none() && !row.changed() && row.here() != version)
     }
     /// Before the batch is written down, its large files are where it will look for them.
     pub(crate) fn place_large(&mut self, pack: &Pack<Body>) -> Result<()> {
         for (i, item) in pack.items.iter().enumerate() {
+            self.placed |= self.is_virtual(&item.path); // what it needs is beside the folder already
             let Some(body) = item.new.as_ref().filter(|b| b.bytes().is_none() && !item.refused) else { continue };
             let want = Want { path: item.path.clone(), kind: body.kind(), hash: body.hash(), len: body.len() };
             let to = format!("work/{}/{i}.new", pack.no);
@@ -141,7 +170,7 @@ impl Place {
     }
 
     /// The person's file. `None` also if it cannot be read now.
-    fn readable_now(&mut self, path: &Path) -> Result<Option<crate::files::Open>> {
+    pub(crate) fn readable_now(&mut self, path: &Path) -> Result<Option<crate::files::Open>> {
         match self.root.read(path.bytes()) {
             Err(e) if e.one_file => Ok(None),
             other => other,
@@ -153,6 +182,9 @@ impl Place {
     }
     /// The person's file, if it still is this version.
     pub(crate) fn version(&mut self, path: &Path, version: Hash) -> Result<Option<crate::files::Open>> {
+        if let Some(found) = self.version_git(path, version)? {
+            return Ok(found);
+        }
         let Some(Seen { sig: Some(sig), hash }) = self.records.row(path)?.seen else { return Ok(None) };
         let file = self.readable_now(path)?;
         Ok(match file {
@@ -213,7 +245,10 @@ impl Place {
     pub fn complete(&mut self, want: &Want) -> Result<bool> {
         self.side.set_kind(want.part().as_bytes(), Kind::File, None)?; // it may be one already, from a try that was interrupted here
         let Some(file) = self.side.read(want.part().as_bytes())? else { return Ok(false) };
-        let same = file.body(0, || true)?.is_some_and(|b| want.kind.version(blake3::Hash::from(b.hash().0)) == want.hash);
+        let same = match Self::whole_object(want, &file)? {
+            Some(same) => same,
+            None => file.body(0, || true)?.is_some_and(|b| want.kind.version(blake3::Hash::from(b.hash().0)) == want.hash),
+        };
         drop(file);
         if same {
             self.side.set_kind(want.part().as_bytes(), want.kind, None)?;

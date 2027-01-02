@@ -95,6 +95,10 @@ export component MainWindow inherits Window {
     // Which half was kept: 1 this laptop's, 2 the other one's.
     in-out property <int> kept;
     in property <[FolderData]> folders;
+    // The old versions take too much space, and what the buttons do about it.
+    in property <string> space;
+    in property <string> more;
+    in property <bool> can-delete;
     // The folder whose files are listed. -1: all.
     in-out property <int> folder: -1;
     in property <[RowData]> rows;
@@ -127,6 +131,7 @@ export component MainWindow inherits Window {
     callback start-syncia();
     callback answer(bool);
     callback undo();
+    callback make-space(bool);
     callback open-folder(int);
     callback remove-folder(int);
     callback look();
@@ -138,7 +143,7 @@ export component MainWindow inherits Window {
     callback cancel-code();
     callback join(string, string);
     callback browse();
-    callback add(string, string);
+    callback add(string, string, bool);
     callback hide-window();
     // Another click on the icon must not close it now.
     callback stays(bool);
@@ -249,6 +254,27 @@ export component MainWindow inherits Window {
             padding-top: 12px;
             padding-bottom: 0px;
             Problem { why: problem; close => { problem = "" } }
+        }
+        if space != "": VerticalLayout {
+            vertical-stretch: 0;
+            padding: 20px;
+            padding-top: 12px;
+            padding-bottom: 0px;
+            Rectangle {
+                border-radius: 5px;
+                background: Look.up;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    Text { text: space; color: Look.ink; wrap: word-wrap; accessible-role: text; }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        if can-delete: Btn { text: "Delete the oldest"; enabled: free; clicked => { root.make-space(true) } }
+                        Btn { text: more; enabled: free; clicked => { root.make-space(false) } }
+                    }
+                }
+            }
         }
         if folders.length > 0: Rectangle {
             height: 46px;
@@ -438,6 +464,7 @@ export component MainWindow inherits Window {
         if page == Page.add: VerticalLayout {
             spacing: 14px;
             Text { text: "Do this on both laptops, with the same name. Files that only one has are copied to the other. Where the two differ, Syncia asks you."; color: Look.dim; wrap: word-wrap; }
+            Text { text: "To try it first, choose your real folder on one laptop and an empty one on the other. The real one is only read."; color: Look.dim; wrap: word-wrap; }
             HorizontalLayout {
                 spacing: 12px;
                 Field { hint: "Folder"; text <=> new-root; enabled: free; escape => { root.leave() } }
@@ -446,7 +473,9 @@ export component MainWindow inherits Window {
             Field { hint: "Name, the same on both laptops"; text <=> new-name; enabled: free; escape => { root.leave() } }
             HorizontalLayout {
                 alignment: start;
-                Btn { text: "Sync this folder"; strong: true; enabled: free && new-root != "" && new-name != ""; clicked => { root.add(new-name, new-root) } }
+                spacing: 12px;
+                Btn { text: "Sync this folder"; strong: true; enabled: free && new-root != "" && new-name != ""; clicked => { root.add(new-name, new-root, false) } }
+                Btn { text: "Try it first"; enabled: free && new-root != "" && new-name != ""; clicked => { root.add(new-name, new-root, true) } }
             }
         }
     }
