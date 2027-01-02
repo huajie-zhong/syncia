@@ -7,7 +7,6 @@ description = "Keeps folders on two laptops the same."
 [dependencies]
 syncia-core = { path = "../core", features = ["serde"] }
 syncia-local = { path = "../local" }
-argon2 = "0.5"
 blake3 = "1"
 getrandom = { version = "0.3", features = ["std"] }
 if-addrs = "0.13"
@@ -16,6 +15,7 @@ postcard = { version = "1", features = ["use-std"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 snow = "0.10"
+spake2 = { version = "0.4", features = ["getrandom"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"

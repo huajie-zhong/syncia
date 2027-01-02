@@ -1,6 +1,11 @@
 //! Connecting two laptops for the first time. One shows a short code, a person types it on the other, and both then
-//! have the same long key. Whoever listens in would have to find the code within the few minutes it is valid.
+//! have the same long key.
+//!
+//! The code is short, so nobody may be able to test codes without being seen. That is what SPAKE2 is for: from what is
+//! sent, neither who listens in nor who pretends to be the other laptop learns more than whether one single code was
+//! right. So a stranger has as many tries as `TRIES`, and no computer makes that more.
 use crate::link::{handshake, read_until, Key, PORT};
+use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::{
     io::{self, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
@@ -13,7 +18,9 @@ const VALID: Duration = Duration::from_secs(300);
 const TRIES: u32 = 5;
 /// The last byte is another one on Linux: Windows does not know which files may be executed, has no links, and takes `a`
 /// and `A` for the same file. Syncia in Ubuntu is for the Syncia in the other laptop's Ubuntu.
-const HELLO: &[u8; 5] = if cfg!(windows) { b"SYNP\x01" } else { b"SYNP\x02" };
+const HELLO: &[u8; 5] = if cfg!(windows) { b"SYNQ\x01" } else { b"SYNQ\x02" };
+/// The code without the code: 33 bytes that each sends.
+const MASKED: usize = 33;
 /// What each says about itself, after the code was right: the pair it belonged to, and whether it has folders.
 #[derive(Clone, Copy, Default)]
 pub struct Before {
@@ -49,21 +56,20 @@ fn error(what: &str) -> io::Error {
 }
 pub struct Shown {
     code: [u8; 8],
-    salt: [u8; 16],
     listener: TcpListener,
     udp: UdpSocket,
 }
 /// The laptop that shows the code.
 impl Shown {
     pub fn new(port: u16) -> io::Result<Self> {
-        let (mut code, mut salt) = ([0; 8], [0; 16]);
-        getrandom::fill(&mut code).and_then(|_| getrandom::fill(&mut salt)).map_err(io::Error::other)?;
+        let mut code = [0; 8];
+        getrandom::fill(&mut code).map_err(io::Error::other)?;
         code = code.map(|b| LETTERS[b as usize % 32]);
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
         listener.set_nonblocking(true)?;
         let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         udp.set_broadcast(true)?;
-        Ok(Shown { code, salt, listener, udp })
+        Ok(Shown { code, listener, udp })
     }
     /// As a person reads it: `K7QF-2M9P`.
     pub fn code(&self) -> String {
@@ -76,7 +82,6 @@ impl Shown {
     /// Waits until the other laptop has the key too. Returns its address.
     pub fn wait(self, before: Before) -> io::Result<Paired> {
         let end = Instant::now() + VALID;
-        let key = stretch(&self.code, &self.salt)?;
         let here = [&HELLO[..], &self.port()?.to_le_bytes()].concat();
         let mut told = None;
         let mut tries = 0;
@@ -98,15 +103,17 @@ impl Shown {
             };
             let mut give = || {
                 stream.set_nonblocking(false)?;
-                stream.write_all(&[&HELLO[..], &self.salt].concat())?;
+                let (secret, masked) = mask(&self.code, true); // a new one each time
+                stream.write_all(&[&HELLO[..], &masked].concat())?;
                 let end = Instant::now() + Duration::from_secs(5);
-                let mut hello = [0; 5];
+                let (mut hello, mut theirs) = ([0; 5], [0; MASKED]);
                 read_until(&mut stream, &mut hello, end)?;
                 if hello != *HELLO {
                     return Err(error("not Syncia"));
                 }
+                read_until(&mut stream, &mut theirs, end)?;
                 tries += 1; // from here on a code is tried
-                let noise = handshake(&mut stream, HELLO, &key, false, end)?;
+                let noise = handshake(&mut stream, HELLO, &unmask(secret, &theirs)?, false, end)?;
                 let mut long = [0; 32];
                 getrandom::fill(&mut long).map_err(io::Error::other)?;
                 let mut sealed = [0; 100];
@@ -124,11 +131,15 @@ impl Shown {
         Err(error(if tries >= TRIES { "the code was wrong too often" } else { "nobody typed the code within five minutes" }))
     }
 }
-fn stretch(code: &[u8], salt: &[u8]) -> io::Result<Key> {
-    let params = argon2::Params::new(64 << 10, 3, 1, Some(32)).map_err(|e| error(&e.to_string()))?;
-    let mut key = [0; 32];
-    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params).hash_password_into(code, salt, &mut key).map_err(|e| error(&e.to_string()))?;
-    Ok(key)
+fn mask(code: &[u8], shows: bool) -> (Spake2<Ed25519Group>, Vec<u8>) {
+    let (shown, typed) = (Identity::new(b"syncia shows"), Identity::new(b"syncia types"));
+    let start = if shows { Spake2::start_a } else { Spake2::start_b };
+    start(&Password::new(code), &shown, &typed)
+}
+/// The same key on both, if both had the same code. Only the handshake that follows finds out.
+fn unmask(secret: Spake2<Ed25519Group>, theirs: &[u8]) -> io::Result<Key> {
+    let key = secret.finish(theirs).map_err(|e| error(&e.to_string()))?;
+    Ok(blake3::derive_key("syncia 2027 pairing", &key))
 }
 
 /// The laptop on which the code is typed. `at`: if the other one cannot be found by itself.
@@ -143,14 +154,15 @@ pub fn join(code: &str, at: Option<SocketAddr>, before: Before) -> io::Result<Pa
     };
     let mut stream = TcpStream::connect_timeout(&at, Duration::from_secs(5))?;
     let end = Instant::now() + Duration::from_secs(10);
-    stream.write_all(HELLO)?;
-    let mut hello = [0; 21];
+    let (secret, masked) = mask(&code, false);
+    stream.write_all(&[&HELLO[..], &masked].concat())?;
+    let (mut hello, mut theirs) = ([0; 5], [0; MASKED]);
     read_until(&mut stream, &mut hello, end)?;
     if hello[..5] != *HELLO {
         return Err(error(if hello[..4] == HELLO[..4] { "one is Windows and one is Linux: connect Windows with Windows, and Ubuntu with Ubuntu" } else { "the other laptop has another version of Syncia" }));
     }
-    let key = stretch(&code, &hello[5..])?;
-    let noise = handshake(&mut stream, HELLO, &key, true, end).map_err(|_| error("the code is wrong, or not valid any more"))?;
+    read_until(&mut stream, &mut theirs, end)?;
+    let noise = handshake(&mut stream, HELLO, &unmask(secret, &theirs)?, true, end).map_err(|_| error("the code is wrong, or not valid any more"))?;
     let (mut sealed, mut long) = ([0; 32 + BEFORE + 16], [0; 32 + BEFORE + 16]);
     read_until(&mut stream, &mut sealed, end)?;
     noise.read_message(0, &sealed, &mut long).map_err(io::Error::other)?;
@@ -188,6 +200,31 @@ mod tests {
         assert!(join("K7QF", Some(at), Before::default()).is_err());
         let one = join(&code.to_lowercase().replace('-', " "), Some(at), Before::default()).unwrap();
         assert_eq!(there.join().unwrap().unwrap().key, one.key)
+    }
+    /// A stranger answers the laptop on which the code is typed, and then has all the time in the world. If it was the
+    /// right code that it tried, it knows that; about every other code it must know nothing.
+    #[test]
+    fn a_stranger_has_one_try() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let at = listener.local_addr().unwrap();
+        for tried in [&b"K7QF2M9P"[..], b"K7QF2M9Q"] {
+            let there = std::thread::spawn(move || join("K7QF-2M9P", Some(at), Before::default()).is_err());
+            let mut stream = listener.accept().unwrap().0;
+            let (secret, masked) = mask(tried, true);
+            stream.write_all(&[&HELLO[..], &masked].concat()).unwrap();
+            let end = Instant::now() + Duration::from_secs(5);
+            let mut all = [0; 5 + MASKED + 1];
+            read_until(&mut stream, &mut all, end).unwrap();
+            let mut message = vec![0; all[5 + MASKED] as usize];
+            read_until(&mut stream, &mut message, end).unwrap();
+            drop(stream);
+            assert!(there.join().unwrap());
+            let fits = |key: &Key| snow::Builder::new("Noise_NNpsk0_25519_AESGCM_BLAKE2b".parse().unwrap()).prologue(HELLO).unwrap().psk(0, key).unwrap().build_responder().unwrap().read_message(&message, &mut [0; 256]).is_ok();
+            assert_eq!(fits(&unmask(secret, &all[5..5 + MASKED]).unwrap()), tried == b"K7QF2M9P");
+            // What it sent belongs to the code that it tried. With another one the same bytes are worth nothing.
+            let (other, _) = mask(b"K7QF2M9P", true);
+            assert!(!fits(&unmask(other, &all[5..5 + MASKED]).unwrap()))
+        }
     }
     /// Only two laptops that were connected before keep their folders.
     #[test]
