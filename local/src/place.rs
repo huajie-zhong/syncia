@@ -1,5 +1,6 @@
 //! One laptop: the synced folder and what Syncia keeps beside it.
 use crate::{
+    git::{format::Oid, state::{item, join, Item, Repo}, worktrees::Link},
     ignore::{Rules, LIST},
     files::{self, absolute, boot, flush_dir, prepare_program, Body, Clock, Kind, Lease, Renamed, Tree},
     os::{self, fs, thread, time::{Instant, SystemTime, UNIX_EPOCH}},
@@ -8,7 +9,7 @@ use crate::{
     watch::{Marks, Watch},
     Error, Result, WINDOWS,
 };
-use std::{cell::{Cell, RefCell}, collections::{BTreeSet, HashMap}, path::Path as File, time::Duration};
+use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet, HashMap}, path::Path as File, time::Duration};
 use syncia_core::{At, Body as _, Change, Changes, Disk, Engine, Env, Hash, Head, Id, LogOp, Moved, Pack, Past, Path, Put, Res, Row, Seen, Side, Sig, Stop, Store};
 
 #[derive(Clone, Copy, Debug)]
@@ -24,10 +25,12 @@ pub struct Options {
     pub log: u64,
     /// Do not rely on times that differ for any two writes. Only for tests.
     pub coarse: bool,
+    /// Nothing in the synced folder is ever changed, not even flushed: `trial.rs`.
+    pub read_only: bool,
 }
 impl Default for Options {
     fn default() -> Self {
-        Options { patience: Duration::from_secs(2), packs: packs::SIZE, large: 1 << 20, pads: 200, log: 4 << 20, coarse: false }
+        Options { patience: Duration::from_secs(2), packs: packs::SIZE, large: 1 << 20, pads: 200, log: 4 << 20, coarse: false, read_only: false }
     }
 }
 
@@ -36,9 +39,9 @@ pub struct Place {
     pub(crate) side: Tree,
     watch: Option<Watch>,
     /// The next look is at everything.
-    all: bool,
+    pub(crate) all: bool,
     /// Files that differ from the records and were not looked at yet.
-    pending: BTreeSet<Path>,
+    pub(crate) pending: BTreeSet<Path>,
     /// The person's own list. What an earlier one ignored stays ignored until nothing else is open: `take_rules`.
     rules: Vec<Rules>,
     /// The list is another one now, so nothing is looked at until `take_rules`.
@@ -46,28 +49,58 @@ pub struct Place {
     /// Files that changed in the last minutes. Only used on Windows.
     recent: HashMap<Path, Instant>,
     /// The path of `root`, and what was there at the start.
-    at: std::path::PathBuf,
+    pub(crate) at: std::path::PathBuf,
     id: Vec<u8>,
     /// The path of `side`.
     pub(crate) beside: std::path::PathBuf,
     packs: Packs,
     pub(crate) records: Records,
     pub(crate) options: Options,
-    crashed: bool,
+    pub(crate) crashed: bool,
     clock: Clock,
     /// The time of day when a file was last found settled.
     wall: Cell<SystemTime>,
+    /// When this was opened: for each clock, and as the time of a file.
+    opened: (Instant, SystemTime, i64),
+    /// How far the clock was behind at most, seen from then. Somebody may set it while Syncia runs.
+    behind: Cell<Duration>,
     fine: bool,
     /// Where files went in history.
     kept: HashMap<u64, Vec<u8>>,
+    /// How much each earlier day of history has.
+    pub(crate) measured: crate::history::Measured,
     /// Files that could not be read or moved when Syncia last tried.
     pub(crate) denied: BTreeSet<Path>,
+    /// Every repository, by its folder.
+    pub(crate) repos: BTreeMap<Vec<u8>, Repo>,
+    /// Those of them that are worktrees.
+    pub(crate) links: BTreeMap<Vec<u8>, Link>,
+    /// Folders with a file `.git`: a worktree, or a submodule.
+    pub(crate) splits: BTreeMap<Vec<u8>, crate::git::state::Split>,
+    pub(crate) apart: BTreeSet<Vec<u8>>,
+    /// Repositories of which objects are missing, and what the other laptop has of them.
+    pub(crate) asks: BTreeSet<Path>,
+    pub(crate) told: HashMap<Vec<u8>, crate::git::fetch::ObjectFiles>,
+    /// Why the last look into a repository failed.
+    pub(crate) git_errors: HashMap<Vec<u8>, String>,
+    /// Changes that could not be put in place for a reason that a person should know.
+    pub(crate) refused: BTreeMap<Path, String>,
+    /// Is the second commit in the history of the first? That never changes.
+    pub(crate) contained: HashMap<(Oid, Oid), bool>,
+    /// A repository is being looked into, so nothing else begins that.
+    pub(crate) gathering: bool,
+    /// Something is put in place, and these locks are ours.
+    pub(crate) locked: bool,
+    /// Some files may belong to a repository now, or no longer.
+    pub(crate) mixed: Cell<bool>,
     /// Files of the other laptop that this system cannot have.
     pub(crate) impossible: BTreeSet<Path>,
     /// Large files in the slots of their batches.
     pub(crate) brought: HashMap<Vec<u8>, crate::large::Want>,
-    /// The next batch has large files.
+    /// The next batch needs files that came before it.
     pub(crate) placed: bool,
+    #[cfg(test)]
+    pub(crate) steps: Option<u32>,
     /// Set once, and from then on nothing is done any more.
     error: RefCell<Option<Error>>,
     _alone: fs::File,
@@ -154,6 +187,7 @@ impl Place {
         crate::large::forget_old(&side)?;
         let clock = Clock::new(&side.join("clock"))?;
         let fine = !options.coarse && clock.fine()?;
+        let opened = (Instant::now(), SystemTime::now(), clock.now()?);
         let (at, beside) = (root.clone(), side.clone());
         let (root, side) = (Tree::open(&root)?, Tree::open(&side)?);
         if root.id()? != id {
@@ -164,21 +198,42 @@ impl Place {
         }
         let rules: Vec<Vec<u8>> = records.meta("rules")?.map_or(Ok(vec![]), |b| postcard::from_bytes(&b))?;
         let rules = rules.into_iter().map(Rules::new).collect();
-        Ok(Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(SystemTime::now()), fine, kept: HashMap::new(), denied: BTreeSet::new(), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, error: RefCell::new(None), _alone: alone })
+        let mut place = Place { root, side, id, rules, stale: false, watch: None, all: false, pending: BTreeSet::new(), recent: HashMap::new(), at, beside, packs, records, options, crashed, clock, wall: Cell::new(opened.1), opened, behind: Cell::new(Duration::ZERO), fine, kept: HashMap::new(), measured: HashMap::new(), denied: BTreeSet::new(), repos: BTreeMap::new(), links: BTreeMap::new(), splits: BTreeMap::new(), apart: BTreeSet::new(), asks: BTreeSet::new(), told: HashMap::new(), contained: HashMap::new(), git_errors: HashMap::new(), refused: BTreeMap::new(), gathering: false, locked: false, mixed: Cell::new(false), impossible: BTreeSet::new(), brought: HashMap::new(), placed: false, #[cfg(test)] steps: None, error: RefCell::new(None), _alone: alone };
+        place.load_splits()?;
+        place.finish_landings()?;
+        if place.crashed {
+            crate::large::forget_torn(&place.beside)?
+        }
+        Ok(place)
     }
     /// From now on only what changes is looked at. `told` is called after every change, from another thread.
     pub fn watch(&mut self, told: impl Fn() + Send + 'static) -> Result<()> {
         self.watch = Some(Watch::new(&self.at, told)?);
         self.all = true;
+        self.touch_repos();
         Ok(())
     }
     /// This file is not synced, because the person's list says so.
-    pub(crate) fn hidden(&self, path: &[u8]) -> bool {
+    pub(crate) fn rules_hide(&self, path: &[u8]) -> bool {
         path != LIST && self.rules.iter().any(|r| r.ignored(path))
     }
-    fn list(&mut self, path: &[u8]) -> Result<Vec<Path>> {
-        let rules = &self.rules;
-        let mut all = self.root.list(path, |dir| rules.iter().any(|r| r.skipped(dir)))?;
+    /// The same, or it belongs to a repository.
+    pub(crate) fn hidden(&self, path: &[u8]) -> bool {
+        self.rules_hide(path) || self.covered(path)
+    }
+    /// Every file that is synced by itself, and what stands for repositories.
+    pub(crate) fn list(&mut self, path: &[u8]) -> Result<Vec<Path>> {
+        let (rules, dirs) = (&self.rules, RefCell::new(vec![path.to_vec()]));
+        let mut all = self.root.list(path, |dir| {
+            let skip = rules.iter().any(|r| r.skipped(dir));
+            if !skip {
+                dirs.borrow_mut().push(dir.to_vec())
+            }
+            skip
+        })?;
+        self.find_repos(path, dirs.into_inner())?;
+        let items = self.repo_items(path)?;
+        all.extend(items);
         all.retain(|p| !self.hidden(p));
         Ok(all.iter().map(|p| Path::new(p)).collect())
     }
@@ -195,32 +250,74 @@ impl Place {
     /// that one may wait for this.
     pub fn new_rules(&self, left: &[(Path, Row)]) -> Result<bool> {
         let looked = !self.all && self.pending.is_empty();
-        Ok(self.stale || self.rules.len() > 1 && looked && left.iter().all(|r| r.0.bytes() != LIST) && self.records.open_rows()? == left)
+        Ok(self.stale || self.mixed()? || self.rules.len() > 1 && looked && left.iter().all(|r| r.0.bytes() != LIST) && self.records.open_rows()? == left)
+    }
+    /// A file with records of its own belongs to a repository now.
+    fn mixed(&self) -> Result<bool> {
+        let mut mixed = false;
+        if self.mixed.take() {
+            for (path, _) in self.records.rows()? {
+                mixed = mixed || self.covered_now(path.bytes())?
+            }
+        }
+        for dir in self.splits.keys() {
+            mixed = mixed || !self.records.row(&Path::new(&crate::git::state::join(dir, b".git")))?.open()
+        }
+        self.mixed.set(mixed);
+        Ok(mixed)
     }
     /// Only between two rounds, when nothing is unfinished on disk. Files that are ignored from now on leave the
     /// records on this laptop, and nothing happens to them. Those that no longer are count as new on both laptops. As the
     /// other one may not know the last list, everything is compared then. That waits until every change that can be synced
     /// is synced, because such a comparison cannot tell a change from an old version.
     pub fn take_rules(&mut self) -> Result<()> {
+        let only_mixed = self.mixed.take() && !self.stale;
         let now = Rules::new(self.list_now()?.unwrap_or_else(|| self.rules.last().map_or(vec![], |r| r.text.clone())));
         let mut whole = false;
         let last = self.rules.last().map_or(&b""[..], |r| &r.text);
         if now.text != last {
             self.rules.retain(|old| !now.only_adds_to(old));
             self.rules.push(now)
-        } else if !self.stale {
+        } else if !self.stale && !only_mixed {
             self.rules.drain(..self.rules.len() - 1);
             whole = true
         }
         (self.stale, self.all) = (false, true);
+        self.touch_repos();
         let texts: Vec<&[u8]> = self.rules.iter().map(|r| &r.text[..]).collect();
         let texts = postcard::to_stdvec(&texts)?;
-        let rules = &self.rules;
-        self.records.forget(|p| p != LIST && rules.iter().any(|r| r.ignored(p)), whole, &texts)
+        let mut gone = BTreeSet::new();
+        for path in self.records.all_paths()? {
+            if self.rules_hide(&path) || self.covered_now(&path)? {
+                gone.insert(path);
+            }
+        }
+        let mut settled = vec![];
+        for path in gone.iter().map(|p| Path::new(p)) {
+            let row = self.records.row(&path)?;
+            if self.together(path.bytes())? {
+                continue;
+            }
+            if let (Some((_, Item::Ref(_))), Some(_), Some(Some(hash))) = (item(path.bytes()), row.seen, row.agreed) {
+                let hash = self.moved_on(path.bytes())?.unwrap_or(hash);
+                settled.push((path, Row { seen: Some(Seen { sig: None, hash }), agreed: Some(Some(hash)), ..Row::default() }))
+            }
+        }
+        let mut both = vec![];
+        for (dir, _) in &self.splits {
+            if self.together(&crate::git::state::join(dir, b".git/config"))? {
+                both.push(dir.clone())
+            }
+        }
+        self.records.forget(|p| gone.contains(p), &settled, whole, &texts)?;
+        for dir in both {
+            self.set_split(&dir, None)?
+        }
+        Ok(())
     }
     /// Some files may have changed without a word so far. Worth another look in a while.
     pub fn unsure(&self) -> bool {
-        !self.recent.is_empty() || !self.root.unread.is_empty() || self.denied.iter().any(|p| self.row(p).open())
+        !self.recent.is_empty() || !self.pending.is_empty() || !self.root.unread.is_empty() || self.denied.iter().any(|p| self.row(p).open())
     }
     /// The next round looks at every file: once a day, and after sleep.
     pub fn look_at_all(&mut self) {
@@ -230,6 +327,8 @@ impl Place {
     pub fn start(&mut self, me: Side) -> Res<Engine> {
         let engine = Engine::start(self, me)?;
         if self.crashed {
+            let r = self.note_cut();
+            self.keep_error(r)?;
             self.keep_error(boot().and_then(|boot| self.records.set_meta("running", &boot)).and_then(|_| self.records.flush()))?;
             self.crashed = false
         }
@@ -255,11 +354,23 @@ impl Place {
         }
         self.still_there()?;
         // A power cut right after this could still damage what the person has just saved, and the next start would not look.
-        for path in self.records.after(self.clock.now()? - Clock::LONG)? {
-            self.root.also(path.bytes())
+        // Whatever the clock says now, no such file has an earlier time than this.
+        let ago = self.opened.0.elapsed().as_secs() as i64 - self.behind.get().as_secs() as i64 - 121;
+        for path in self.records.after(self.opened.2 + ago * (Clock::LONG / 120))? {
+            if !self.options.read_only {
+                self.root.also(path.bytes())
+            }
         }
+        let since = self.opened.2 + ago * (Clock::LONG / 120);
+        let place = &self;
+        let git = self.repos.iter().flat_map(|(dir, repo)| repo.sigs().map(move |(n, sig)| (place.git_path(dir, n), sig)));
+        let late: Vec<Vec<u8>> = self.covered_files().chain(git).filter(|f| f.1.changed > since && !self.options.read_only).map(|f| f.0).collect();
+        late.iter().for_each(|path| self.root.also(path));
         self.flush_files()?;
         self.still_there()?; // or nothing of it was flushed
+        if !self.options.read_only {
+            self.save_repos()
+        }
         self.packs.flush()?;
         self.records.flush()?;
         self.records.forget_meta("running")?;
@@ -269,14 +380,17 @@ impl Place {
     pub fn error(&self) -> Option<Error> {
         self.error.borrow_mut().take()
     }
-    /// A round begins: the other laptop sends again whatever could not be put in place.
+    /// A round begins, and the other laptop sends again whatever could not be put in place. Or it has nothing to send.
     pub fn retry(&mut self) {
-        self.impossible.clear()
+        self.impossible.clear();
+        self.refused.clear()
     }
     /// Files and folders that Syncia leaves alone for now, because a program locks them, they belong to somebody else, or
     /// this system cannot have them.
     pub fn denied(&self) -> Vec<Path> {
-        self.denied.iter().chain(&self.impossible).cloned().chain(self.root.unread.iter().map(|p| Path::new(p))).collect()
+        let apart = self.apart.iter().map(|dir| Path::new(&join(dir, b".git")));
+        let trouble = self.repos.iter().filter(|r| r.1.trouble.is_some()).map(|r| Path::new(&join(r.0, b".git"))).filter(|p| !self.denied.contains(p));
+        self.denied.iter().chain(&self.impossible).chain(self.refused.keys()).cloned().chain(apart).chain(trouble).chain(self.root.unread.iter().map(|p| Path::new(p))).collect()
     }
     /// An answer about one file. If it is the person's, and it cannot be read now, it looks as it did last time: an
     /// error must never look like a deletion. Any other such file is as good as none.
@@ -326,9 +440,11 @@ impl Place {
         files::flush(&mut self.root, &mut self.side)
     }
     /// The signature, if any later write would give another one.
-    fn settled(&self, sig: Sig) -> Result<Option<Sig>> {
+    pub(crate) fn settled(&self, sig: Sig) -> Result<Option<Sig>> {
         // If the clock was set back, what the file system said before is worth nothing.
         let wall = SystemTime::now();
+        let late = (self.opened.1 + self.opened.0.elapsed()).duration_since(wall).unwrap_or_default();
+        self.behind.set(self.behind.get().max(late));
         if !self.fine && wall < self.wall.replace(wall) {
             self.clock.now()?;
         }
@@ -350,6 +466,25 @@ impl Place {
         })
     }
 
+    pub(crate) fn watch_is_off(&self) -> bool {
+        self.watch.is_none()
+    }
+    /// A folder below the synced one, for programs that want its whole name.
+    pub(crate) fn path_of(&self, dir: &[u8]) -> std::path::PathBuf {
+        self.at.join(String::from_utf8_lossy(dir).as_ref())
+    }
+    /// Only for tests: here the program ends.
+    pub(crate) fn step(&mut self) -> Result<()> {
+        #[cfg(test)]
+        if let Some(left) = &mut self.steps {
+            *left = left.checked_sub(1).ok_or_else(|| Error::new("stopped"))?
+        }
+        Ok(())
+    }
+    /// It stands for a repository, and is no file.
+    pub(crate) fn is_virtual(&self, path: &Path) -> bool {
+        item(path.bytes()).is_some_and(|i| i.1 != Item::File)
+    }
     /// On Windows nobody can open the file for writing while Syncia reads it alone, so that is only done with files
     /// that were taken out already.
     fn alone(at: &At) -> bool {
@@ -368,7 +503,7 @@ impl Place {
         Ok(kind.filter(|k| *k != Kind::Link).map(|kind| Body::large(kind, hash, sig.size)))
     }
     /// One state of the file that really existed. The flag is false if it changed all the time.
-    fn steady(&mut self, at: &At) -> Result<Option<(Option<Sig>, Body, bool)>> {
+    pub(crate) fn steady(&mut self, at: &At) -> Result<Option<(Option<Sig>, Body, bool)>> {
         let start = Instant::now();
         loop {
             let (tree, path) = self.find(at)?;
@@ -405,7 +540,7 @@ impl Place {
 
     /// Takes what the system named since the last time, for a folder all files that are in it or were, and keeps what
     /// really differs from the records. Most events are about files that Syncia just put there itself.
-    fn gather(&mut self) -> Result<()> {
+    pub(crate) fn gather(&mut self) -> Result<()> {
         let mut marks = match &self.watch {
             Some(watch) => watch.take(),
             None => Marks { lost: true, ..Marks::default() },
@@ -417,8 +552,20 @@ impl Place {
             return Err(Error::new("the system stopped telling about changes"));
         }
         self.all |= marks.lost;
+        if marks.lost && self.watch.is_some() {
+            self.touch_repos()
+        }
         // Nor that one is free again.
         for path in std::mem::take(&mut self.denied) {
+            if let Some(repo) = item(path.bytes()).and_then(|(dir, _)| self.repos.get_mut(dir)) {
+                if repo.trouble.is_none() || repo.stale {
+                    repo.stale = true;
+                    self.pending.insert(path);
+                } else {
+                    self.denied.insert(path); // nothing changed in it
+                }
+                continue;
+            }
             let row = self.records.row(&path)?;
             match self.root.stat(path.bytes()) {
                 Ok(None) if row.seen.is_none() => {}
@@ -440,6 +587,8 @@ impl Place {
             let last = self.rules.last().map_or(&b""[..], |r| &r.text).to_vec();
             self.stale |= self.list_now()?.is_some_and(|now| now != last)
         }
+        // A look at everything does not look into a repository in which nothing was named.
+        marks.names.retain(|name, moved| !self.mark_repo(name, *moved));
         if self.all || self.stale {
             return Ok(());
         }
@@ -464,9 +613,13 @@ impl Place {
             paths.insert(path);
         }
         paths.retain(|p| !self.hidden(p.bytes()));
+        let (items, mut paths): (BTreeSet<Path>, BTreeSet<Path>) = paths.into_iter().partition(|p| self.is_virtual(p));
+        self.pending.extend(items);
         // NTFS reports what is written through an open file only some time later, but it tells whoever asks.
         let now = Instant::now();
-        self.recent.retain(|_, at| now - *at < Duration::from_secs(600));
+        let mut recent = std::mem::take(&mut self.recent);
+        recent.retain(|p, at| now - *at < Duration::from_secs(600) && !self.covered(p.bytes()));
+        self.recent = recent;
         paths.extend(self.recent.keys().cloned());
         for path in paths {
             let seen = self.records.row(&path)?.seen;
@@ -511,7 +664,7 @@ impl Place {
             let Some(name) = name.to_str().filter(|n| **n != today) else { continue };
             let age = ages.get(name).map_or(1, |age| age + 1);
             // What a program holds goes another day.
-            if age <= KEPT || !entry.file_type()?.is_dir() || fs::remove_dir_all(entry.path()).is_err() {
+            if age <= KEPT || !entry.file_type()?.is_dir() || !self.drop_tips(name)? || fs::remove_dir_all(entry.path()).is_err() {
                 now += &format!("\n{name} {age}")
             }
         }
@@ -532,6 +685,11 @@ impl Place {
         }
     }
     fn try_changes(&mut self) -> Result<Changes> {
+        if self.watch.is_none() {
+            self.touch_repos()
+        }
+        self.touch_unseen();
+        self.mark_broken()?;
         self.gather()?;
         // The list changed, and `take_rules` comes first. After a crash everything is compared with the records in any case,
         // or what the power cut damaged would look like an edit later.
@@ -539,15 +697,32 @@ impl Place {
             self.still_there()?;
             return Ok(Changes::Some(vec![]));
         }
+        // Only a look into a repository tells which of its branches changed.
+        for path in self.pending.clone() {
+            if let Some((dir, Item::Checkout)) = item(path.bytes()) {
+                if self.repos.contains_key(dir) {
+                    self.look_into(dir).or_else(|e| if e.one_file { Ok(()) } else { Err(e) })?
+                }
+            }
+        }
         let pending = std::mem::take(&mut self.pending);
         if std::mem::take(&mut self.all) {
             self.recent.clear();
-            let all = self.list(b"")?;
+            let mut all = self.list(b"")?;
             self.still_there()?;
+            let known: Vec<Path> = self.records.rows()?.into_iter().map(|r| r.0).collect();
+            if !self.note_splits(&known)?.is_empty() {
+                all = self.list(b"")?
+            }
             return Ok(Changes::All(all));
         }
         self.still_there()?;
-        Ok(Changes::Some(pending.into_iter().collect()))
+        let mut pending: Vec<Path> = pending.into_iter().collect();
+        let more = self.note_splits(&pending)?;
+        pending.extend(more);
+        pending.sort();
+        pending.dedup();
+        Ok(Changes::Some(pending))
     }
 
     fn try_rename(&mut self, from: &At, to: &At) -> Result<Moved> {
@@ -585,7 +760,11 @@ impl Place {
             None => None,
         }))
     }
+    /// The only way for a file into the synced folder, or out of it.
     fn rename_path(&mut self, from: &At, a: &[u8], to: &At, b: &[u8]) -> Result<Renamed> {
+        if self.options.read_only && (matches!(from, At::Live(_)) || matches!(to, At::Live(_))) {
+            return Ok(Renamed::Busy);
+        }
         let r = match (matches!(from, At::Live(_)), matches!(to, At::Live(_))) {
             (true, true) => self.root.rename(a, None, b),
             (false, false) => self.side.rename(a, None, b),
@@ -652,7 +831,10 @@ impl Place {
         }
     }
     /// A folder goes with its last file, as in git.
-    fn leave(&mut self, path: &Path) -> Result<()> {
+    pub(crate) fn leave(&mut self, path: &Path) -> Result<()> {
+        if self.options.read_only {
+            return Ok(());
+        }
         let mut path = path.bytes();
         if self.root.stat(path)?.is_some() {
             return Ok(());
@@ -666,6 +848,10 @@ impl Place {
     fn try_keep(&mut self, from: &At, path: Option<&Path>) -> Result<Option<At>> {
         let a = self.find(from)?.1;
         let name = path.map_or(&b"unknown"[..], |p| p.bytes());
+        // The repository itself may go there too.
+        let state = [name, b".state"].concat();
+        let checkout = path.is_some_and(|p| item(p.bytes()).is_some_and(|i| i.1 == Item::Checkout));
+        let name = if checkout { &state } else { name };
         let mut day = [b"history/", date().as_bytes(), b"/", name].concat();
         // An older version of a file that has the name of a folder now: `work` is there, so `work/a` becomes `work~a`.
         for i in day.len() - name.len()..day.len() {
@@ -680,6 +866,9 @@ impl Place {
             match self.rename_path(from, &a, &to, &b)? {
                 Renamed::Yes(..) => {
                     self.kept.insert(n, b);
+                    if let (At::Old(no, i), true) = (from, checkout) {
+                        self.keep_replaced(*no, *i)?
+                    }
                     self.tidy(from)?;
                     if let (At::Old(..), Some(path)) = (from, path) {
                         match self.leave(path) {
@@ -748,7 +937,7 @@ impl Place {
         let tree = self.find(at)?.0;
         tree.remove(&path)?;
         if matches!(at, At::Ready(_)) {
-            tree.remove(&[&path[..], b".new"].concat())?
+            tree.remove(&[&path[..], b"..new"].concat())?
         }
         self.tidy(at)
     }
@@ -765,11 +954,11 @@ impl Place {
     }
 }
 
-/// Today, UTC.
 /// So many days of use old versions stay in history.
 const KEPT: usize = 30;
 
-fn date() -> String {
+/// Today, UTC.
+pub(crate) fn date() -> String {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     // Days since 1 March of year 0; a year then ends with its leap day.
     let days = secs / 86_400 + 719_468;
@@ -788,7 +977,10 @@ impl Disk for Place {
         self.keep_error(r)
     }
     fn stat(&mut self, at: &At) -> Res<Option<Sig>> {
-        let mut r = self.find(at).and_then(|(tree, path)| tree.stat(&path));
+        let mut r = match at {
+            At::Live(path) if self.is_virtual(path) => self.virtual_file(path.bytes()).map(|x| x.and_then(|x| x.0.sig)),
+            _ => self.find(at).and_then(|(tree, path)| tree.stat(&path)),
+        };
         if let (At::Live(_), Ok(None)) = (at, &r) {
             r = self.still_there().map(|_| None)
         }
@@ -796,7 +988,10 @@ impl Disk for Place {
         self.answer(at, r, |seen| seen.map(|s| s.sig.unwrap_or(unlike)))
     }
     fn look(&mut self, at: &At) -> Res<Option<Seen>> {
-        let mut r = self.steady(at).map(|x| x.map(|(sig, body, _)| Seen { sig, hash: body.hash() }));
+        let mut r = match at {
+            At::Live(path) if self.is_virtual(path) => self.virtual_file(path.bytes()).map(|x| x.map(|x| x.0)),
+            _ => self.steady(at).map(|x| x.map(|(sig, body, _)| Seen { sig, hash: body.hash() })),
+        };
         if let (At::Live(_), Ok(None)) = (at, &r) {
             r = self.still_there().map(|_| None)
         }
@@ -814,9 +1009,12 @@ impl Disk for Place {
         self.answer(at, r, |seen| seen)
     }
     fn read(&mut self, at: &At) -> Res<Option<Body>> {
-        let r = match self.unchanged(at) {
-            Ok(None) => self.steady(at).map(|x| x.filter(|x| x.2).map(|x| x.1)),
-            known => known,
+        let r = match at {
+            At::Live(path) if self.is_virtual(path) => self.virtual_file(path.bytes()).map(|x| x.map(|x| x.1)),
+            _ => match self.unchanged(at) {
+                Ok(None) => self.steady(at).map(|x| x.filter(|x| x.2).map(|x| x.1)),
+                known => known,
+            },
         };
         self.readable(at, &r);
         if let (At::Live(path), Ok(body)) = (at, &r) {
@@ -843,7 +1041,16 @@ impl Disk for Place {
         self.keep_error(r)
     }
     fn rename(&mut self, from: &At, to: &At) -> Res<Moved> {
-        let r = self.try_rename(from, to);
+        let r = match (from, to) {
+            (At::Live(path), _) | (_, At::Live(path)) if self.is_virtual(path) => {
+                let r = self.move_item(from, to);
+                if let (At::New(..), Ok(Moved::Busy)) = (from, &r) {
+                    self.impossible.insert(path.clone());
+                }
+                r
+            }
+            _ => self.try_rename(from, to),
+        };
         if let (At::Live(path), Ok(Moved::Busy)) = (from, &r) {
             self.denied.insert(path.clone());
         } else {
@@ -900,7 +1107,9 @@ impl Disk for Place {
         let pack = self.or_default(r);
         // An earlier run may have put these in place and ended before it flushed them.
         for (i, item) in pack.iter().flat_map(|p| p.items.iter().enumerate()) {
-            self.root.also(item.path.bytes());
+            if !self.options.read_only {
+                self.root.also(item.path.bytes())
+            }
             self.side.also(format!("work/{no}/{i}.old").as_bytes())
         }
         pack
@@ -916,7 +1125,8 @@ impl Disk for Place {
     }
     fn drop_packs(&mut self, no: u64) -> Res<()> {
         self.packs.drop_until(no);
-        self.keep_error(Ok(()))
+        let r = self.drop_journals(no);
+        self.keep_error(r)
     }
 }
 
@@ -949,12 +1159,19 @@ impl Store for Place {
         self.or_default(self.records.first_point())
     }
     fn commit(&mut self, mut change: Change) -> Res<()> {
-        change.rows.retain(|path, _| !self.hidden(path.bytes()));
+        change.rows.retain(|path, row| {
+            let over = row.card.flatten().is_some() && row.here().is_none() && self.opened_again(path);
+            if over {
+                *row = Row::default()
+            }
+            over || !self.hidden(path.bytes())
+        });
         change.log.retain(|op| !matches!(op, LogOp::Had(past) if self.hidden(past.path.bytes())));
         // Nothing is written that was decided from an answer which failed.
         self.keep_error(Ok(()))?;
         // What was put in place went by the folder's name, on Windows. If that is another folder now, nothing arrived.
-        let r = self.still_there().and_then(|_| self.records.commit(change));
+        let noted = change.rows.iter().try_for_each(|(path, row)| self.note_agreed(path, row));
+        let r = noted.and_then(|_| self.still_there()).and_then(|_| self.records.commit(change));
         self.keep_error(r)
     }
     fn flush_records(&mut self) -> Res<()> {

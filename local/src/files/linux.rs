@@ -49,8 +49,9 @@ fn regular(s: &Stat) -> bool {
 fn no_folder() -> Error {
     Errno::NOTDIR.into()
 }
+/// No branch can have a name with two dots.
 fn new_name(path: &[u8]) -> Vec<u8> {
-    [path, b".new"].concat()
+    [path, b"..new"].concat()
 }
 /// Right after a rename. It has moved, whatever became of it since. If somebody just made it a program, or no program, only
 /// `mode` shows it.
@@ -518,6 +519,10 @@ impl Tree {
 
     /// Every ordinary file below `path` that is not ignored, in no order. Folders that `skip` names are left out.
     pub fn list(&mut self, path: &[u8], skip: impl Fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>> {
+        self.list_all(path, skip, ignored)
+    }
+    /// The same, and `not` says which names are left out.
+    pub fn list_all(&mut self, path: &[u8], skip: impl Fn(&[u8]) -> bool, not: fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>> {
         let mut out = vec![];
         let mut left = vec![path.to_vec()];
         while let Some(at) = left.pop() {
@@ -542,7 +547,7 @@ impl Tree {
             for entry in entries {
                 let entry = entry?;
                 let name = entry.file_name().to_bytes();
-                if name == b"." || name == b".." || ignored(name) {
+                if name == b"." || name == b".." || not(name) {
                     continue;
                 }
                 let full = if at.is_empty() { name.to_vec() } else { [&at[..], b"/", name].concat() };

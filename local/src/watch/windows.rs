@@ -3,7 +3,7 @@ use crate::{os::{fs::{File, OpenOptions}, system::*, windows_sys::Win32::{
     Foundation::*,
     Storage::FileSystem::*,
     System::{
-        Threading::{CreateEventW, SetEvent, WaitForSingleObject, INFINITE},
+        Threading::{CreateEventW, ResetEvent, SetEvent, WaitForSingleObject, INFINITE},
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
     },
 }}, Result};
@@ -117,16 +117,23 @@ impl Source {
         }
     }
 }
-impl Drop for Source {
-    fn drop(&mut self) {
-        if self.dead {
-            return;
-        }
+impl Source {
+    /// After this Windows writes neither into the buffer nor into the request.
+    fn end(&mut self) {
         let mut n = 0;
-        // SAFETY: after this Windows does not write into the buffer any more.
+        // SAFETY: the request was made with this handle; it may have ended already. `wake` sets the event too, and then
+        // Windows would not wait for the end of the request, but that sets it once more.
         unsafe {
+            ResetEvent(self.event.as_raw_handle());
             CancelIoEx(self.root.as_raw_handle(), &*self.request);
             GetOverlappedResult(self.root.as_raw_handle(), &*self.request, &mut n, 1);
+        }
+    }
+}
+impl Drop for Source {
+    fn drop(&mut self) {
+        if !self.dead {
+            self.end()
         }
     }
 }

@@ -163,6 +163,21 @@ mod tests {
         }
     }
     #[test]
+    fn an_answer_does_not_count_if_the_question_named_other_versions() {
+        let shown = |choice, here, other, lost: [u8; 2]| Line { card: Some(Some(Hash([other; 32]))), choice, lost: lost.map(|n| Hash([n; 32])).into(), ..line(1, Some(here)) };
+        let l = shown(Some(Keep::Mine), 2, 3, [2, 3]);
+        assert!(matches!(compare(&path(0), &l, &shown(None, 3, 2, [3, 2])), Some(Note::Decided { .. })));
+        assert!(matches!(compare(&path(0), &l, &shown(None, 3, 2, [2, 4])), Some(Note::Ask { .. })));
+        assert!(!super::asked(&l, &shown(None, 3, 2, [2, 4])));
+    }
+    #[test]
+    fn both_write_down_that_they_have_the_same() {
+        let same = |x: Line| matches!(compare(&path(0), &x, &line(1, Some(1))), Some(Note::Same { .. })) && matches!(compare(&path(0), &line(1, Some(1)), &x), Some(Note::Same { .. }));
+        let quiet = line(1, Some(1));
+        assert!(compare(&path(0), &quiet, &quiet).is_none());
+        assert!(same(Line { doubt: true, ..quiet.clone() }) && same(Line { card: Some(None), ..quiet.clone() }) && same(Line { agreed: Some(None), ..quiet }));
+    }
+    #[test]
     fn a_version_is_missing_only_if_neither_has_it() {
         let lost = |n| Line { lost: vec![Hash([n; 32])], ..line(1, Some(1)) };
         assert!(compare(&path(0), &line(1, Some(2)), &lost(1)).is_none() && compare(&path(0), &line(1, Some(2)), &lost(2)).is_none());

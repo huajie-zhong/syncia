@@ -10,6 +10,8 @@ doctest = false
 [dependencies]
 syncia-core = { path = "../../../core", features = ["serde"] }
 blake3 = "1"
+flate2 = "1"
+sha1_smol = "1"
 getrandom = "0.3"
 libc = "0.2"
 postcard = { version = "1", features = ["use-std"] }

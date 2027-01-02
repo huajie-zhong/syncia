@@ -1,0 +1,482 @@
+import { Palette } from "std-widgets.slint";
+import { Look, Press, Btn, Icon, Field, Small, Bar, Half, HalfData, Scroll } from "parts.slint";
+export { Look }
+
+// `heading`: the day, if this row is the first one of it. `state`: 0 the same on both, 1 only here, 2 a question, 3 deleted.
+export struct RowData { heading: string, time: string, name: string, folder: string, state: int }
+export struct VersionData { heading: string, time: string, text: string, size: string }
+export struct FolderData { name: string, root: string, text: string, wrong: bool, denied: string }
+export struct QuestionData { left: HalfData, right: HalfData, after: string, files: string }
+export enum Page { main, connect, add, old }
+// How the two halves of the bar look.
+export enum BarState { joined, to-other, to-me, away, apart }
+
+component Row inherits Rectangle {
+    in property <string> heading;
+    in property <bool> first;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> picked;
+    out property <bool> over: press.over || press.focused;
+    callback clicked();
+    callback see(length, length);
+    property <length> top: heading == "" ? 0px : first ? 28px : 36px;
+    height: top + 34px;
+    if heading != "": Text { x: 20px; y: root.top - 20px; text: heading; font-size: 12px; font-weight: 600; color: Look.ink; }
+    press := Press {
+        x: 8px;
+        y: root.top;
+        width: parent.width - 16px;
+        height: 34px;
+        border-radius: 5px;
+        label: root.label;
+        enabled: root.enabled;
+        background: root.picked || self.down ? Look.down : self.over ? Look.over : transparent;
+        clicked => { root.clicked() }
+        changed focused => { if (self.focused) { root.see(root.y, root.height) } }
+    }
+    HorizontalLayout {
+        y: root.top;
+        height: 34px;
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 12px;
+        @children
+    }
+}
+
+component Choice inherits Press {
+    in property <string> text;
+    in property <bool> on;
+    label: text;
+    height: 32px;
+    width: shown.preferred-width;
+    shown := Text { text: root.text; font-weight: on ? 600 : 400; color: on || root.over ? Look.ink : Look.dim; vertical-alignment: center; height: 32px; accessible-role: none; }
+}
+component Problem inherits Rectangle {
+    in property <string> why;
+    callback close();
+    border-radius: 5px;
+    background: Look.up;
+    border-width: 1px;
+    border-color: Look.wrong;
+    HorizontalLayout {
+        padding: 10px;
+        padding-left: 12px;
+        spacing: 8px;
+        Text { text: root.why; color: Look.ink; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; accessible-role: text; }
+        VerticalLayout { alignment: start; Btn { text: "OK"; clicked => { root.close() } } }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Syncia";
+    no-frame: true;
+    always-on-top: true;
+    width: 396px;
+    height: 616px;
+    default-font-family: Look.face;
+    default-font-size: 14px;
+    background: Look.ground;
+
+    in-out property <Page> page: Page.main;
+    // The top of the main page.
+    in property <string> headline;
+    in property <string> detail;
+    in property <bool> running;
+    in property <bool> safe;
+    in property <bool> away;
+    in property <BarState> bar;
+    in property <float> done;
+    in property <string> me;
+    in property <string> other;
+    in property <bool> asked;
+    in property <QuestionData> question;
+    // Which half was kept: 1 this laptop's, 2 the other one's.
+    in-out property <int> kept;
+    in property <[FolderData]> folders;
+    // The old versions take too much space, and what the buttons do about it.
+    in property <string> space;
+    in property <string> more;
+    in property <bool> can-delete;
+    // The folder whose files are listed. -1: all.
+    in-out property <int> folder: -1;
+    in property <[RowData]> rows;
+    in-out property <string> find;
+    in-out property <bool> finding;
+    // Something that was asked for is being done, and what came of it.
+    in property <string> doing;
+    in-out property <string> problem;
+    in-out property <string> said;
+    in-out property <bool> can-undo;
+    // Connecting.
+    in property <string> code;
+    in-out property <string> typed;
+    in-out property <string> address;
+    in property <bool> need-address;
+    // A new folder.
+    in-out property <string> new-root;
+    in-out property <string> new-name;
+    // One file.
+    in property <string> file;
+    in property <string> file-folder;
+    in property <bool> file-there;
+    in property <[VersionData]> versions;
+    in property <bool> versions-known;
+    in-out property <int> version;
+    in property <HalfData> then;
+    in property <HalfData> now;
+
+    callback sync-now();
+    callback start-syncia();
+    callback answer(bool);
+    callback undo();
+    callback make-space(bool);
+    callback open-folder(int);
+    callback remove-folder(int);
+    callback look();
+    callback open-row(int);
+    callback open-file();
+    callback pick(int);
+    callback restore();
+    callback show-code();
+    callback cancel-code();
+    callback join(string, string);
+    callback browse();
+    callback add(string, string, bool);
+    callback hide-window();
+    // Another click on the icon must not close it now.
+    callback stays(bool);
+    property <bool> busy: page == Page.connect || page == Page.add || doing != "";
+    changed busy => { root.stays(busy) }
+
+    property <bool> free: doing == "";
+    property <bool> show-files;
+    property <bool> sure;
+    property <bool> choosing: asked && !show-files;
+    function leave() {
+        if (page != Page.main && (page != Page.connect || running)) { problem = ""; page = Page.main; keys.focus(); }
+        else if (finding) { finding = false; find = ""; root.look(); keys.focus(); }
+        else { root.hide-window() }
+    }
+    changed asked => { show-files = false }
+    changed folder => { sure = false }
+
+    Timer { interval: 9s; running: said != ""; triggered => { said = ""; can-undo = false } }
+    forward-focus: keys;
+    keys := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.leave(); return accept; }
+            if (e.modifiers.control && e.text == "f" && page == Page.main) { finding = true; return accept; }
+            reject
+        }
+    }
+
+    if page == Page.main: VerticalLayout {
+        HorizontalLayout {
+            vertical-stretch: 0;
+            padding: 16px;
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-bottom: 14px;
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text { text: headline; font-size: 20px; font-weight: 600; color: Look.ink; overflow: elide; accessible-role: text; }
+                Text { text: doing != "" ? doing : said != "" ? said : detail; color: Look.dim; wrap: word-wrap; accessible-role: text; }
+            }
+            VerticalLayout {
+                alignment: center;
+                if can-undo: Btn { text: "Undo"; enabled: free; clicked => { root.undo() } }
+                if !can-undo && safe: Btn { text: "Sync now"; enabled: free; clicked => { root.sync-now() } }
+                if !can-undo && away: Btn { text: "Try now"; enabled: free; clicked => { root.sync-now() } }
+                if !running: Btn { text: "Start"; enabled: free; clicked => { root.start-syncia() } }
+            }
+        }
+        if !asked && folders.length > 0: HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            Bar {
+                me: root.me;
+                other: root.other;
+                joined: root.bar == BarState.joined;
+                left-moves: root.bar == BarState.to-me;
+                right-moves: root.bar == BarState.to-other;
+                left-empty: root.bar == BarState.apart;
+                right-empty: root.bar == BarState.apart || root.bar == BarState.away;
+                done: root.done;
+            }
+        }
+        if asked: VerticalLayout {
+            vertical-stretch: 0;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 10px;
+            halves := HorizontalLayout {
+                spacing: kept == 0 ? 10px : 0px;
+                animate spacing { duration: 260ms; easing: ease-in-out; }
+                left := Half {
+                    data: question.left;
+                    enabled: free && kept == 0;
+                    left: true;
+                    whole: kept == 1;
+                    width: kept == 1 ? 356px : kept == 2 ? 0px : 173px;
+                    clicked => { root.answer(true) }
+                }
+                Half {
+                    data: question.right;
+                    enabled: free && kept == 0;
+                    whole: kept == 2;
+                    width: 356px - left.width - halves.spacing;
+                    clicked => { root.answer(false) }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Small { text: question.after; wrap: word-wrap; horizontal-stretch: 1; }
+                if question.files != "": VerticalLayout {
+                    alignment: start;
+                    Press {
+                        label: show-files ? "Hide files" : "Show files";
+                        height: 16px;
+                        width: shown.preferred-width;
+                        clicked => { show-files = !show-files }
+                        shown := Text { text: parent.label; font-size: 12px; font-weight: 600; color: Look.ink; accessible-role: none; }
+                    }
+                }
+            }
+        }
+        if problem != "": VerticalLayout {
+            vertical-stretch: 0;
+            padding: 20px;
+            padding-top: 12px;
+            padding-bottom: 0px;
+            Problem { why: problem; close => { problem = "" } }
+        }
+        if space != "": VerticalLayout {
+            vertical-stretch: 0;
+            padding: 20px;
+            padding-top: 12px;
+            padding-bottom: 0px;
+            Rectangle {
+                border-radius: 5px;
+                background: Look.up;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    Text { text: space; color: Look.ink; wrap: word-wrap; accessible-role: text; }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        if can-delete: Btn { text: "Delete the oldest"; enabled: free; clicked => { root.make-space(true) } }
+                        Btn { text: more; enabled: free; clicked => { root.make-space(false) } }
+                    }
+                }
+            }
+        }
+        if folders.length > 0: Rectangle {
+            height: 46px;
+            if !finding: HorizontalLayout {
+                padding-top: 14px;
+                padding-left: 20px;
+                padding-right: 12px;
+                spacing: 4px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+                    Flickable {
+                        content-width: tabs.preferred-width;
+                        tabs := HorizontalLayout {
+                            alignment: start;
+                            spacing: 18px;
+                            Choice { text: "All files"; on: folder == -1; clicked => { folder = -1; root.look() } }
+                            for f[i] in folders: Choice { text: f.name; on: folder == i; clicked => { folder = i; root.look() } }
+                        }
+                    }
+                }
+                Icon { label: "Find a file"; path: "M7 2.5a4.5 4.5 0 1 0 0.01 0M10.3 10.3L14 14"; clicked => { finding = true } }
+                Icon { label: "Add a folder"; path: "M8 2.5v11M2.5 8h11"; enabled: free; clicked => { problem = ""; page = Page.add } }
+            }
+            if finding: HorizontalLayout {
+                padding-top: 14px;
+                padding-left: 20px;
+                padding-right: 12px;
+                Field {
+                    hint: "Find a file, also a deleted one";
+                    text <=> root.find;
+                    init => { self.take() }
+                    edited => { root.look() }
+                    escape => { root.leave() }
+                }
+                Icon { label: "Stop looking"; path: "M4 4l8 8M12 4l-8 8"; clicked => { root.leave() } }
+            }
+        }
+        if folders.length > folder && folder >= 0: VerticalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 4px;
+            spacing: 6px;
+            if !sure: HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Small { text: folders[folder].root; overflow: elide; }
+                    if folders[folder].text != "": Small { text: folders[folder].text; wrap: word-wrap; color: folders[folder].wrong ? Look.wrong : Look.dim; }
+                }
+                Btn { text: "Open"; clicked => { root.open-folder(folder) } }
+                Btn { text: "Remove"; enabled: free; clicked => { sure = true } }
+            }
+            if sure: HorizontalLayout {
+                spacing: 8px;
+                Small { text: "Stop syncing it here? No file is touched."; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                Btn { text: "Stop syncing"; enabled: free; clicked => { sure = false; root.remove-folder(folder) } }
+                Btn { text: "Cancel"; clicked => { sure = false } }
+            }
+            if folders[folder].denied != "": Small { text: folders[folder].denied; wrap: word-wrap; }
+        }
+        if folders.length == 0: VerticalLayout {
+            padding: 20px;
+            alignment: start;
+            vertical-stretch: 1;
+            HorizontalLayout { alignment: start; Btn { text: "Add a folder"; strong: true; enabled: free; clicked => { problem = ""; page = Page.add } } }
+        }
+        if show-files: Scroll {
+            vertical-stretch: 1;
+            VerticalLayout { padding: 20px; padding-top: 8px; Small { text: question.files; wrap: word-wrap; } }
+        }
+        if !show-files && folders.length > 0: files := Scroll {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                padding-bottom: 8px;
+                for row[i] in rows: line := Row {
+                    first: i == 0;
+                    heading: row.heading;
+                    label: row.name + ", " + row.folder;
+                    clicked => { root.open-row(i) }
+                    see(y, h) => { files.see(y, h) }
+                    if row.time != "": Text { width: 42px; text: row.time; font-size: 13px; color: Look.dim; vertical-alignment: center; accessible-role: none; }
+                    Text { text: row.name; color: Look.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-role: none; }
+                    if (row.state == 1 || row.state == 2) && !line.over: HorizontalLayout {
+                        spacing: 2px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        Rectangle { width: 8px; border-radius: 2px; background: row.state == 2 ? Look.mark : Look.ink; border-width: row.state == 2 ? Look.rim : 0px; border-color: Look.rim-colour; }
+                        Rectangle { width: 8px; border-radius: 2px; background: Look.mark; border-width: Look.rim; border-color: Look.rim-colour; }
+                    }
+                    Text { text: line.over ? "Old versions" : row.folder; font-size: 13px; color: line.over ? Look.ink : Look.dim; vertical-alignment: center; horizontal-alignment: right; min-width: 52px; accessible-role: none; }
+                }
+                if rows.length == 0: HorizontalLayout { padding: 20px; Text { text: find != "" ? "No file with this name." : ""; color: Look.dim; vertical-alignment: center; } }
+            }
+        }
+    }
+
+    if page == Page.old: VerticalLayout {
+        HorizontalLayout {
+            padding: 12px;
+            padding-right: 20px;
+            spacing: 8px;
+            Icon { label: "Back"; path: "M13.5 8h-11M7 3.5L2.5 8 7 12.5"; clicked => { root.leave() } }
+            Text { text: file; font-weight: 600; color: Look.ink; vertical-alignment: center; overflow: elide; accessible-role: text; }
+            Text { text: file-folder; font-size: 13px; color: Look.dim; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-role: text; }
+            if file-there: Btn { text: "Open"; clicked => { root.open-file() } }
+        }
+        if problem != "": VerticalLayout {
+            padding: 20px;
+            padding-top: 0px;
+            padding-bottom: 12px;
+            Problem { why: problem; close => { problem = "" } }
+        }
+        if versions.length > 0: HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 10px;
+            Half { data: then; left: true; width: 173px; enabled: free; clicked => { root.restore() } }
+            Half { data: now; width: 173px; enabled: false; }
+        }
+        if versions.length == 0 && versions-known: VerticalLayout {
+            padding: 20px;
+            Text { text: "No old versions yet. They are kept for 30 days when Syncia replaces or deletes a file here."; color: Look.dim; wrap: word-wrap; }
+        }
+        olds := Scroll {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                padding-top: 6px;
+                padding-bottom: 8px;
+                for v[i] in versions: Row {
+                    first: i == 0;
+                    heading: v.heading;
+                    label: v.heading + " " + v.time + ", " + v.text;
+                    picked: version == i;
+                    clicked => { root.pick(i) }
+                    see(y, h) => { olds.see(y, h) }
+                    Text { width: 42px; text: v.time; font-size: 13px; color: Look.dim; vertical-alignment: center; accessible-role: none; }
+                    Text { text: v.text; color: Look.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-role: none; }
+                    Text { text: v.size; font-size: 13px; color: Look.dim; vertical-alignment: center; accessible-role: none; }
+                }
+            }
+        }
+    }
+
+    if page == Page.connect || page == Page.add: VerticalLayout {
+        padding: 20px;
+        padding-top: 12px;
+        spacing: 14px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: page == Page.add ? "Add a folder" : "Connect your two laptops"; font-size: 20px; font-weight: 600; color: Look.ink; horizontal-stretch: 1; vertical-alignment: center; accessible-role: text; }
+            Icon { label: "Close"; path: "M4 4l8 8M12 4l-8 8"; enabled: free; clicked => { root.leave() } }
+        }
+        if doing != "": Text { text: doing; color: Look.dim; wrap: word-wrap; accessible-role: text; }
+        if problem != "": Problem { why: problem; close => { problem = "" } }
+        if page == Page.connect: VerticalLayout {
+            spacing: 14px;
+            Text { text: "Open Syncia on both, on the same Wi-Fi. One shows a code and you type it on the other. Windows asks once whether the other laptop may reach this one."; color: Look.dim; wrap: word-wrap; }
+            if code != "": Rectangle {
+                height: 72px;
+                border-radius: 8px;
+                background: Look.solid;
+                Text { text: code; font-size: 32px; font-weight: 600; letter-spacing: 2px; color: Look.on-solid; accessible-role: text; }
+            }
+            if code != "": Text { text: "Type this on the other laptop within five minutes."; color: Look.dim; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: start;
+                if code == "": Btn { text: "Show a code here"; strong: true; enabled: free; clicked => { root.show-code() } }
+                if code != "": Btn { text: "Cancel"; clicked => { root.cancel-code() } }
+            }
+            if code == "": VerticalLayout {
+                padding-top: 10px;
+                spacing: 6px;
+                Text { text: "Or type the code that the other laptop shows"; color: Look.ink; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Field { hint: "K7QF-2M9P"; text <=> typed; enabled: free; accepted => { root.join(typed, address) } escape => { root.leave() } }
+                    Btn { text: "Connect"; enabled: free && typed != ""; clicked => { root.join(typed, address) } }
+                }
+                if need-address: Field { hint: "Its address, like 192.168.1.20"; text <=> address; enabled: free; accepted => { root.join(typed, address) } escape => { root.leave() } }
+            }
+        }
+        if page == Page.add: VerticalLayout {
+            spacing: 14px;
+            Text { text: "Do this on both laptops, with the same name. Files that only one has are copied to the other. Where the two differ, Syncia asks you."; color: Look.dim; wrap: word-wrap; }
+            Text { text: "To try it first, choose your real folder on one laptop and an empty one on the other. The real one is only read."; color: Look.dim; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 12px;
+                Field { hint: "Folder"; text <=> new-root; enabled: free; escape => { root.leave() } }
+                Btn { text: "Browse"; enabled: free; clicked => { root.browse() } }
+            }
+            Field { hint: "Name, the same on both laptops"; text <=> new-name; enabled: free; escape => { root.leave() } }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 12px;
+                Btn { text: "Sync this folder"; strong: true; enabled: free && new-root != "" && new-name != ""; clicked => { root.add(new-name, new-root, false) } }
+                Btn { text: "Try it first"; enabled: free && new-root != "" && new-name != ""; clicked => { root.add(new-name, new-root, true) } }
+            }
+        }
+    }
+}

@@ -1,6 +1,6 @@
 //! Files, folders, open files, change reports and the disk's cache of one simulated computer. It only knows what was
 //! seen on real ones; `conform` compares it with them.
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, rc::Rc};
 
 /// Why a call failed. Each system has its own number for it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -71,6 +71,8 @@ struct Content {
     pending: Vec<Write>,
     /// Handed to the disk, but maybe only in its own cache.
     handed: usize,
+    /// When it was last written to.
+    wrote: i64,
 }
 #[derive(Clone, Debug)]
 enum Write { At(u64, Vec<u8>), Len(u64) }
@@ -87,7 +89,8 @@ impl Write {
     }
 }
 impl Content {
-    fn write(&mut self, w: Write) { w.play(&mut self.now); self.pending.push(w) }
+    /// What was written before the file became empty is gone in any case.
+    fn write(&mut self, w: Write, now: i64) { if matches!(w, Write::Len(0)) { self.pending.clear(); self.handed = 0 } w.play(&mut self.now); self.pending.push(w); self.wrote = now }
     fn settle(&mut self, n: usize) { for w in self.pending.drain(..n) { w.play(&mut self.safe) } self.handed -= n.min(self.handed); }
 }
 
@@ -172,6 +175,8 @@ pub struct Computer {
     pub count: std::cell::Cell<u64>,
     /// How often its programs asked for the time of day.
     pub asked: std::cell::Cell<u64>,
+    /// The commands of git that run.
+    pub commands: Vec<u32>,
 }
 pub const TOP: u64 = 1;
 
@@ -182,7 +187,7 @@ impl Computer {
     pub fn new(windows: bool) -> Self {
         let top = Node { what: What::Dir(BTreeMap::new()), len: 0, mode: 0o755, mine: true, modified: 0, changed: 0, born: 0, device: 1, away: false };
         let nodes: Nodes = [(TOP, Rc::new(top))].into();
-        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0, wrong: 0, counted: None, count: Default::default(), asked: Default::default() }
+        Computer { windows, journal: vec![nodes.clone()], nodes, content: BTreeMap::new(), open: BTreeMap::new(), reports: BTreeMap::new(), next: 2, flushed: 0, page: 2, full: false, grain: if windows { 1_000_000 } else { 4_000_000 }, boots: 1, off: false, most_dirs: usize::MAX, late: false, slept: 0, wrong: 0, commands: vec![], counted: None, count: Default::default(), asked: Default::default() }
     }
     pub fn node(&self, id: u64) -> &Node { self.note(id); &self.nodes[&id] }
     /// Something looked at the reports or a lease.
@@ -485,7 +490,7 @@ impl Computer {
             self.content.insert(c, now);
             self.edit(id).what = What::File(c)
         }
-        self.content.get_mut(&c).unwrap().write(w);
+        self.content.get_mut(&c).unwrap().write(w, now);
         let t = self.time(now);
         let n = self.edit(id);
         (n.len, n.modified, n.changed) = (new, t, t);
@@ -518,15 +523,20 @@ impl Computer {
     /// What was answered late is seen now.
     pub fn answer(&mut self) { for r in self.reports.values_mut() { if let Answer::Late(x) = &mut r.answer { r.answer = Answer::Seen(std::mem::take(x)) } } }
     /// NTFS gets around to telling of what was written through open files.
-    pub fn catch_up(&mut self) { let late: Vec<u32> = self.open.iter().filter(|h| h.1.late).map(|h| *h.0).collect(); for h in late { let h = self.open.get_mut(&h).unwrap(); h.late = false; let id = h.node; self.report_node(id, How::Written) } }
+    pub fn catch_up(&mut self) { let late: BTreeSet<u64> = self.open.values().filter(|h| h.late).map(|h| h.node).collect(); for id in late { self.catch_up_on(id) } }
+    pub fn catch_up_on(&mut self, id: u64) { let late = self.open.values_mut().filter(|o| o.node == id).fold(false, |all, o| std::mem::take(&mut o.late) | all); if late { self.report_node(id, How::Written) } }
 
     /// The disk. `through`: it empties its own cache too.
-    pub fn flush(&mut self, id: u64, through: bool) {
+    pub fn flush(&mut self, id: u64, through: bool, now: i64) {
+        // What is two minutes old the system wrote by itself. Whether the disk still has it in its cache is another matter.
+        for c in self.content.values_mut() { if now - c.wrote > 120_000_000_000 { c.handed = c.pending.len(); if !self.windows { let n = c.handed; c.settle(n) } } }
         if let What::File(c) = self.node(id).what { let c = self.content.get_mut(&c).unwrap(); c.handed = c.pending.len(); if through || !self.windows { let n = c.handed; c.settle(n) } }
-        if through && self.windows { for c in self.content.values_mut() { let n = c.handed; c.settle(n) } }
+        if through && self.windows { self.empty_cache() }
         if !through && self.windows { return }
         self.flush_names()
     }
+    /// The disk writes what it has in its cache.
+    pub fn empty_cache(&mut self) { for c in self.content.values_mut() { let n = c.handed; c.settle(n) } }
     pub fn flush_all(&mut self) { for c in self.content.values_mut() { let n = c.pending.len(); c.settle(n) } self.flush_names() }
     fn flush_names(&mut self) {
         self.flushed = self.journal.len() - 1;
@@ -578,6 +588,7 @@ impl Computer {
         self.nodes = nodes;
         self.open.clear();
         self.reports.clear();
+        self.commands.clear();
         self.journal = vec![self.nodes.clone()];
         self.flushed = 0;
         self.boots += 1;

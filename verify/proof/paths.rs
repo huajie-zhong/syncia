@@ -88,9 +88,9 @@ pub(crate) proof fn good_above(path: Name, dir: Name)
         assert(path.subrange(i, j) =~= dir.subrange(i, j));
     }
 }
-/// `a/b` and `a/b.new` are in the same folder.
+/// `a/b` and `a/b..new` are in the same folder.
 pub(crate) proof fn same_folder(path: Name, dir: Name, name: Name, new: Name, dir2: Name, name2: Name)
-    requires halves(path, dir, name), halves(new, dir2, name2), new == path + seq![46u8, 110, 101, 119], !refused(path), !refused(new),
+    requires halves(path, dir, name), halves(new, dir2, name2), new == path + seq![46u8, 46, 110, 101, 119], !refused(path), !refused(new),
     ensures dir == dir2,
 {
     good(path);

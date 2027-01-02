@@ -47,6 +47,7 @@ pub mod time {
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
     pub struct SystemTime(pub(crate) i64);
     pub const UNIX_EPOCH: SystemTime = SystemTime(0);
+    impl std::ops::Add<Duration> for SystemTime { type Output = Self; fn add(self, x: Duration) -> Self { SystemTime(self.0 + x.as_nanos() as i64) } }
     impl SystemTime {
         pub fn now() -> Self { SystemTime(world(|w| { let c = &w.all[crate::kernel::me()]; c.asked.set(c.asked.get() + 1); w.now + c.wrong })) }
         pub fn duration_since(&self, x: SystemTime) -> Result<Duration, &'static str> { u64::try_from(self.0 - x.0).map(Duration::from_nanos).map_err(|_| "earlier") }
@@ -92,7 +93,7 @@ pub mod fs {
         pub fn open(at: impl AsRef<Path>) -> io::Result<File> { OpenOptions::new().read(true).open(at) }
         pub fn create(at: impl AsRef<Path>) -> io::Result<File> { OpenOptions::new().write(true).create(true).truncate(true).open(at) }
         pub fn create_new(at: impl AsRef<Path>) -> io::Result<File> { OpenOptions::new().read(true).write(true).create_new(true).open(at) }
-        fn flush(&self, name: &'static str) -> io::Result<()> { call(name, |c, _| { if *crate::SYNCS { println!("        sync {:?}", c.path(c.open[&self.0.id].node).map(|p| String::from_utf8_lossy(&p).into_owned())) } let n = c.open.get(&self.0.id).ok_or(Code::Broken)?.node; c.flush(n, true); Ok(()) }) }
+        fn flush(&self, name: &'static str) -> io::Result<()> { call(name, |c, now| { if *crate::SYNCS { println!("        sync {:?}", c.path(c.open[&self.0.id].node).map(|p| String::from_utf8_lossy(&p).into_owned())) } let n = c.open.get(&self.0.id).ok_or(Code::Broken)?.node; c.flush(n, true, now); Ok(()) }) }
         pub fn sync_all(&self) -> io::Result<()> { self.flush("sync") }
         pub fn sync_data(&self) -> io::Result<()> { self.flush("sync") }
         pub fn set_len(&self, n: u64) -> io::Result<()> { call("set_len", |c, now| c.set_len(self.0.id, n, now)) }
@@ -125,6 +126,7 @@ pub mod fs {
     #[derive(Clone, Copy, Debug)]
     pub struct Metadata { len: u64, kind: FileType, modified: i64 }
     impl Metadata {
+        pub fn is_symlink(&self) -> bool { self.kind.is_symlink() }
         #[allow(clippy::len_without_is_empty)]
         pub fn len(&self) -> u64 { self.len }
         pub fn is_dir(&self) -> bool { self.kind.is_dir() }

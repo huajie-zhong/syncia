@@ -5,8 +5,15 @@ use std::{
     path::PathBuf,
     time::Duration,
 };
-use syncia_core::{Engine, Keep, Msg, Path, Res, Row, Side, Store, Version};
-use syncia_local::{Body, Options, Place, Sum, Want};
+use syncia_core::{Engine, Hash, Keep, Msg, Path, Res, Row, Side, Store, Version};
+use syncia_local::{Body, Old, Options, Place, Recent, Report, Saved, Sum, Want};
+
+#[path = "folder/trial.rs"]
+mod trial;
+pub use trial::{Trial, Which};
+#[path = "folder/repos.rs"]
+mod repos;
+pub use repos::Repo;
 
 /// Time since the program started.
 pub type Time = Duration;
@@ -23,6 +30,8 @@ const AGAIN: Time = Duration::from_secs(60);
 /// How long after the last round what landed is made durable, and the old files go to history.
 const SETTLE: Time = Duration::from_secs(3);
 const TIDY: Time = Duration::from_secs(60);
+/// The old versions are measured so long after the start, so that files are synced first, and then every hour.
+const MEASURE: Time = Duration::from_secs(10);
 const HOUR: Time = Duration::from_secs(3600);
 const DAY: Time = Duration::from_secs(86_400);
 /// Blocks of a large file that are asked for ahead of time: 4 MB.
@@ -43,6 +52,18 @@ pub enum Talk {
     Sums(Want, u32, Option<Vec<Sum>>),
     AskBlock(Want, u32),
     Block(Want, u32, Option<Vec<u8>>),
+    /// A person is asked about this file: when was that version of it saved, and what is in it? An older Syncia does not
+    /// know this and says nothing, so nothing may depend on the answer.
+    AskVersion(Path, Hash),
+    /// `None`: that is not its version any more.
+    Version(Path, Hash, Option<Saved>),
+    /// Only in a trial: what is in the real files?
+    AskFiles(Which),
+    /// `true`: there are more.
+    Files(Which, Vec<(Path, Option<Version>)>, bool),
+    /// How the last comparison ended.
+    Report(Report),
+    Repo(Repo),
 }
 /// What one laptop still has to do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -56,7 +77,7 @@ pub struct State {
 impl Talk {
     /// File content, which may take long. Everything else goes first.
     pub fn bulk(&self) -> bool {
-        matches!(self, Talk::Sums(..) | Talk::Block(..))
+        matches!(self, Talk::Sums(..) | Talk::Block(..) | Talk::Version(..) | Talk::Files(..) | Talk::Repo(Repo::Objects(..) | Repo::Whole(..) | Repo::State(..)))
     }
 }
 impl State {
@@ -73,10 +94,18 @@ pub enum Event {
     Up(u32),
     Down,
     Peer(Talk),
+    /// This is what the other laptop is called.
+    Called(String),
+    /// A person looks at the list of files, which should have what was saved while the other laptop is away.
+    Seen,
     /// A person wants it now.
     Now,
     /// What a person was shown, and which version they want.
     Answer(Vec<Question>, Keep),
+    /// A person wants no old versions up to this day.
+    DeleteOld(String),
+    /// A person looks at a question, and wants to see this version, which is on the other laptop.
+    Show(Path, Hash),
     Tick,
 }
 
@@ -113,6 +142,9 @@ struct Timers {
     reopen: Option<Time>,
     walk: Option<Time>,
     day: Option<Time>,
+    measure: Option<Time>,
+    /// Of a trial: all files are compared, or some once more.
+    check: Option<Time>,
 }
 
 pub struct Folder {
@@ -134,10 +166,26 @@ pub struct Folder {
     left: Vec<(Path, Row)>,
     answers: Vec<(Vec<Question>, Keep)>,
     fetch: BTreeMap<Path, Fetch>,
+    small: repos::Small,
+    /// Questions about repositories: the other laptop's version, and what is in it once that was said.
+    held: BTreeMap<Path, (Hash, Option<Vec<u8>>)>,
+    /// What the other laptop is called.
+    peer: String,
+    /// The version that a person wants to see, and the answer.
+    shown: Option<(Path, Hash, Option<Option<Saved>>)>,
+    /// After `Event::Seen`: until then files are looked at also without the other laptop.
+    seen: Time,
+    /// How much space the old versions take, and up to which day a person wants them deleted.
+    pub old: Old,
+    delete: Option<String>,
     timers: Timers,
     said: Option<State>,
     /// What the other laptop said last on this connection.
     pub theirs: Option<State>,
+    trial: Option<Trial>,
+    check: Option<trial::Check>,
+    /// The files of the real folder while they are compared.
+    listed: Vec<Path>,
     out: Vec<Talk>,
 }
 
@@ -146,16 +194,19 @@ impl Folder {
     /// `Event::Changed`.
     pub fn new(root: PathBuf, side: PathBuf, me: Side, options: Options, told: impl Fn() -> Box<dyn Fn() + Send> + Send + 'static) -> Self {
         let timers = Timers { reopen: Some(Time::ZERO), ..Timers::default() };
-        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), timers, said: None, theirs: None, out: vec![] }
+        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), small: repos::Small::default(), held: BTreeMap::new(), peer: "other".into(), shown: None, seen: Time::ZERO, old: Old::default(), delete: None, timers, said: None, theirs: None, trial: None, check: None, listed: vec![], out: vec![] }
     }
     /// When `Tick` is due.
     pub fn next(&self) -> Option<Time> {
         let t = &self.timers;
+        if self.on.is_none() {
+            return t.reopen // nothing else can be done, and what is due would be due for ever
+        }
         if self.running {
             return [t.reopen, t.walk].into_iter().flatten().min(); // `tick` leaves the others until the round has ended
         }
-        // While the other laptop is away no file is read. All of it waits until it is back.
-        [t.look.filter(|_| self.link.is_some()), t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day].into_iter().flatten().min()
+        // While the other laptop is away no file is read, unless a person looks. All of it waits until it is back.
+        [t.look.filter(|&at| self.link.is_some() || at < self.seen), t.retry, t.settle, t.tidy, t.reopen, t.walk, t.day, t.measure, t.check.filter(|_| self.calm())].into_iter().flatten().min()
     }
     /// Returns what to send.
     pub fn step(&mut self, now: Time, event: Event) -> Vec<Talk> {
@@ -198,7 +249,12 @@ impl Folder {
             Event::Up(link) => {
                 (self.link, self.round, self.running, self.again) = (Some(link), 0, false, true);
                 (self.said, self.theirs) = (None, None);
-                self.fetch.clear();
+                self.stop_fetch();
+                self.stop_check(now);
+                if let (Some(Trial::Copy), Some(report)) = (self.trial, self.last_report()) {
+                    self.out.push(Talk::Report(report))
+                }
+                self.shown = None;
                 if self.timers.look.is_some() {
                     self.timers.look = Some(now) // what was saved while it was away
                 }
@@ -206,7 +262,9 @@ impl Folder {
             Event::Down => {
                 (self.link, self.running) = (None, false);
                 self.theirs = None;
-                self.fetch.clear()
+                self.shown = None;
+                self.stop_check(now);
+                self.stop_fetch()
             }
             Event::Now => {
                 self.look(now);
@@ -218,9 +276,25 @@ impl Folder {
                     self.timers.reopen = Some(now)
                 }
             }
+            Event::Called(name) => {
+                // As git allows it for a remote.
+                let name: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+                if !name.trim_matches('-').is_empty() {
+                    self.peer = name.trim_matches('-').into()
+                }
+            }
+            Event::Seen => self.seen = now + PATIENT,
             Event::Answer(questions, keep) => self.answers.push((questions, keep)),
+            Event::DeleteOld(day) => {
+                self.delete = Some(day);
+                self.timers.measure = Some(now)
+            }
+            Event::Show(path, hash) if self.link.is_some() => {
+                self.out.push(Talk::AskVersion(path.clone(), hash));
+                self.shown = Some((path, hash, None))
+            }
             Event::Peer(talk) if self.link.is_some() => self.hear(now, talk)?,
-            Event::Peer(_) | Event::Tick => {}
+            Event::Show(..) | Event::Peer(_) | Event::Tick => {}
         }
         Ok(())
     }
@@ -230,7 +304,7 @@ impl Folder {
         if due(&mut self.timers.reopen) {
             self.open(now)?
         }
-        let Some((place, engine)) = &mut self.on else { return Ok(()) };
+        let Some((place, _)) = &mut self.on else { return Ok(()) };
         if due(&mut self.timers.walk) {
             place.look_at_all();
             self.timers.walk = Some(now + DAY);
@@ -241,8 +315,22 @@ impl Folder {
         }
         if due(&mut self.timers.day) {
             self.timers.day = Some(now + HOUR);
-            check(place.count_day(), &mut self.error)?
+            check(place.count_day(), &mut self.error)?;
+            self.plan_check(now)?
         }
+        let Some((place, _)) = &mut self.on else { return Ok(()) };
+        if due(&mut self.timers.measure) {
+            self.timers.measure = Some(now + HOUR);
+            if let Some(day) = self.delete.take() {
+                check(place.delete_old(&day), &mut self.error)?
+            }
+            self.old = check(place.old_versions(), &mut self.error)?
+        }
+        if self.timers.check.is_some_and(|at| at <= now) && self.calm() {
+            self.timers.check = None;
+            self.go_on_check(now)?
+        }
+        let Some((place, engine)) = &mut self.on else { return Ok(()) };
         if self.link.is_some() && check(place.new_rules(&self.left), &mut self.error)? {
             engine.checkpoint(place)?;
             engine.tidy(place)?;
@@ -260,12 +348,13 @@ impl Folder {
             let answers: Vec<_> = questions.into_iter().filter(same).map(|q| (q.path, keep)).collect();
             self.again |= engine.choose_all(place, &answers)?
         }
-        if self.link.is_some() && due(&mut self.timers.look) {
+        if (self.link.is_some() || self.timers.look.is_some_and(|at| at < self.seen)) && due(&mut self.timers.look) {
             self.timers.since = None;
             engine.notice(place)?;
             // What the last round left open waits for `retry`, or this would go on for as long as a file is in use.
             self.again |= !place.untold(None).is_empty() || place.open_rows() != self.left;
-            if check(place.new_rules(&self.left), &mut self.error)? {
+            // Without the other laptop they are not taken, and that is looked at again when it is back.
+            if self.link.is_some() && check(place.new_rules(&self.left), &mut self.error)? {
                 self.timers.look = Some(now)
             }
         }
@@ -314,7 +403,8 @@ impl Folder {
         self.timers.tidy = Some(now + TIDY);
         self.timers.walk = Some(now + DAY);
         self.timers.day = Some(now + HOUR);
-        Ok(())
+        self.timers.measure = Some(now + if self.delete.is_some() { Time::ZERO } else { MEASURE });
+        self.plan_check(now)
     }
     /// The disk is full, or broken, or the folder is gone. Whatever it was, a new start repairs what was interrupted.
     fn fail(&mut self, now: Time) {
@@ -323,7 +413,8 @@ impl Folder {
         }
         self.failed += 1;
         self.running = false;
-        self.fetch.clear();
+        self.stop_fetch();
+        self.check = None;
         self.timers = Timers { reopen: Some(now + Duration::from_secs(5 << self.failed.min(4))), ..Timers::default() }
     }
 
@@ -343,9 +434,22 @@ impl Folder {
         match talk {
             Talk::State(state) => {
                 self.theirs = Some(state);
+                // What this laptop could not take from the other one may be gone there, and no round tells.
+                if let (false, 0, Some((place, _))) = (state.busy, state.open, &mut self.on) {
+                    place.retry()
+                }
                 return Ok(());
             }
             Talk::Look => return Ok(self.look(now)),
+            // Nobody but the copy of a trial may ask for so much.
+            Talk::AskFiles(which) => return if self.trial == Some(Trial::Real) { self.tell_files(which) } else { Ok(()) },
+            Talk::Files(which, found, more) => return self.compare_files(now, which, found, more),
+            Talk::Report(report) => {
+                if let (Some(Trial::Real), Some((place, _))) = (self.trial, &self.on) {
+                    check(place.set_report(&report), &mut self.error)?
+                }
+                return Ok(());
+            }
             // These always get an answer, or the other laptop would wait for ever.
             Talk::AskSums(want, first) => {
                 let sums = self.on.as_mut().map(|(place, _)| check(place.sums(&want, first, SUMS), &mut self.error)).transpose();
@@ -357,6 +461,17 @@ impl Folder {
                 self.out.push(Talk::Block(want, i, block.as_ref().map_or(None, |b| b.clone().flatten())));
                 return block.map(drop);
             }
+            Talk::AskVersion(path, hash) => {
+                let saved = self.saved(&path, hash);
+                return Ok(self.out.push(Talk::Version(path, hash, saved)));
+            }
+            Talk::Version(path, hash, saved) => {
+                if let Some(shown) = self.shown.as_mut().filter(|s| (&s.0, s.1) == (&path, hash)) {
+                    shown.2 = Some(saved)
+                }
+                return Ok(());
+            }
+            Talk::Repo(ask @ (Repo::AskObjects(_) | Repo::AskWhole(_) | Repo::AskState(..))) => return self.tell_repo(ask),
             _ => {}
         }
         if let Talk::Round(round, _) = &talk {
@@ -368,11 +483,9 @@ impl Folder {
         }
         let (Some((place, engine)), Some(link)) = (&mut self.on, self.link) else { return Ok(()) };
         match talk {
-            Talk::State(_) | Talk::Look | Talk::AskSums(..) | Talk::AskBlock(..) => {}
             Talk::Round(round, mut msg) if round == self.round => {
-                for want in check(place.lacking(&mut msg), &mut self.error)? {
-                    self.fetch.entry(want.path.clone()).and_modify(|f| if f.want != want { *f = Fetch::new(&want) }).or_insert_with(|| Fetch::new(&want));
-                }
+                let wants = check(place.lacking(&mut msg), &mut self.error)?;
+                let asks = place.take_asks();
                 let out = engine.receive_msg(place, session(link, round), msg)?;
                 self.out.extend(out.into_iter().map(|m| Talk::Round(round, m)));
                 if engine.idle() {
@@ -384,30 +497,56 @@ impl Folder {
                     let news = news(place);
                     // A file with a question may have changed while the round ran, and then the other laptop shows an old version.
                     self.again |= left != self.left && (news || left.iter().any(|r| r.1.card.is_some()));
-                    self.timers.wait = if left == self.left { (self.timers.wait * 2).clamp(RETRY, PATIENT) } else { RETRY };
+                    self.timers.wait = if left == self.left { (self.timers.wait * 2).clamp(RETRY, if self.trial.is_some() { HOUR } else { PATIENT }) } else { RETRY };
                     self.left = left;
                     self.timers.retry = news.then_some(now + self.timers.wait)
                 }
+                self.want(wants);
+                self.ask_objects(asks);
+                if !self.running {
+                    self.hold()?
+                }
             }
-            Talk::Round(..) => {}
             Talk::Sums(want, first, sums) => {
                 let Some(fetch) = self.fetch.get_mut(&want.path).filter(|f| f.want == want && f.waits_for_sums && f.next == first) else { return Ok(()) };
-                let Some(sums) = sums else { return Ok(drop(self.fetch.remove(&want.path))) };
+                let Some(sums) = sums else {
+                    self.lost(&want.path);
+                    return self.fetch(now);
+                };
                 fetch.waits_for_sums = false;
                 fetch.next += sums.len() as u32;
                 fetch.missing.extend(check(place.missing(&want, first, &sums), &mut self.error)?)
             }
             Talk::Block(want, i, bytes) => {
                 let Some(fetch) = self.fetch.get_mut(&want.path).filter(|f| f.want == want) else { return Ok(()) };
-                let Some(bytes) = bytes else { return Ok(drop(self.fetch.remove(&want.path))) };
+                let Some(bytes) = bytes else {
+                    self.lost(&want.path);
+                    return self.fetch(now);
+                };
                 fetch.asked = fetch.asked.saturating_sub(1);
                 check(place.add_block(&want, i, &bytes), &mut self.error)?
             }
+            Talk::Repo(talk) => self.hear_repo(talk)?,
+            _ => {} // an old round, or it had its answer above
         }
         self.fetch(now)
     }
-    /// Asks for the next pieces of one large file at a time.
+    fn stop_fetch(&mut self) {
+        self.fetch.clear();
+        self.small = repos::Small::default();
+        self.held.clear()
+    }
+    /// The other laptop does not have this file any more as it was.
+    fn lost(&mut self, path: &Path) {
+        self.fetch.remove(path);
+        self.small.lose()
+    }
+    /// Asks for the next pieces of one large file at a time, and for small ones.
     fn fetch(&mut self, now: Time) -> Res<()> {
+        self.fetch_large(now)?;
+        if self.small.begun { self.fetch_small(now) } else { Ok(()) }
+    }
+    fn fetch_large(&mut self, now: Time) -> Res<()> {
         let Some((place, _)) = &mut self.on else { return Ok(()) };
         while let Some((path, fetch)) = self.fetch.iter_mut().next() {
             while fetch.asked < AHEAD {
@@ -425,7 +564,7 @@ impl Folder {
             }
             let path = path.clone();
             if check(place.complete(&fetch.want), &mut self.error)? {
-                self.again = true // it is offered again, and now it is here
+                self.again |= self.small.len() == 0 // it is offered again, and now it is here
             } else {
                 self.timers.retry = Some(now + RETRY)
             }
@@ -438,7 +577,8 @@ impl Folder {
         let Some((place, _)) = &self.on else { return State { busy: true, ..State::default() } };
         let rows = place.open_rows();
         let questions = rows.iter().filter(|r| r.1.card.is_some()).count() as u32;
-        State { busy: self.running || self.again || self.timers.since.is_some(), open: rows.len() as u32 - questions + self.fetch.len() as u32, questions }
+        // Without the other laptop no round is due, however much waits for it.
+        State { busy: self.running || self.again && self.link.is_some() || self.timers.since.is_some(), open: rows.len() as u32 - questions + (self.fetch.len() + self.small.len()) as u32, questions }
     }
     fn report(&mut self) {
         if self.link.is_none() || self.running {
@@ -459,7 +599,7 @@ impl Folder {
     }
     /// An answer of the other laptop is awaited.
     pub fn waiting(&self) -> bool {
-        self.running || !self.fetch.is_empty()
+        self.running || !self.fetch.is_empty() || self.small.len() > 0
     }
     /// Both laptops have the same, as far as both know.
     pub fn done(&self) -> bool {
@@ -476,8 +616,39 @@ impl Folder {
         };
         place.open_rows().into_iter().filter_map(question).collect()
     }
+    /// This laptop's version of a file with a question. That it cannot be read now is not a reason to stop.
+    pub fn saved(&mut self, path: &Path, hash: Hash) -> Option<Saved> {
+        let (place, _) = self.on.as_mut()?;
+        if place.row(path).card.is_none() {
+            return None;
+        }
+        place.saved(path, hash).ok().flatten()
+    }
+    /// The other laptop's version, which `Event::Show` asked for. `None`: it has not answered yet.
+    pub fn shown(&mut self, path: &Path, hash: Hash) -> Option<Option<Saved>> {
+        match &self.shown {
+            Some((p, h, None)) if (p, *h) == (path, hash) => None,
+            Some((p, h, _)) if (p, *h) == (path, hash) => self.shown.take()?.2,
+            _ => Some(None), // the connection was lost, or a person looks at something else
+        }
+    }
+    /// The files that were saved last, the newest first, and whether the other laptop has them like this.
+    pub fn recent(&self, find: &str, most: usize) -> Vec<(Recent, bool)> {
+        let Some((place, _)) = &self.on else { return vec![] };
+        let open: BTreeSet<Path> = place.open_rows().into_iter().map(|r| r.0).collect();
+        place.recent(find, most).unwrap_or_default().into_iter().map(|r| { let same = !open.contains(&place.item_of(&r.path)); (r, same) }).collect()
+    }
+    /// For a person, and why if that is known.
+    pub fn denied_now(&self) -> Vec<(Path, Option<String>)> {
+        self.denied().into_iter().map(|p| { let why = self.on.as_ref().and_then(|(place, _)| place.why(&p)); (p, why.map(|w| w.to_string())) }).collect()
+    }
+    pub fn has_repos(&self) -> bool {
+        self.on.as_ref().is_some_and(|(place, _)| place.has_repos())
+    }
     pub fn denied(&self) -> Vec<Path> {
-        self.on.iter().flat_map(|(place, _)| place.denied()).collect()
+        // What somebody changes in the copy of a trial goes nowhere.
+        let copy = self.on.iter().filter(|_| self.trial == Some(Trial::Copy)).flat_map(|(place, _)| place.open_rows()).filter(|r| r.1.card.is_none()).map(|r| r.0);
+        self.on.iter().flat_map(|(place, _)| place.denied()).chain(copy).collect()
     }
 }
 

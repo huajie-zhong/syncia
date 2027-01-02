@@ -1,25 +1,27 @@
 //! The part that always runs: a thread for each folder, the connection, and the answers for the command line.
 use crate::{
+    compare::{self, Compared},
     config::{self, private, Config, FolderConfig},
-    folder::{Event, Folder, Question, State, Time},
+    folder::{Event, Folder, Question, State, Time, Trial},
     hub::{Class, Line, LinkEvent, Route, Routes},
     link::{self, Link, PORT},
+    space::{self, Space},
 };
 use std::{
     collections::BTreeSet,
     io::{self, BufRead, BufReader, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
-    path::{Path as File, PathBuf},
+    path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use syncia_core::{Keep, Store};
-use syncia_local::{Options, Place};
+use syncia_local::{Old, Options, Place};
 
 enum Do {
     Event(Event),
@@ -34,19 +36,68 @@ struct Room {
     thread: thread::JoinHandle<()>,
 }
 
-/// What the command line can ask. One line of JSON each, and one line back.
+/// So long a person waits to see the other laptop's version. An older Syncia never answers.
+const SHOWN: Duration = Duration::from_secs(8);
+
+/// Counts what happened, for those who wait for it.
+#[derive(Default)]
+struct Bell(Mutex<u64>, Condvar);
+impl Bell {
+    fn ring(&self) {
+        *lock(&self.0) += 1;
+        self.1.notify_all()
+    }
+    /// Waits for more than `seen`, but not for ever.
+    fn wait(&self, seen: u64, most: Duration) -> u64 {
+        *self.1.wait_timeout_while(lock(&self.0), most, |n| *n == seen).unwrap_or_else(|e| e.into_inner()).0
+    }
+}
+/// All that a status is made of.
+struct Known {
+    home: PathBuf,
+    rooms: Arc<Vec<Room>>,
+    current: Arc<Mutex<Option<u32>>>,
+    bell: Arc<Bell>,
+    /// What the other laptop is called.
+    other: Arc<Mutex<Option<String>>>,
+    /// When both laptops had the same last, and what of that is on disk.
+    same: Mutex<[Option<u64>; 2]>,
+    /// How much space the old versions may take.
+    limit: AtomicU64,
+}
+
+/// What the command line and the window can ask. One line of JSON each, and one line back.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum Ask {
     Status,
+    /// The status now, and again whenever it is another one, until one of the two ends. Empty lines mean nothing.
+    Follow,
     Now,
     /// Folder, question as `Status` showed it, `true`: keep the version on this laptop.
     Answer(String, Vec<Shown>, bool),
+    /// Folder and question: what is in the two versions? Waits for the other laptop, but not for long.
+    Compare(String, Shown),
+    /// The files that were saved last: with this in their path, at most so many, and only in this folder, if one is named.
+    Recent(String, usize, Option<String>),
+    /// Deletes the old versions up to this day, as `Status` showed it.
+    DeleteOld(String),
+    /// They may take so many bytes from now on.
+    Allow(u64),
     Stop,
 }
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Status {
     pub connected: bool,
+    /// If it is not so now: when both laptops had the same files last, in seconds since 1970.
+    #[serde(default)]
+    pub same: Option<u64>,
+    /// What the other laptop is called, if it ever said so.
+    #[serde(default)]
+    pub other: Option<String>,
     pub folders: Vec<FolderStatus>,
+    /// The old versions take too much space, and a person has to say what to do.
+    #[serde(default)]
+    pub space: Option<Space>,
 }
 #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FolderStatus {
@@ -61,6 +112,37 @@ pub struct FolderStatus {
     pub questions: Vec<Shown>,
     /// Files that are locked or belong to somebody else.
     pub denied: Vec<String>,
+    /// It is not synced for real.
+    #[serde(default)]
+    pub trial: Option<TrialStatus>,
+}
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct TrialStatus {
+    pub which: Trial,
+    /// So many comparisons in a row found no difference. `None`: there was none yet.
+    pub clean: Option<u32>,
+    /// Files that differed in the last one, and Syncia did not know it.
+    pub differ: Vec<String>,
+    /// There are repositories in it, so it takes longer.
+    #[serde(default)]
+    pub git: bool,
+}
+impl TrialStatus {
+    fn new(which: Trial, report: Option<syncia_local::Report>, git: bool) -> Self {
+        let differ = report.iter().flat_map(|r| &r.differ).map(|p| String::from_utf8_lossy(p.bytes()).into()).collect();
+        TrialStatus { which, clean: report.map(|r| r.clean), differ, git }
+    }
+}
+/// A file that was saved, for people.
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct File {
+    pub folder: String,
+    pub path: String,
+    /// Seconds since 1970.
+    pub time: i64,
+    pub size: u64,
+    /// The other laptop has it like this, as far as anybody knows.
+    pub same: bool,
 }
 /// A question, for people. The versions are the first digits of their hash; no file is `None`.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
@@ -81,7 +163,7 @@ impl Shown {
 }
 
 /// Runs until somebody asks it to stop. If it cannot, the file `stopped` says why.
-pub fn run(home: &File, port: Option<u16>) -> io::Result<()> {
+pub fn run(home: &Path, port: Option<u16>) -> io::Result<()> {
     let why = home.join("stopped");
     let _ = std::fs::remove_file(&why);
     // One thread that is gone would leave a folder that is never synced again, and nobody would know.
@@ -94,10 +176,10 @@ pub fn run(home: &File, port: Option<u16>) -> io::Result<()> {
     run_until(home, port).inspect_err(|e| drop(std::fs::write(why, e.to_string())))
 }
 /// Why it is not running, as far as it knew.
-pub fn stopped(home: &File) -> Option<String> {
+pub fn stopped(home: &Path) -> Option<String> {
     std::fs::read_to_string(home.join("stopped")).ok()
 }
-fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
+fn run_until(home: &Path, port: Option<u16>) -> io::Result<()> {
     if ask::<Status>(home, &Ask::Status)?.is_some() {
         return Err(io::Error::other("Syncia is running already"));
     }
@@ -106,23 +188,27 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
     }
     let config = Config::load(home)?;
     let pair = config.pair.clone().ok_or_else(|| io::Error::other("not connected with another laptop yet: `syncia pair`"))?;
+    let key = pair.key()?;
     let _alone = config::alone(home)?;
     let address = config::address(home);
     let start = Instant::now();
     let link: Arc<OnceLock<Link>> = Arc::default();
     let current: Arc<Mutex<Option<u32>>> = Arc::default();
     let waiting = Arc::new(AtomicUsize::new(0));
+    let other = Arc::new(Mutex::new(config::other(home)));
 
+    let bell: Arc<Bell> = Arc::default();
     let mut rooms = vec![];
     for (ix, folder) in config.folders.iter().enumerate() {
-        rooms.push(room(ix as u16, folder.clone(), pair.side(), start, link.clone(), waiting.clone())?)
+        rooms.push(room(ix as u16, folder.clone(), pair.side(), start, link.clone(), waiting.clone(), bell.clone())?)
     }
     let rooms = Arc::new(rooms);
 
     let on = {
-        let (rooms, link, current, home) = (rooms.clone(), link.clone(), current.clone(), home.to_path_buf());
-        let routes = Mutex::new(Routes::new(rooms.iter().map(|r| r.config.name.clone()).collect()));
+        let (rooms, link, current, home, bell, other) = (rooms.clone(), link.clone(), current.clone(), Arc::new(home.to_path_buf()), bell.clone(), other.clone());
+        let routes = Mutex::new(Routes::new(rooms.iter().map(|r| r.config.wire()).collect(), config::name()));
         let mut at = address;
+        let beside = home.clone();
         let address = Mutex::new(move |new| {
             if at != Some(new) {
                 at = Some(new);
@@ -138,10 +224,27 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
                 LinkEvent::Address(at) => lock(&address)(at),
                 LinkEvent::Message(..) => {}
             }
+            if !matches!(event, LinkEvent::Message(..)) {
+                bell.ring()
+            }
             for route in lock(&routes).step(event) {
                 let (room, what) = match route {
                     Route::Send { link: n, folder, bytes } => {
                         link.wait().send(n, Class::Ordered, folder, bytes);
+                        continue;
+                    }
+                    Route::Name(name) => {
+                        for room in rooms.iter() {
+                            let _ = room.to.send(Do::Event(Event::Called(name.clone())));
+                        }
+                        let mut other = lock(&other);
+                        if other.as_ref() != Some(&name) {
+                            if let Err(e) = config::save_other(&beside, &name) {
+                                eprintln!("could not remember what the other laptop is called: {e}")
+                            }
+                            *other = Some(name);
+                            bell.ring()
+                        }
                         continue;
                     }
                     Route::Up(room, n) => (room, Do::Event(Event::Up(n))),
@@ -152,11 +255,14 @@ fn run_until(home: &File, port: Option<u16>) -> io::Result<()> {
             }
         }
     };
-    let config = link::Config { me: pair.side(), key: pair.key, port: port.unwrap_or(PORT), known: address.into_iter().collect(), beacons: port.is_none() };
+    let config = link::Config { me: pair.side(), key, port: port.unwrap_or(PORT), known: address.into_iter().collect(), beacons: port.is_none() };
     let started = Link::start(config, on)?;
     let _ = link.set(started.clone());
 
-    control(home, &rooms, &current)?;
+    let known = Arc::new(Known { home: home.into(), rooms: rooms.clone(), current, bell, other, same: Mutex::new([config::same(home); 2]), limit: AtomicU64::new(space::limit(home)) });
+    control(&known)?;
+    known.remember();
+    drop(known);
     started.stop();
     let Ok(rooms) = Arc::try_unwrap(rooms).or_else(|rooms| {
         // The connection still holds them for a moment.
@@ -178,7 +284,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, link: Arc<OnceLock<Link>>, waiting: Arc<AtomicUsize>) -> io::Result<Room> {
+fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, link: Arc<OnceLock<Link>>, waiting: Arc<AtomicUsize>, bell: Arc<Bell>) -> io::Result<Room> {
     let (to, todo) = mpsc::channel();
     let told = {
         let to = to.clone();
@@ -187,9 +293,9 @@ fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, li
             Box::new(move || drop(to.send(Do::Event(Event::Changed)))) as Box<dyn Fn() + Send>
         }
     };
-    let (root, side) = (config.root.clone(), config.side.clone());
+    let (root, side, trial) = (config.root.clone(), config.side.clone(), config.trial);
     let work = move || {
-        let mut folder = Folder::new(root, side, me, Options::default(), told);
+        let mut folder = Folder::new(root, side, me, Options::default(), told).trial(trial);
         let mut line = Line::default();
         loop {
             let now = |i: Instant| i.duration_since(start) as Time;
@@ -222,6 +328,7 @@ fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, li
             }
             let before = folder.error.clone();
             let out = folder.step(now(Instant::now()), event);
+            bell.ring();
             if let Some(error) = folder.error.as_ref().filter(|e| before.as_ref() != Some(e)) {
                 eprintln!("{error}")
             }
@@ -247,7 +354,8 @@ fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, li
 
 // ---- Command line ----
 
-fn control(home: &File, rooms: &Arc<Vec<Room>>, current: &Arc<Mutex<Option<u32>>>) -> io::Result<()> {
+fn control(known: &Arc<Known>) -> io::Result<()> {
+    let (home, rooms) = (&known.home, &known.rooms);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let mut secret = [0; 16];
     getrandom::fill(&mut secret).map_err(io::Error::other)?;
@@ -269,7 +377,45 @@ fn control(home: &File, rooms: &Arc<Vec<Room>>, current: &Arc<Mutex<Option<u32>>
                     rooms.iter().for_each(|r| drop(r.to.send(Do::Event(Event::Now))));
                     serde_json::to_string(&())?
                 }
-                Ask::Status => serde_json::to_string(&status(rooms, lock(current).is_some()))?,
+                Ask::DeleteOld(day) => {
+                    rooms.iter().for_each(|r| drop(r.to.send(Do::Event(Event::DeleteOld(day.clone())))));
+                    // Until it is done.
+                    rooms.iter().for_each(|r| _ = ask_room(r, |_| ()));
+                    serde_json::to_string(&())?
+                }
+                Ask::Allow(bytes) => {
+                    space::allow(home, bytes)?;
+                    known.limit.store(bytes, Ordering::SeqCst);
+                    known.bell.ring();
+                    serde_json::to_string(&())?
+                }
+                Ask::Status => serde_json::to_string(&known.status())?,
+                Ask::Follow => {
+                    let (known, stream) = (known.clone(), stream.try_clone()?);
+                    // It ends when nobody listens any more, or with the program.
+                    thread::Builder::new().name("follow".into()).spawn(move || drop(known.follow(stream)))?;
+                    return Ok(true);
+                }
+                Ask::Compare(folder, shown) => {
+                    let (known, mut stream) = (known.clone(), stream.try_clone()?);
+                    thread::Builder::new().name("compare".into()).spawn(move || {
+                        let answer = serde_json::to_string(&known.compare(&folder, &shown)).unwrap_or_default();
+                        drop(stream.write_all((answer + "\n").as_bytes()))
+                    })?;
+                    return Ok(true);
+                }
+                Ask::Recent(find, most, only) => {
+                    rooms.iter().for_each(|r| drop(r.to.send(Do::Event(Event::Seen))));
+                    let find = find.to_lowercase();
+                    let mut files: Vec<File> = rooms.iter().filter(|r| only.as_ref().is_none_or(|o| *o == r.config.name)).flat_map(|room| {
+                        let (folder, find) = (room.config.name.clone(), find.clone());
+                        let files = ask_room(room, move |f| f.recent(&find, most)).unwrap_or_default();
+                        files.into_iter().map(move |(r, same)| File { folder: folder.clone(), path: String::from_utf8_lossy(r.path.bytes()).into(), time: r.time, size: r.size, same })
+                    }).collect();
+                    files.sort_by(|a, b| (b.time, &a.path).cmp(&(a.time, &b.path)));
+                    files.truncate(most);
+                    serde_json::to_string(&files)?
+                }
                 Ask::Answer(name, shown, mine) => {
                     let count = shown.len();
                     let shown: BTreeSet<Shown> = shown.into_iter().collect();
@@ -299,10 +445,10 @@ fn ask_room<T: Send + 'static>(room: &Room, f: impl FnOnce(&mut Folder) -> T + S
     room.to.send(Do::Ask(Box::new(move |folder| drop(tell.send(f(folder)))))).ok()?;
     told.recv_timeout(Duration::from_secs(10)).ok()
 }
-fn status(rooms: &[Room], connected: bool) -> Status {
+fn status(rooms: &[Room]) -> Vec<(FolderStatus, Old)> {
     let folders = rooms.iter().map(|room| {
-        let (name, root) = (room.config.name.clone(), room.config.root.clone());
-        let status = ask_room(room, move |f| FolderStatus {
+        let (name, root, trial) = (room.config.name.clone(), room.config.root.clone(), room.config.trial);
+        let status = ask_room(room, move |f| (FolderStatus {
             name,
             root,
             shared: f.linked(),
@@ -311,21 +457,112 @@ fn status(rooms: &[Room], connected: bool) -> Status {
             done: f.done(),
             error: f.error.clone(),
             questions: f.questions().iter().map(Shown::new).collect(),
-            denied: f.denied().iter().map(|p| String::from_utf8_lossy(p.bytes()).into()).collect(),
-        });
+            denied: f.denied_now().into_iter().map(|(p, why)| {
+                let name = crate::say::name(&String::from_utf8_lossy(p.bytes()));
+                why.map_or(name.clone(), |why| format!("{name}: {why}"))
+            }).collect(),
+            trial: trial.map(|which| TrialStatus::new(which, f.last_report(), f.has_repos())),
+        }, f.old.clone()));
         // A long answer means that it is busy.
-        status.unwrap_or_else(|| FolderStatus { name: room.config.name.clone(), root: room.config.root.clone(), here: State { busy: true, ..State::default() }, ..FolderStatus::default() })
+        status.unwrap_or_else(|| (FolderStatus { name: room.config.name.clone(), root: room.config.root.clone(), here: State { busy: true, ..State::default() }, trial: trial.map(|which| TrialStatus::new(which, None, false)), ..FolderStatus::default() }, Old::default()))
     });
-    Status { connected, folders: folders.collect() }
+    folders.collect()
 }
-/// Asks the running program. `None`: none is running.
-pub fn ask<T: serde::de::DeserializeOwned>(home: &File, ask: &Ask) -> io::Result<Option<T>> {
+impl Known {
+    fn status(&self) -> Status {
+        let (folders, old): (Vec<_>, Vec<_>) = status(&self.rooms).into_iter().unzip();
+        let connected = lock(&self.current).is_some();
+        let mut same = lock(&self.same);
+        let mut live = folders.iter().filter(|f| f.trial.is_none()).peekable();
+        let now = connected && live.peek().is_some() && live.all(|f| f.done && f.error.is_none());
+        if now {
+            same[0] = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok().map(|t| t.as_secs())
+        }
+        // Not for every save. After a power cut it may say too early a time, but never too late a one.
+        let write = !now && same[0].is_some_and(|t| t >= same[1].unwrap_or(0) + 60);
+        let status = Status { connected, same: same[0].filter(|_| !now), other: lock(&self.other).clone(), folders, space: space::over(&old, self.limit.load(Ordering::SeqCst)) };
+        drop(same);
+        if write {
+            self.remember()
+        }
+        status
+    }
+    fn compare(&self, folder: &str, shown: &Shown) -> Compared {
+        let Some(room) = self.rooms.iter().find(|r| r.config.name == folder) else { return Compared::default() };
+        let which = shown.clone();
+        let asked = ask_room(room, move |f| {
+            let q = f.questions().into_iter().find(|q| Shown::new(q) == which)?;
+            let here = q.here.and_then(|h| f.saved(&q.path, h));
+            Some((q, here))
+        });
+        let Some((q, here)) = asked.flatten() else { return Compared::default() };
+        let Some(hash) = q.there else { return compare::compare(here, None) };
+        let _ = room.to.send(Do::Event(Event::Show(q.path.clone(), hash)));
+        let end = Instant::now() + SHOWN;
+        let there = loop {
+            let (seen, path) = (*lock(&self.bell.0), q.path.clone());
+            match ask_room(room, move |f| f.shown(&path, hash)) {
+                Some(Some(there)) => break there,
+                _ if Instant::now() >= end => break None,
+                _ => self.bell.wait(seen, end.saturating_duration_since(Instant::now())),
+            };
+        };
+        compare::compare(here, there)
+    }
+    /// For the next start.
+    fn remember(&self) {
+        let mut same = lock(&self.same);
+        if same[0] == same[1] {
+            return;
+        }
+        match config::save_same(&self.home, same[0].unwrap_or(0)) {
+            Ok(()) => same[1] = same[0],
+            Err(e) => eprintln!("could not remember when both were the same: {e}"),
+        }
+    }
+    fn follow(&self, mut to: TcpStream) -> io::Result<()> {
+        to.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let (mut seen, mut last) = (*lock(&self.bell.0), String::new());
+        loop {
+            let start = Instant::now();
+            let new = serde_json::to_string(&self.status())?;
+            // An empty line finds out whether anybody listens.
+            to.write_all(if new == last { "\n".into() } else { format!("{new}\n") }.as_bytes())?;
+            last = new;
+            // Many open files take long to list, and to tell of them must not cost more than to sync them.
+            thread::sleep(Duration::from_millis(250).max(start.elapsed() * 20));
+            seen = self.bell.wait(seen, Duration::from_secs(60))
+        }
+    }
+}
+/// Calls `tell` with every new status, until it returns `false`. Returns when the program has ended, or none is running.
+pub fn follow(home: &Path, mut tell: impl FnMut(Status) -> bool) -> io::Result<()> {
+    let Some(stream) = say(home, &Ask::Follow)? else { return Ok(()) };
+    // It writes something once a minute. If it does not, it hangs, and what it said last may not be true any more.
+    stream.set_read_timeout(Some(Duration::from_secs(150)))?;
+    for line in BufReader::new(stream).lines() {
+        let line = match line {
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => break, // on Windows a program that ends says it like this
+            line => line?,
+        };
+        if !line.is_empty() && !tell(serde_json::from_str(&line)?) {
+            break;
+        }
+    }
+    Ok(())
+}
+fn say(home: &Path, ask: &Ask) -> io::Result<Option<TcpStream>> {
     let Ok(at) = std::fs::read_to_string(home.join("control")) else { return Ok(None) };
     let (port, secret) = at.split_once(' ').ok_or_else(|| io::Error::other("the file `control` is damaged"))?;
     let port = port.parse().map_err(io::Error::other)?;
     let Ok(mut stream) = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(2)) else { return Ok(None) };
-    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
     stream.write_all(format!("{secret}\n{}\n", serde_json::to_string(ask)?).as_bytes())?;
+    Ok(Some(stream))
+}
+/// Asks the running program. `None`: none is running.
+pub fn ask<T: serde::de::DeserializeOwned>(home: &Path, ask: &Ask) -> io::Result<Option<T>> {
+    let Some(stream) = say(home, ask)? else { return Ok(None) };
+    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
     Ok(Some(serde_json::from_str(&line)?))

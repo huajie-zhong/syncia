@@ -104,13 +104,8 @@ impl Relay {
     }
 }
 
-fn pair(dir: &Path) -> ([Laptop; 2], Relay) {
-    let laptop = |name: &str| {
-        let top = dir.join(name);
-        fs::create_dir_all(top.join("Coding")).unwrap();
-        Laptop { home: top.join("home"), root: top.join("Coding"), port: free_port(), on: None }
-    };
-    let (v, a) = (laptop("valeria"), laptop("aria"));
+/// `v` shows the code, and it is typed on `a`.
+fn connect(v: &Laptop, a: &Laptop) {
     let (port, mut shows, line) = loop {
         let port = free_port();
         let mut shows = v.command(&["pair", "--port", &port.to_string()]).stdout(Stdio::piped()).spawn().unwrap();
@@ -125,17 +120,34 @@ fn pair(dir: &Path) -> ([Laptop; 2], Relay) {
     let said = a.say(&["pair", code, &format!("127.0.0.1:{port}")]);
     assert_eq!(said.0, 0, "{}", said.1);
     assert!(shows.wait().unwrap().success());
-    let relay = Relay::new(a.port, v.port);
-    assert_eq!(v.say(&["at", &format!("127.0.0.1:{}", relay.port)]).0, 0);
-    assert_eq!(a.say(&["at", "127.0.0.1:1"]).0, 0);
-    for l in [&v, &a] {
+}
+fn pair(dir: &Path) -> ([Laptop; 2], Relay) {
+    let (laptops, relay) = laptops(dir);
+    for l in &laptops {
         let said = l.say(&["add", "Coding", l.root.to_str().unwrap()]);
         assert_eq!(said.0, 0, "{}", said.1)
     }
+    (laptops, relay)
+}
+/// Connected, but without a folder.
+fn laptops(dir: &Path) -> ([Laptop; 2], Relay) {
+    let laptop = |name: &str| {
+        let top = dir.join(name);
+        fs::create_dir_all(top.join("Coding")).unwrap();
+        Laptop { home: top.join("home"), root: top.join("Coding"), port: free_port(), on: None }
+    };
+    let (v, a) = (laptop("valeria"), laptop("aria"));
+    connect(&v, &a);
+    let relay = Relay::new(a.port, v.port);
+    assert_eq!(v.say(&["at", &format!("127.0.0.1:{}", relay.port)]).0, 0);
+    assert_eq!(a.say(&["at", "127.0.0.1:1"]).0, 0);
     ([v, a], relay)
 }
-/// `now` until it is safe to switch, answering every question.
 fn settle(laptops: &mut [Laptop; 2]) {
+    settle_with(laptops, "here")
+}
+/// `now` until it is safe to switch, answering every question.
+fn settle_with(laptops: &mut [Laptop; 2], answer: &str) {
     let start = Instant::now();
     loop {
         for l in laptops.iter_mut() {
@@ -146,12 +158,65 @@ fn settle(laptops: &mut [Laptop; 2]) {
         let (code, text) = laptops[0].say(&["now"]);
         match code {
             0 => return,
-            13 => drop(laptops[0].say(&["answer", "1", "here"])),
+            13 => drop(laptops[0].say(&["answer", "1", answer])),
             _ => {}
         }
         assert!(start.elapsed() < Duration::from_secs(60), "{text}\n{:?}", laptops[1].say(&["status"]));
         std::thread::sleep(Duration::from_millis(50))
     }
+}
+
+/// A trial from the command line: the real folder is only read, the copy follows, and it is never "safe to switch".
+#[test]
+fn trial() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut v, mut a], relay) = laptops(dir.path());
+    fs::write(v.root.join("a"), "1").unwrap();
+    // An empty folder becomes a copy, and one with files never does.
+    let root = |l: &Laptop| l.root.to_str().unwrap().to_string();
+    for (l, says) in [(&v, "is only read"), (&a, "gets a copy")] {
+        let (code, text) = l.say(&["try", "Coding", &root(l)]);
+        assert!(code == 0 && text.contains(says), "{text}")
+    }
+    v.start();
+    a.start();
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(60), "{what}: {:?} {:?}", v.say(&["status"]), a.say(&["status"]));
+            std::thread::sleep(Duration::from_millis(100))
+        }
+    };
+    let good = "day 1 of 2: no difference";
+    wait("compared", &|| [&v, &a].iter().all(|l| l.say(&["status"]).1.contains(good)));
+    assert_eq!(a.files(), v.files());
+    let (code, text) = v.say(&["now"]);
+    assert!(code == 14 && !text.contains("Safe"), "{text}");
+    fs::write(a.root.join("b"), "only in the copy").unwrap();
+    wait("told", &|| a.say(&["now"]).1.contains("cannot be synced now: b"));
+    fs::write(v.root.join("a"), "2").unwrap();
+    wait("follows", &|| a.files().get("a").is_some_and(|t| t == "2")); // for a moment there is none
+    assert_eq!(v.files(), BTreeMap::from([("a".into(), "2".into())]));
+    // The other laptop has it for real by mistake: these two do not go together, and nothing comes over.
+    relay.cut();
+    for l in [&v, &a] {
+        assert_eq!(l.say(&["stop"]).0, 0)
+    }
+    assert_eq!(a.say(&["remove", "Coding"]).0, 0);
+    assert_eq!(a.say(&["add", "Coding", &root(&a)]).0, 0);
+    drop((v.on.take().unwrap().wait(), a.on.take().unwrap().wait()));
+    v.start();
+    a.start();
+    let start = Instant::now();
+    while !v.say(&["status", "--json"]).1.contains("\"connected\": true") {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(100))
+    }
+    fs::write(a.root.join("c"), "for real").unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(v.files().len(), 1);
+    let (code, text) = a.say(&["status"]);
+    assert!(code == 11 && text.contains("no folder with this name"), "{text}")
 }
 
 struct Dice(u64);
@@ -160,6 +225,117 @@ impl Dice {
         self.0 = self.0.wrapping_mul(0x5851F42D4C957F2D).wrapping_add(0x14057B7EF767814F);
         (self.0 >> 33) % n
     }
+}
+
+/// The folder is removed, Syncia dies, and a person connects a new folder with the same name, again and again.
+#[test]
+fn added_again() {
+    let number = |name: &str, usual| std::env::var(name).map_or(usual, |s| s.parse().unwrap());
+    let (rounds, files) = (number("AGAIN", 4), number("FILES", 300));
+    std::thread::scope(|s| {
+        for seed in 1..=2 {
+            s.spawn(move || {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut laptops, _relay) = pair(dir.path());
+                let mut dice = Dice(seed);
+                for i in 0..files {
+                    let at = laptops[1].root.join(format!("{}/{i}", i % 50));
+                    fs::create_dir_all(at.parent().unwrap()).unwrap();
+                    fs::write(at, format!("{i}")).unwrap()
+                }
+                for round in 0..rounds {
+                    settle_with(&mut laptops, "there");
+                    assert_eq!(laptops[0].files().len() as u64, files, "seed {seed}, round {round}");
+                    for i in 0..dice.roll(200) {
+                        let _ = fs::write(laptops[0].root.join(format!("{}/{i}", i % 50)), format!("{round}.{i}"));
+                    }
+                    std::thread::sleep(Duration::from_millis(dice.roll(1500)));
+                    if dice.roll(3) > 0 {
+                        while fs::remove_dir_all(&laptops[0].root).is_err() {
+                            std::thread::sleep(Duration::from_millis(20))
+                        }
+                        std::thread::sleep(Duration::from_millis(dice.roll(1500)))
+                    }
+                    laptops[0].kill();
+                    assert!(!fs::exists(dir.path().join("valeria/.syncia/Coding/records.broken")).unwrap(), "seed {seed}, round {round}");
+                    assert_eq!(laptops[0].say(&["remove", "Coding"]).0, 0);
+                    let said = laptops[0].say(&["add", "Coding", laptops[0].root.to_str().unwrap()]);
+                    assert_eq!(said.0, 0, "seed {seed}, round {round}: {}", said.1)
+                }
+            });
+        }
+    })
+}
+
+/// Windows cannot read the key any more, for example after a new password. Both connect again and go on as before.
+#[test]
+fn connected_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut laptops, _relay) = pair(dir.path());
+    for name in ["stays", "deleted", "changed"] {
+        fs::write(laptops[0].root.join(name), name).unwrap()
+    }
+    settle(&mut laptops);
+    let addresses = laptops.each_ref().map(|l| fs::read(l.home.join("address")).unwrap());
+    laptops.iter_mut().for_each(Laptop::kill);
+    fs::remove_file(laptops[0].root.join("deleted")).unwrap();
+    fs::write(laptops[1].root.join("changed"), "again").unwrap();
+    let at = laptops[0].home.join("config.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
+    config["pair"]["key"] = serde_json::json!([1, 2, 3]);
+    fs::write(&at, config.to_string()).unwrap();
+    let (code, text) = laptops[0].say(&["run", "--port", "0"]);
+    assert!(code == 1 && text.contains("syncia pair"), "{text}");
+    // The other one shows the code this time, and still it does not lead now.
+    connect(&laptops[1], &laptops[0]);
+    for (l, address) in laptops.iter().zip(addresses) {
+        fs::write(l.home.join("address"), address).unwrap()
+    }
+    laptops.iter_mut().for_each(Laptop::start);
+    let start = Instant::now();
+    while laptops[0].say(&["now"]).0 != 0 {
+        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", laptops[0].say(&["status"])); // and nothing is asked
+    }
+    let files = BTreeMap::from([("stays", "stays"), ("changed", "again")].map(|(a, b)| (a.to_string(), b.to_string())));
+    assert_eq!([laptops[0].files(), laptops[1].files()], [files.clone(), files])
+}
+
+/// Whatever broke the database, both laptops compare their files again, and nothing is lost.
+#[test]
+fn broken_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut laptops, _relay) = pair(dir.path());
+    for i in 0..2000 {
+        fs::write(laptops[1].root.join(format!("{i}")), format!("{i}")).unwrap()
+    }
+    let mut dice = Dice(3);
+    for round in 0..12 {
+        settle_with(&mut laptops, "there");
+        assert_eq!((laptops[0].files().len(), laptops[0].files() == laptops[1].files()), (2000, true), "round {round}");
+        let side = dir.path().join("valeria/.syncia/Coding");
+        if round % 2 == 0 {
+            laptops[0].kill();
+        } else {
+            assert_eq!(laptops[0].say(&["stop"]).0, 0);
+            laptops[0].on.take().unwrap().wait().unwrap();
+        }
+        fs::write(laptops[1].root.join("7"), format!("new {round}")).unwrap();
+        for name in ["records.db", "records.db-wal"] {
+            let mut bytes = fs::read(side.join(name)).unwrap();
+            // A clean end is trusted, so then the damage is where every start looks.
+            let from = if round % 2 == 0 { dice.roll(bytes.len().max(1) as u64) as usize } else { 0 };
+            for b in bytes.iter_mut().skip(from).take(20_000) {
+                *b = dice.roll(256) as u8
+            }
+            fs::write(side.join(name), bytes).unwrap()
+        }
+    }
+    settle_with(&mut laptops, "there");
+    assert_eq!(laptops[0].files(), laptops[1].files());
+    assert_eq!(laptops[0].files()["7"], "new 11");
+    assert!(fs::exists(dir.path().join("valeria/.syncia/Coding/records.broken")).unwrap());
+    let all = laptops[0].anywhere(); // what the other one gave it was replaced here, and is kept
+    assert!((0..12).all(|i| all.contains(&format!("new {i}"))))
 }
 
 #[test]
@@ -211,6 +387,9 @@ fn killed(seed: u64, steps: u64) {
         }
         if i % 25 == 24 {
             settle(&mut laptops);
+            for l in &laptops {
+                assert!(!fs::exists(l.root.join("../.syncia/Coding/records.broken")).unwrap(), "seed {seed}, step {i}")
+            }
             assert_eq!(laptops[0].files(), laptops[1].files(), "seed {seed}, step {i}");
             for l in 0..2 {
                 let all = laptops[l].anywhere();
@@ -231,4 +410,39 @@ fn killed(seed: u64, steps: u64) {
     let (code, text) = laptops[1].say(&["stop"]);
     assert_eq!(code, 0, "{text}");
     assert!(laptops[1].on.take().unwrap().wait().unwrap().success())
+}
+
+/// Old versions take more than they may: a person is told, and the oldest go only when the person says so.
+#[test]
+fn old_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut v, a], _relay) = laptops(dir.path());
+    for l in [&v, &a] {
+        assert_eq!(l.say(&["add", "Coding", l.root.to_str().unwrap()]).0, 0)
+    }
+    let history = v.root.parent().unwrap().join(".syncia/Coding/history");
+    let days = ["2020-01-01", "2020-01-02", "2020-01-03"].map(|d| history.join(d));
+    for d in &days {
+        fs::create_dir_all(d.join("d")).unwrap();
+        fs::write(d.join("d/f"), [0; 1000]).unwrap()
+    }
+    fs::write(v.home.join("limit"), "2500").unwrap();
+    v.start();
+    let start = Instant::now();
+    let text = loop {
+        let (code, text) = v.say(&["status"]);
+        if text.contains("Old versions") {
+            assert_eq!(code, 12); // the other laptop is away, and nothing else
+            break text;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{text}");
+        std::thread::sleep(Duration::from_millis(100))
+    };
+    assert!(text.contains("Old versions take 3 KB, more than 2 KB. Deleting those up to 2020-01-01 frees 1 KB."), "{text}");
+    assert!(days.iter().all(|d| d.exists()));
+    assert_eq!(v.say(&["old", "delete"]).0, 0);
+    assert_eq!(days.each_ref().map(|d| d.exists()), [false, true, true]);
+    assert!(!v.say(&["status"]).1.contains("Old versions"));
+    let (code, text) = v.say(&["old", "more"]);
+    assert!(code == 1 && text.contains("not take too much"), "{text}")
 }

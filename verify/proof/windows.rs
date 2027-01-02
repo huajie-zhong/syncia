@@ -114,7 +114,7 @@ pub(super) assume_specification [Tree::no] (a: &Tree, b: &[u8]) -> crate::Result
 pub(super) assume_specification [busy] (e: crate::Error) -> crate::Result<Renamed>;
 pub(super) assume_specification [no_folder] () -> crate::Error;
 pub(super) assume_specification [new_name] (path: &[u8]) -> (new: Vec<u8>)
-    ensures new@ == path@ + seq![46u8, 110, 101, 119];
+    ensures new@ == path@ + seq![46u8, 46, 110, 101, 119];
 
 // ---- What is proved ----
 

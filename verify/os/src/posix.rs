@@ -25,7 +25,9 @@ fn enter(c: &mut kernel::Computer, id: u32, from: u64, name: &[u8], flags: OFlag
         _ => {}
     }
     let access = if path { 0 } else if flags.contains(OFlags::RDWR) { READ | WRITE } else if flags.contains(OFlags::WRONLY) { WRITE } else { READ };
-    c.open(id, node, access, 7, path)
+    c.open(id, node, access, 7, path)?;
+    if flags.contains(OFlags::TRUNC) && c.node(node).len > 0 { c.set_len(id, 0, now)? }
+    Ok(())
 }
 pub fn open(at: &Path, flags: OFlags, mode: Mode) -> Result<OwnedFd> { let p = plain(at); errno(OwnedFd::open("open", |c, id, now| enter(c, id, 1, &p, flags, mode, now))) }
 fn dir(c: &kernel::Computer, h: u32) -> Res<u64> { let n = c.open.get(&h).ok_or(Code::Broken)?.node; c.dir(n)?; Ok(n) }
@@ -51,7 +53,7 @@ pub fn fstat(at: impl AsFd) -> Result<Stat> { errno(call("stat", |c, _| Ok(stat(
 pub fn statat(at: impl AsFd, name: impl Name, _: AtFlags) -> Result<Stat> { errno(call("stat", |c, _| { let d = dir(c, at.number())?; Ok(stat(c, c.find(d, name.bytes(), false)?)) })) }
 pub fn statx(at: impl AsFd, _: &str, _: AtFlags, _: StatxFlags) -> Result<Statx> { errno(call("stat", |c, _| { let id = c.open.get(&at.number()).ok_or(Code::Broken)?.node; let b = c.node(id).born; Ok(Statx { stx_ino: id, stx_btime: Btime { tv_sec: b / S, tv_nsec: (b % S) as u32 } }) })) }
 pub fn fchmod(at: impl AsFd, mode: Mode) -> Result<()> { errno(call("chmod", |c, now| { let n = c.open.get(&at.number()).ok_or(Code::Broken)?.node; c.rights(n, mode.as_raw_mode(), now) })) }
-pub fn fsync(at: impl AsFd) -> Result<()> { errno(call("sync", |c, _| { let n = c.open.get(&at.number()).ok_or(Code::Broken)?.node; if *crate::SYNCS { println!("        sync {:?}", c.path(n).map(|p| String::from_utf8_lossy(&p).into_owned())) } c.flush(n, true); Ok(()) })) }
+pub fn fsync(at: impl AsFd) -> Result<()> { errno(call("sync", |c, now| { let n = c.open.get(&at.number()).ok_or(Code::Broken)?.node; if *crate::SYNCS { println!("        sync {:?}", c.path(n).map(|p| String::from_utf8_lossy(&p).into_owned())) } c.flush(n, true, now); Ok(()) })) }
 pub fn syncfs(_: impl AsFd) -> Result<()> { errno(call("sync", |c, _| { c.flush_all(); Ok(()) })) }
 pub fn futimens(at: impl AsFd, _: &Timestamps) -> Result<()> { errno(call("touch", |c, now| { let n = c.open.get(&at.number()).ok_or(Code::Broken)?.node; c.touch(n, now); Ok(()) })) }
 

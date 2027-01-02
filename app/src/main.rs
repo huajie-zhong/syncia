@@ -1,9 +1,12 @@
 use std::{io, net::SocketAddr, process::ExitCode, time::{Duration, Instant}};
 use syncia::{
     config::{self, Config, FolderConfig, Pair},
-    daemon::{self, Ask, Shown, Status},
+    daemon::{self, Ask, Status},
+    folder::Trial,
     link::PORT,
-    pair as pairing, setup,
+    pair as pairing,
+    say::{self, code, questions, which},
+    setup,
 };
 
 const HELP: &str = "\
@@ -11,14 +14,16 @@ syncia setup [undo]            once on Windows: firewall and start at logon
 syncia pair                    show a code for the other laptop
 syncia pair <code> [address]   type that code here
 syncia add <name> <folder>     sync this folder with the one of the same name on the other laptop
-syncia remove <name>           stop syncing it; no file is touched
+syncia try <name> <folder>     a trial: a folder with files is only read, and an empty one gets a copy of it
+syncia remove <name>           stop syncing or trying it; no file is touched
 syncia start                   sync until `syncia stop`; `syncia run` does it in this console
 syncia status [--json]
 syncia now                     sync everything now, and say when it is safe to switch
 syncia answer <number> here|there   which version of a file to keep; the other one goes to history
+syncia old delete|more         old versions take too much space: delete the oldest, or allow more
 syncia stop
 
-`status` and `now` end with 0: safe to switch, 11: syncing, 12: not connected, 13: a question waits for you, 1: error.";
+`status` and `now` end with 0: safe to switch, 11: syncing, 12: not connected, 13: a question waits for you, 14: there is only a trial, 1: error.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -65,10 +70,8 @@ fn command(args: &[&str]) -> io::Result<u8> {
             if running()?.is_some() {
                 return error("first `syncia stop`");
             }
-            if config.pair.is_some() && !config.folders.is_empty() {
-                return error("connected with another laptop already. To connect with a new one, remove the folders first");
-            }
-            let (leader, (key, at)) = match rest {
+            let before = pairing::Before { id: config.pair.as_ref().map(|p| p.id), folders: !config.folders.is_empty() };
+            let (leader, done) = match rest {
                 [] | ["--port", _] => {
                     if rest.is_empty() && !setup::allowed()? {
                         return error("first `syncia setup`");
@@ -76,22 +79,25 @@ fn command(args: &[&str]) -> io::Result<u8> {
                     let port = rest.get(1).map(|p| p.parse().map_err(io::Error::other)).transpose()?;
                     let shown = pairing::Shown::new(port.unwrap_or(PORT))?;
                     println!("On the other laptop: syncia pair {}", shown.code());
-                    (true, shown.wait()?)
+                    (true, shown.wait(before)?)
                 }
                 [code, at @ ..] => {
                     let at = at.first().map(|a| address(a)).transpose()?;
-                    (false, pairing::join(code, at)?)
+                    (false, pairing::join(code, at, before)?)
                 }
             };
-            config.pair = Some(Pair { leader, key });
+            match &mut config.pair {
+                Some(pair) if done.again => pair.renew(&done.key)?,
+                pair => *pair = Some(Pair::new(leader, &done.key)?),
+            }
             config.save(&home)?;
-            config::save_address(&home, SocketAddr::new(at, PORT))?;
-            println!("Connected with the laptop at {at}.")
+            config::save_address(&home, SocketAddr::new(done.at, PORT))?;
+            println!("Connected with the laptop at {}.", done.at)
         }
         ["at", at] => {
             config::save_address(&home, address(at)?)?
         }
-        ["add", name, folder] => {
+        [what @ ("add" | "try"), name, folder] => {
             let Some(pair) = &config.pair else { return error("first `syncia pair`") };
             if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || "-_ .".contains(c)) || name.starts_with('.') {
                 return error("a name has letters, digits, spaces, dots, - and _");
@@ -101,9 +107,20 @@ fn command(args: &[&str]) -> io::Result<u8> {
                 return error(format!("`{}` is {} already", old.name, old.root.display()));
             }
             let Some(parent) = root.parent() else { return error("a whole disk cannot be synced") };
-            let new = FolderConfig { name: name.to_string(), side: parent.join(".syncia").join(name), root };
-            daemon::prepare(&new, &pair.key)?;
-            println!("{} is synced with `{name}` on the other laptop, once it has a folder with this name.", new.root.display());
+            // A folder with files in it never becomes a copy, so nothing can go wrong by naming the wrong one.
+            let trial = (*what == "try").then(|| if setup::empty(&root) { Trial::Copy } else { Trial::Real });
+            // A new start after the trial: what was learned there is about a copy.
+            let beside = parent.join(".syncia");
+            let side = if trial.is_some() { beside.join(".trial").join(name) } else { beside.join(name) };
+            setup::apart_from_syncthing(&root, &beside, trial)?;
+            let new = FolderConfig { name: name.to_string(), side, root, trial };
+            daemon::prepare(&new, &pair.key()?)?;
+            let root = new.root.display();
+            match trial {
+                None => println!("{root} is synced with `{name}` on the other laptop, once it has a folder with this name."),
+                Some(Trial::Real) => println!("A trial: {root} is only read, and nothing in it is changed. On the other laptop: syncia try {name} <a new folder>"),
+                Some(Trial::Copy) => println!("A trial: {root} gets a copy of the folder that the other laptop names with: syncia try {name} <its folder>"),
+            }
             config.folders.push(new);
             config.save(&home)?;
             restart(&running()?)
@@ -144,6 +161,15 @@ fn command(args: &[&str]) -> io::Result<u8> {
                 return error("the file has changed since: `syncia status`");
             }
         }
+        ["old", what @ ("delete" | "more")] => {
+            let Some(space) = needs(running()?)?.space else { return error("the old versions do not take too much space") };
+            let ask = match (*what, space.until) {
+                ("more", _) => Ask::Allow(space.more),
+                (_, Some(day)) => Ask::DeleteOld(day),
+                _ => return error("all of them are from today, and those stay"),
+            };
+            needs(daemon::ask::<()>(&home, &ask)?)?
+        }
         ["stop"] => {
             needs(daemon::ask::<()>(&home, &Ask::Stop)?)?;
             config::alone(&home)?; // it has ended
@@ -169,48 +195,11 @@ fn restart(running: &Option<Status>) {
         println!("This counts after `syncia stop` and `syncia start`.")
     }
 }
-/// Files that only one laptop has are one question if there are several: a folder that was deleted, for example.
-fn questions(status: &Status) -> Vec<(&str, Vec<&Shown>)> {
-    let mut out = vec![];
-    for f in &status.folders {
-        let kind = |q: &Shown| if q.here.is_none() { 0 } else if q.there.is_none() { 1 } else { 2 };
-        for (k, single) in [(0, 3), (1, 3), (2, 20)] {
-            let all: Vec<_> = f.questions.iter().filter(|q| !q.answered && kind(q) == k).collect();
-            let size = if all.len() <= single { 1 } else { all.len() };
-            out.extend(all.chunks(size).map(|q| (f.name.as_str(), q.to_vec())))
-        }
-    }
-    out
-}
-/// The path of a file, or how many there are and in which folder.
-fn which(files: &[&Shown]) -> String {
-    let [first, rest @ ..] = files else { return String::new() };
-    if rest.is_empty() {
-        return first.path.clone();
-    }
-    let mut top = first.path.rsplit_once('/').map_or("", |x| x.0);
-    while !top.is_empty() && !rest.iter().all(|q| q.path.strip_prefix(top).is_some_and(|x| x.starts_with('/'))) {
-        top = top.rsplit_once('/').map_or("", |x| x.0)
-    }
-    format!("{} files{}{top}", files.len(), if top.is_empty() { "" } else { " in " })
-}
-fn code(status: &Status) -> u8 {
-    if status.folders.iter().any(|f| f.error.is_some()) {
-        1
-    } else if !questions(status).is_empty() {
-        13
-    } else if !status.connected {
-        12
-    } else if status.folders.iter().all(|f| f.done) {
-        0
-    } else {
-        11
-    }
-}
 fn show(status: &Status) -> u8 {
     let code = code(status);
     println!("{}", ["Safe to switch.", "Something is wrong."].get(code as usize).copied().unwrap_or(match code {
         11 => "Syncing.",
+        14 => "Only a trial: nothing is synced for real.",
         12 => "Not connected with the other laptop.",
         _ => "Waiting for you.",
     }));
@@ -227,6 +216,12 @@ fn show(status: &Status) -> u8 {
             }
         }
         println!("{line}");
+        if let Some(t) = &f.trial {
+            println!("    {}", say::trial(t, f.shared));
+            for path in &t.differ {
+                println!("    differs: {path}")
+            }
+        }
         for path in &f.denied {
             println!("    cannot be synced now: {path}")
         }
@@ -240,6 +235,9 @@ fn show(status: &Status) -> u8 {
         let lost: usize = q.iter().map(|q| q.lost).sum();
         let more = if lost == 0 { String::new() } else { format!(" ({lost} more in the history)") };
         println!("{:3}. {folder}: {}{more} {what}: syncia answer {} here|there", n + 1, which(&q), n + 1)
+    }
+    if let Some(s) = &status.space {
+        println!("{}\n    syncia old delete|more", say::space(s, |day| day.into()))
     }
     code
 }

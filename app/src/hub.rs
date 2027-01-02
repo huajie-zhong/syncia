@@ -115,7 +115,7 @@ impl<N: Net> Hub<N> {
             Some(at) => at + ANSWER,
             None => c.heard + self.silent(),
         });
-        let look = self.tries.map(|(since, n)| since + Duration::from_secs(TRIES.get(n).copied().unwrap_or((n - TRIES.len() + 3) as u64 * 60)));
+        let look = self.tries.map(|(since, n)| since + Duration::from_secs(TRIES.get(n).copied().unwrap_or_else(|| (n - TRIES.len() + 3) as u64 * 60)));
         [link, look].into_iter().flatten().min()
     }
     pub fn step(&mut self, now: Time, event: Option<In<N::Conn>>) {
@@ -290,9 +290,21 @@ impl<C: Conn> Open<C> {
 
 /// Messages about the connection itself, not about a folder.
 const NAMES: u16 = u16::MAX;
+/// What people call the laptop. An older Syncia has no folder with this number, and does not listen.
+const NAME: u16 = u16::MAX - 1;
 
+/// What a folder that goes with this one is called. The real folder of a trial goes only with the copy, and never with one
+/// that is synced for real.
+fn partner(name: &str) -> String {
+    match name.split_once('\n') {
+        Some((name, "real")) => format!("{name}\ncopy"),
+        Some((name, _)) => format!("{name}\nreal"),
+        None => name.into(),
+    }
+}
 /// Which folder of this laptop is which one of the other: they have the same name.
 pub struct Routes {
+    me: String,
     names: Vec<String>,
     current: Option<u32>,
     numbers: BTreeMap<u16, usize>,
@@ -300,30 +312,40 @@ pub struct Routes {
 pub enum Route {
     /// For the other laptop.
     Send { link: u32, folder: u16, bytes: Vec<u8> },
+    /// What the other laptop is called.
+    Name(String),
     Up(usize, u32),
     Down(usize),
     /// A message for this folder.
     Talk(usize, Vec<u8>),
 }
 impl Routes {
-    pub fn new(names: Vec<String>) -> Self {
-        Routes { names, current: None, numbers: BTreeMap::new() }
+    pub fn new(names: Vec<String>, me: String) -> Self {
+        Routes { me, names, current: None, numbers: BTreeMap::new() }
     }
     pub fn step(&mut self, event: LinkEvent) -> Vec<Route> {
         match event {
             LinkEvent::Up(link) => {
                 self.current = Some(link);
                 self.numbers.clear();
-                vec![Route::Send { link, folder: NAMES, bytes: postcard::to_stdvec(&self.names).unwrap_or_default() }]
+                vec![
+                    Route::Send { link, folder: NAME, bytes: self.me.clone().into() },
+                    Route::Send { link, folder: NAMES, bytes: postcard::to_stdvec(&self.names).unwrap_or_default() },
+                ]
             }
             LinkEvent::Down => {
                 self.current = None;
                 (0..self.names.len()).map(Route::Down).collect()
             }
             LinkEvent::Address(_) => vec![],
+            LinkEvent::Message(NAME, bytes) => {
+                let name: String = String::from_utf8_lossy(&bytes).chars().filter(|c| !c.is_control()).take(40).collect();
+                let name = name.trim();
+                (!name.is_empty()).then(|| Route::Name(name.into())).into_iter().collect()
+            }
             LinkEvent::Message(NAMES, bytes) => {
                 let (Ok(theirs), Some(link)) = (postcard::from_bytes::<Vec<String>>(&bytes), self.current) else { return vec![] };
-                self.numbers = theirs.iter().enumerate().filter_map(|(there, name)| Some((there as u16, self.names.iter().position(|n| n == name)?))).collect();
+                self.numbers = theirs.iter().enumerate().filter_map(|(there, name)| Some((there as u16, self.names.iter().position(|n| *n == partner(name))?))).collect();
                 self.numbers.values().map(|here| Route::Up(*here, link)).collect()
             }
             LinkEvent::Message(there, bytes) => self.numbers.get(&there).map(|here| Route::Talk(*here, bytes)).into_iter().collect(),

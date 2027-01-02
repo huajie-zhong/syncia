@@ -1,0 +1,1 @@
+(windows:(true,true),steps:[(4294967295,Save(l:0,p:"r/a",how:New)),(4294967295,Git(l:0,what:Init,slow:false)),(4294967295,Git(l:0,what:Commit(all:true),slow:false)),(4294967295,Save(l:0,p:"r/d/c",how:New)),(0,List(l:0,what:"/r/d")),(0,Save(l:0,p:"r/a",how:Over))],seed:0,trial:false)

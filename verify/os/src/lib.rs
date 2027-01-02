@@ -33,7 +33,7 @@ pub mod windows_sys {
         pub use windows_sys::Win32::Foundation;
         pub mod Storage { pub mod FileSystem { pub use crate::win::{GetFileInformationByHandleEx, GetFinalPathNameByHandleW, MoveFileExW, ReadDirectoryChangesW}; pub use windows_sys::Win32::Storage::FileSystem::*; } }
         pub mod System {
-            pub mod Threading { pub use crate::win::{CreateEventW, SetEvent, WaitForSingleObject}; pub use windows_sys::Win32::System::Threading::INFINITE; }
+            pub mod Threading { pub use crate::win::{CreateEventW, ResetEvent, SetEvent, WaitForSingleObject}; pub use windows_sys::Win32::System::Threading::INFINITE; }
             pub mod IO { pub use crate::win::{CancelIoEx, GetOverlappedResult}; pub use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED}; }
         }
     }
@@ -46,3 +46,5 @@ pub fn boot() -> std::io::Result<Vec<u8>> { kernel::call("boot", |c, _| Ok(c.boo
 pub fn random(bytes: &mut [u8]) -> std::io::Result<()> { for b in bytes { *b = kernel::random() as u8 } Ok(()) }
 /// The other thread of the program: `turn` after every `wait`, until it says no.
 pub fn background(_wait: impl FnMut() + 'static, turn: impl FnMut() -> bool + 'static) -> std::io::Result<()> { kernel::background(turn); Ok(()) }
+/// The commands of git that run now.
+pub fn git_commands(_: &std::path::Path) -> Vec<u32> { kernel::call("git_commands", |c, _| Ok(c.commands.clone())).unwrap_or_default() }

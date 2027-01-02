@@ -73,12 +73,12 @@ pub unsafe fn GetFinalPathNameByHandleW(h: HANDLE, out: *mut u16, len: u32, _: u
 pub unsafe fn MoveFileExW(from: *const u16, to: *const u16, _: u32) -> BOOL {
     let read = |at: *const u16| { let mut n = 0; while *at.add(n) != 0 { n += 1 } crate::standard::plain(std::path::Path::new(&String::from_utf16_lossy(std::slice::from_raw_parts(at, n)))) };
     let (from, to) = (read(from), read(to));
-    ok(call("rename", |c, now| { c.rename_paths(&from, &to, false, now) }))
+    ok(call("rename", |c, now| { if *crate::SYNCS { println!("        rename {:?} to {:?}", String::from_utf8_lossy(&from), String::from_utf8_lossy(&to)) } c.rename_paths(&from, &to, false, now) }))
 }
 /// # Safety
 /// None is needed.
 pub unsafe fn NtFlushBuffersFileEx(h: HANDLE, _: u32, _: *const c_void, _: u32, _: *mut IO_STATUS_BLOCK) -> NTSTATUS {
-    if call("sync", |c, _| { let n = c.open.get(&id(h)).ok_or(Code::Broken)?.node; c.flush(n, false); Ok(()) }).is_ok() { 0 } else { -1 }
+    if call("sync", |c, now| { let n = c.open.get(&id(h)).ok_or(Code::Broken)?.node; if *crate::SYNCS { println!("        sync {:?}", c.path(n).map(|p| String::from_utf8_lossy(&p).into_owned())) } c.flush(n, false, now); Ok(()) }).is_ok() { 0 } else { -1 }
 }
 
 /// # Safety
@@ -145,6 +145,7 @@ fn encode(all: &[Report]) -> Vec<u32> {
 pub unsafe fn CreateEventW(_: *const c_void, _: BOOL, _: BOOL, _: *const u16) -> HANDLE { handle() as usize as HANDLE }
 /// # Safety
 /// None is needed.
+pub unsafe fn ResetEvent(_: HANDLE) -> BOOL { 1 }
 pub unsafe fn SetEvent(_: HANDLE) -> BOOL { kernel::wake(me()); 1 }
 /// # Safety
 /// None is needed.

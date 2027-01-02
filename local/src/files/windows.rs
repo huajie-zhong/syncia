@@ -296,8 +296,9 @@ fn rename(from: &Path, to: &Path) -> Result<bool> {
 fn no_folder() -> Error {
     Error::new("a file has the name of a folder")
 }
+/// No branch can have a name with two dots.
 fn new_name(path: &[u8]) -> Vec<u8> {
-    [path, b".new"].concat()
+    [path, b"..new"].concat()
 }
 fn busy(e: Error) -> Result<Renamed> {
     if e.one_file { Ok(Renamed::Busy) } else { Err(e) }
@@ -525,6 +526,10 @@ impl Tree {
 
     /// Every ordinary file below `path` that is not ignored, in no order. Folders that `skip` names are left out.
     pub fn list(&mut self, path: &[u8], skip: impl Fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>> {
+        self.list_all(path, skip, ignored)
+    }
+    /// The same, and `not` says which names are left out.
+    pub fn list_all(&mut self, path: &[u8], skip: impl Fn(&[u8]) -> bool, not: fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>> {
         let mut out = vec![];
         if !path.is_empty() {
             match self.disk.entry(path, FILE_READ_ATTRIBUTES, SHARE_ALL) {
@@ -551,7 +556,7 @@ impl Tree {
             for entry in entries {
                 let entry = entry?;
                 let (name, kind) = (entry.file_name(), entry.file_type()?);
-                let Some(name) = name.to_str().filter(|n| possible(n.as_bytes()) && !ignored(n.as_bytes())) else { continue };
+                let Some(name) = name.to_str().filter(|n| possible(n.as_bytes()) && !not(n.as_bytes())) else { continue };
                 let full = if path.is_empty() { name.as_bytes().to_vec() } else { [&path[..], b"/", name.as_bytes()].concat() };
                 if kind.is_dir() {
                     if !skip(&full) {

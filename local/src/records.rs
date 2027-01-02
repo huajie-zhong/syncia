@@ -1,7 +1,7 @@
 //! The database: SQLite with a write-ahead log. Commits are not flushed; a power cut takes the newest ones, never one
 //! in the middle. The queries name their indexes, or SQLite reads the whole log once it is long.
 use crate::{os, Error, Result};
-use rusqlite::{config::DbConfig, params, Connection, OptionalExtension, Row as Found};
+use rusqlite::{config::DbConfig, ffi, params, Connection, ErrorCode, OptionalExtension, Row as Found};
 use std::path::Path as File;
 use syncia_core::{Change, Hash, Head, Id, Keep, LogOp, Past, Path, Row, Seen, Sig, Version};
 
@@ -26,22 +26,49 @@ const PAST: &str = "SELECT path, hash, id FROM log WHERE path IS NOT NULL";
 pub struct Records(Connection);
 
 /// SQLite would move its log into the database by itself after some commits and when it is closed.
-fn start(db: &Connection) -> Result<()> {
+fn start(db: &Connection) -> rusqlite::Result<()> {
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.pragma_update(None, "wal_autocheckpoint", 0)?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     Ok(())
 }
+/// The version, or `None` if it is broken. Everything is read only if it was not closed: that is so after any error too.
+fn trusted(db: &Connection) -> rusqlite::Result<Option<u32>> {
+    start(db)?;
+    db.pragma_update(None, "synchronous", "NORMAL")?;
+    let version = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version == 1 && db.prepare("SELECT 1 FROM meta WHERE name = 'running'")?.exists([])? {
+        let found: String = db.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+        if found.contains("get the page") || found.contains("failed to get") {
+            return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_IOERR), Some(found))); // the disk's fault
+        }
+        return Ok((found == "ok").then_some(1));
+    }
+    Ok(Some(version))
+}
+fn broken(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
+}
 impl Records {
-    /// `None`: there is no database yet, or it was never finished.
+    /// `None`: there is no database yet, or it was never finished, or it is broken. Then nothing in it can be trusted,
+    /// and without it both laptops compare their files.
     pub fn open(at: &File) -> Result<Option<Self>> {
         if !os::fs::exists(at)? {
             return Ok(None);
         }
         let db = os::database(at)?;
-        start(&db)?;
-        db.pragma_update(None, "synchronous", "NORMAL")?;
-        match db.pragma_query_value(None, "user_version", |r| r.get(0))? {
+        let version = match trusted(&db) {
+            Err(e) if broken(&e) => None,
+            r => r?,
+        };
+        let Some(version) = version else {
+            drop(db);
+            // Kept, because it should not have happened. The log goes with it if there is one.
+            os::fs::rename(at, at.with_extension("broken"))?;
+            let _ = os::fs::rename(at.with_extension("db-wal"), at.with_extension("broken-wal"));
+            return Ok(None);
+        };
+        match version {
             0 => Ok(None),
             1 => Ok(Some(Records(db))),
             n => Err(Error::new(format!("database: version {n} is newer than this program"))),
@@ -64,6 +91,12 @@ impl Records {
     pub fn set_meta(&self, name: &str, value: &[u8]) -> Result<()> {
         self.0.prepare_cached("REPLACE INTO meta VALUES (?, ?)")?.execute(params![name, value])?;
         Ok(())
+    }
+    /// All names that begin like this.
+    pub fn metas(&self, start: &str) -> Result<Vec<String>> {
+        let mut s = self.0.prepare_cached("SELECT name FROM meta WHERE substr(name, 1, length(?1)) = ?1")?;
+        let rows = s.query_map([start], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
     pub fn forget_meta(&self, name: &str) -> Result<()> {
         self.0.execute("DELETE FROM meta WHERE name = ?", [name])?;
@@ -117,6 +150,15 @@ impl Records {
         let rows = s.query_map([[dir, b"/"].concat(), [dir, b"0"].concat()], |r| path(r, 0))?; // '0' comes right after '/'
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+    /// Of all files: when each was saved, by the system's own clock, its size and its path.
+    pub fn each_time(&self, mut tell: impl FnMut(i64, u64, &[u8])) -> Result<()> {
+        let mut s = self.0.prepare_cached("SELECT modified, size, path FROM files WHERE hash IS NOT NULL AND modified IS NOT NULL")?;
+        let mut rows = s.query([])?;
+        while let Some(r) = rows.next()? {
+            tell(r.get(0)?, r.get::<_, i64>(1)? as u64, r.get_ref(2)?.as_blob().map_err(rusqlite::Error::from)?)
+        }
+        Ok(())
+    }
     pub fn open_rows(&self) -> Result<Vec<(Path, Row)>> {
         self.files("WHERE open ORDER BY path", [])
     }
@@ -147,8 +189,8 @@ impl Records {
         Ok(s.query_row([], |r| r.get(0).map(id)).optional()?)
     }
 
-    /// As if there had never been such files. The next round compares everything if `whole`.
-    pub fn forget(&mut self, hidden: impl Fn(&[u8]) -> bool, whole: bool, rules: &[u8]) -> Result<()> {
+    /// As if there had never been such files, or only these rows. The next round compares everything if `whole`.
+    pub fn forget(&mut self, hidden: impl Fn(&[u8]) -> bool, instead: &[(Path, Row)], whole: bool, rules: &[u8]) -> Result<()> {
         let mut head = self.head()?;
         let t = self.0.transaction()?;
         for table in ["files", "log"] {
@@ -157,6 +199,9 @@ impl Records {
                 t.execute(&format!("DELETE FROM {table} WHERE path = ?"), [path])?;
             }
         }
+        for (path, row) in instead {
+            write(&t, path, row)?
+        }
         if whole {
             (head.point, head.offer) = (None, None);
             t.execute("REPLACE INTO meta VALUES ('head', ?)", [postcard::to_stdvec(&head)?])?;
@@ -164,6 +209,15 @@ impl Records {
         t.execute("REPLACE INTO meta VALUES ('rules', ?)", [rules])?;
         t.commit()?;
         self.flush()
+    }
+    pub fn put(&mut self, path: &Path, row: &Row) -> Result<()> {
+        write(&self.0, path, row)
+    }
+    /// Of every file, and of every past version.
+    pub fn all_paths(&self) -> Result<Vec<Vec<u8>>> {
+        let mut s = self.0.prepare("SELECT path FROM files UNION SELECT path FROM log WHERE path IS NOT NULL")?;
+        let rows = s.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     pub fn commit(&mut self, change: Change) -> Result<()> {
         let head = postcard::to_stdvec(&change.head)?;

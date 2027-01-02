@@ -15,6 +15,8 @@ ntfs = []
 sim-os = { path = "../os" }
 syncia-core = { path = "../../core", features = ["serde"] }
 blake3 = "1"
+flate2 = "1"
+sha1_smol = "1"
 libc = "0.2"
 postcard = { version = "1", features = ["use-std"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
