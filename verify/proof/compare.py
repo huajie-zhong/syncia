@@ -43,7 +43,8 @@ def check(line):
         return kind+' '+word,([] if rules.may_answer(x,o) else ['not my offer'])+differs(b,rules.answer(x,o,q))
     # The sender decided from what the receiver said at the start; what was saved there since is a later step. Only a put looks at the file itself.
     y=a if word=='put' or boot or l=='0' or e is None else a.w(file=e.file,card=e.card,ask=e.ask); best=None
-    for w in [word]+(['new'] if word=='same' else []):
+    # Before the program started again somebody may have saved or deleted the file: two steps that are rules too, in one commit.
+    for y,w in [(y,w) for y in [y]+([rules.save(y,o.file),rules.delete(y)] if boot==1 and word=='put' else []) for w in [word]+(['new'] if word=='same' else [])]:
         for name,when,r in rules.receives(o,y,w,n,q):
             d=differs(b,r,['file'] if word!='put' or name!='landing' else ['file'])+([] if when and (w!='new' or shared=='1') else ['when'])
             if best is None or len(d)<len(best[1]): best=(name,d)

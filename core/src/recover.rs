@@ -61,7 +61,6 @@ impl Engine {
         // Named in a question, and the other laptop may lose it too. Before the question is recorded: a file with an open
         // question is not looked at again after another power cut. Not through the slot of a new file: if the power went
         // now, the next repair would put it in place.
-        let mut copied = false;
         for (i, item) in pack.iter().flat_map(|p| p.items.iter().enumerate()).filter(|_| !planted("unkept")) {
             let (no, all) = pack.as_ref().map(|p| (p.no, p.items.len())).unwrap();
             let slot = Slot::new(no, i, item);
@@ -70,11 +69,10 @@ impl Engine {
                     let copy = At::Old(no, (2 * all + i) as u32);
                     env.write(&copy, new)?;
                     env.keep(&copy, Some(&item.path))?;
-                    copied = true
                 }
             }
         }
-        if copied {
+        if !named.is_empty() && !planted("unkept") {
             self.flush_all(env, None)?
         }
         self.flush_all(env, Some(draft))?;

@@ -136,14 +136,19 @@ impl World {
         let new: Vec<u8> = self.l[y].packs.iter().flat_map(|p| p.0.items.iter().filter(|i| i.path == path(0)).filter_map(|i| i.version())).map(|h| text(Some(h))).collect();
         for c in new { self.is.insert(c, Is::Owed); } let mut w = self.plain(); w.is.clear(); w
     }
-    /// After a repair: what a batch brought is not taken for a change that somebody made here, and this laptop has each version of it that a question names: the other one may lose its own in a power cut a moment later.
+    /// After a repair, also one that was interrupted: what a batch brought is not taken for a change that somebody made here, and this laptop has each version of it that a question names: the other one may lose its own in a power cut a moment later.
     fn took(&self, v: &World, y: usize) -> Result<(), String> {
         let (was, now) = (&self.l[y], &v.l[y]); let Some(row) = now.db.last().map(|d| d.row(&path(0))) else { return Ok(()) };
-        if self.engine[y].is_some() || v.engine[y].is_none() { return Ok(()) }
+        if self.engine[y].is_some() { return Ok(()) } let over = v.engine[y].is_some();
         for (p, _) in &was.packs { for i in p.items.iter().filter(|i| i.path == path(0) && !i.refused) {
-            let new = i.version();
-            if let Some(h) = new.filter(|h| row.lost.contains(h)) { if !now.files.values().any(|f| f.c == text(Some(h)) && !f.bad) { return Err("a question names a version that this laptop does not have".into()) } }
-            if !was.db.last().unwrap().points().any(|x| x == p.id) && !now.db.last().unwrap().points().any(|x| x == p.id) && self.row(y).here() != new && row.here() == new && v.live(y) == text(new) && row.agreed != Some(new) && row.card.is_none() && !row.doubt { return Err("what a batch brought counts as a change that was made here".into()) }
+            let new = i.version(); let old = was.db.last().unwrap(); let has = |d: &MemDb| d.points().any(|x| x == p.id); let recorded = has(now.db.last().unwrap());
+            // Given up before: whoever replaced or deleted it since then wanted that.
+            let open = p.no > old.head.released || !old.row(&path(0)).lost.iter().any(|h| new == Some(*h));
+            // Interrupted, and with an open question the next repair does not look at it again.
+            if let Some(h) = new.filter(|h| (over || recorded && (row.card.is_some() || row.agreed != Some(new))) && open && row.lost.contains(h) && self.row(y).here() != Some(*h)) { if !now.files.values().any(|f| f.c == text(Some(h)) && !f.bad) { return Err("a question names a version that this laptop does not have".into()) } }
+            // Somebody may also have saved the very same while the new file still waited, or is in history. And whoever deletes what was named wants it gone.
+            let landed = self.live(y) != text(new) || !was.files.iter().any(|(a, f)| *a != live() && f.c == text(new));
+            if landed && p.no > old.head.released && !has(old) && !recorded && self.row(y).here() != new && row.here() == new && row.agreed != Some(new) && row.card.is_none() && !row.doubt { return Err("what a batch brought counts as a change that was made here".into()) }
         } }
         Ok(())
     }
@@ -245,15 +250,15 @@ fn lands(bug: &'static str, threads: usize, elsewhere: bool) -> (u64, u64, BTree
         let outs: Vec<(Vec<(usize, u128, World)>, u64, Vec<(String, String)>, Option<String>)> = std::thread::scope(|s| (0..threads).map(|_| { let (now, seen, next) = (&now, &seen, &next); s.spawn(move || {
             syncia_core::plant(bug); let (mut new, mut tried, mut bad) = (vec![], 0, None); let mut mine: HashSet<u128> = HashSet::default();
             let mut seen_in = |v: World, y: usize, new: &mut Vec<(usize, u128, World)>| { let v = v.plain_but(y); let k = v.key(); if !seen.contains(&k) && mine.insert(k) { new.push((y, k, v)) } };
-            while let Some((y, w)) = now.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { let y = *y; let mut out = vec![]; let mut faults = faults; if w.tired > 0 { faults.stop = [false; 2] } let faults = faults;
+            while let Some((y, w)) = now.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { let y = *y; let (mut out, mut odd) = (vec![], None::<String>); let mut faults = faults; if w.tired > 0 { faults.stop = [false; 2] } let faults = faults;
                 let hold = |v: World| -> Vec<World> { if !open || v.live(y) == 0 { return vec![v] } [None, Some(0), Some(1)].into_iter().map(|h| { let mut v = v.clone(); v.l[y].held = h.map(|h| (live(), h)); v }).collect() };
-                if w.engine[y].is_none() { for v in w.all_live(y).into_iter().flat_map(hold) { v.run(Step::Start(y), faults, "", &mut out) } }
+                if w.engine[y].is_none() { for v in w.all_live(y).into_iter().flat_map(hold) { let n = out.len(); v.run(Step::Start(y), faults, "", &mut out); for (_, x) in &out[n..] { if let Err(why) = v.took(x, y) { odd.get_or_insert(format!("{why}\nfrom {}\n  to {}\nthat is", v.line(), x.line())); } } } }
                 else if !w.wire[y].is_empty() { for v in [w.clone()].into_iter().chain(if elsewhere { vec![] } else { w.all_live(y) }).flat_map(hold) { v.run(Step::Deliver(y), faults, "", &mut out) } }
                 else {
                     for v in [w.clone()].into_iter().chain(w.all_live(y)).flat_map(hold) { v.run(Step::Begin(y), faults, "", &mut out) }
                     w.run(Step::Tidy(y), faults, "", &mut out); if faults.stop[y] { out.push(("stop".into(), w.clone().stop(y))) } let mut cuts = vec![]; if faults.cut[y] { w.clone().cut(y, faults.damage, &mut cuts) } out.extend(cuts.into_iter().map(|w| ("cut".into(), w)))
                 }
-                for (what, mut v) in out { tried += 1; v.l[y].held = None; if let Err(why) = w.took(&v, y) { bad.get_or_insert_with(|| { let mut t = vec![format!("{what}: {}", v.line())]; let mut k = w.key(); while let Some((p, l)) = FROM.lock().unwrap().get(&k).cloned() { t.push(l); k = p } t.reverse(); format!("{why}\n{}\n", t.join("\n")) }); } if v.engine[y].is_none() || !v.wire[1 - y].is_empty() { v.hang_up() } v.is.clear(); v.made.clear(); v.shaken = false; v.left = 1; v.hands = 1;
+                for (what, mut v) in out { tried += 1; v.l[y].held = None; if let Some(why) = odd.take() { bad.get_or_insert_with(|| { let mut t = vec![format!("{what}: {}", v.line())]; let mut k = w.key(); while let Some((p, l)) = FROM.lock().unwrap().get(&k).cloned() { t.push(l); k = p } t.reverse(); format!("{why}\n{}\n", t.join("\n")) }); } if v.engine[y].is_none() || !v.wire[1 - y].is_empty() { v.hang_up() } v.is.clear(); v.made.clear(); v.shaken = false; v.left = 1; v.hands = 1;
                     // The program does not end again before all that it did before is on the disk: the list of what a power cut can take would never end.
                     v.tired = (v.l[y].db.len() > 1 || !v.l[y].log.is_empty()) as u8 & (v.engine[y].is_none() as u8 | w.tired); if let Err(why) = v.sound() { bad.get_or_insert(format!("{why}\n   {}\n   {}", w.line(), v.line())); } 
                     // Of the versions that a question must name one is enough here: the core asks whether there is one, and adds one.

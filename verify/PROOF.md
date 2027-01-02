@@ -1,6 +1,6 @@
 # What is proved, what it rests on, and what is left out
 
-Written on 31 December 2026 for somebody who wants to check this and knows nothing else about it. Please try to break it: the last section says where that is most likely to work.
+Written on 31 December 2026, extended on 2 January 2027, for somebody who wants to check this and knows nothing else about it. Please try to break it: the last section says where that is most likely to work.
 
 Syncia keeps a folder on two laptops the same. `core/` decides what is copied, deleted or asked, `local/` reads and writes files for it, `app/` is the program around both.
 
@@ -20,7 +20,7 @@ Syncia keeps a folder on two laptops the same. `core/` decides what is copied, d
 
 **The two promises exactly.** (1) A file is only replaced or removed if the new text was made from it, or a person deleted it, decided against it, or did either with something made from it. Otherwise it stays, or there is a question. (2) A file is not put where there is none if it stands for a text whose deletion the receiver knows, unless somebody made it again or a person decided for it.
 
-**The invariant of link 2** is `World::sound` in `any.rs`: what is true of each pair of records before and after every step. It is checked after every step of every part.
+**The invariant of link 2** is `World::sound` in `any.rs`: what is true of each pair of records before and after every step. It is checked after every step of every part. `World::took` adds two claims about each repair after a power cut: this laptop has every version of the batch that a question names, and what the batch brought never counts as a change that somebody made here.
 
 | Part (`verify any …`) | Starts from | Cases |
 |---|---|---|
@@ -31,6 +31,8 @@ Syncia keeps a folder on two laptops the same. `core/` decides what is copied, d
 | `edits`, `decisions` | a save, or a person's answer, between any two messages, also while a batch waits for its answer | 9,107 pairs |
 | `others`, `both` | any number of other files in the same messages; `both`: with a save in the middle | 9,107 and 25 pairs |
 | `lands` | a batch is put in place, and power cuts, ends of the program and saves come between any two steps, any number of times | 556,882 states |
+| `lands` with `OPEN=1` | the same with power cuts only, and during each step a program may hold the file open, so that it cannot be replaced or moved | @OPEN@ |
+| `lands` with `AMONG=1` | the same with power cuts only, and one more file in the batch, before or after this one, which is put in place, in use or refused | @AMONG@ |
 | `elsewhere` | the same for a batch about another file, power cuts only (`NOSTOP=1`) | 302,963 states |
 
 ## Assumptions about the world
@@ -81,7 +83,8 @@ Trusted tools: Z3, Verus, the Rust compiler, SQLite, and about 150 lines of Pyth
 **Searched, and nothing found, but not proved**
 - a save in the very moment in which a received file is put in place (`NOSTOP=1 DURING=1 SECS=600 verify any lands`: ends as "not finished")
 - damaged files while a batch is put in place (`DAMAGE=1`, the same)
-- a program that holds the file open (`OPEN=0 … verify closed`: proved for some combinations only, see `README.md`)
+- a program that opens or closes the file within one step, or saves into it while a batch is put in place (`OPEN=0 … verify closed`: proved for some combinations only, see `README.md`)
+- Git repositories. To the core a whole checkout is one file, and that much is proved. How `local/src/git` puts it in place, with git's own locks, is not: `whole commits` puts every fault before every call of eight small stories, 532,000 cases, and `whole repos` and `trees` are random
 - two files that depend on each other: a rename, a folder in the place of a file, names that differ only in case (`whole/`)
 - the program ends while a batch about another file is put in place
 
@@ -106,6 +109,7 @@ Trusted tools: Z3, Verus, the Rust compiler, SQLite, and about 150 lines of Pyth
 3. Each part of `any.rs` was compared with the steps of random runs (`follow`): 97% of the kinds of steps in a sample were in it. The other 3% are why the random runs stay.
 4. `sound` checks that everything the core sends is in the list of batches that the proof starts from (`offers`).
 5. This list was compared with the code once more on 31 December. **That found two kinds of cases which the proof had left out:** a laptop put back to a checkpoint that the other one still knows, and a person's answer in the middle of a sync. Both are in now, and the core needed no change. So there may be others.
+6. On 2 January the core had changed after a random search found three mistakes with files in use and interrupted batches. Put back in, two of them were **not** noticed by this proof, as no file was ever in use in it. `OPEN` and `AMONG` close that. They found two more mistakes, both after power cuts in a row, and both are fixed.
 
 **Where I would look first:** the starting pairs (`FITS`, `rows`, `offers` in `any.rs`), the "reading" rows in the second table, whether `compare.py` is too generous (it allows more questions, more notes and fewer checkpoints than a rule says), and `flushed-twice` on a real SSD.
 
