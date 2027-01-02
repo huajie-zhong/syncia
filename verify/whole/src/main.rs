@@ -5,6 +5,7 @@
 //! `whole every`: small stories with one fault, at every single call.
 //! `whole others [SECONDS]`: the same stories, and at every single call a person, a program or the network does something.
 //! `whole twice SECONDS SEED`: a second fault soon after each of those of `every`, in random order.
+//! `whole commits I/N SECONDS`: small stories with a repository, and one fault at every single call: part I of N, each in an order that mixes them.
 //! `whole find SECONDS`: until the first one, first at random, then part of `every` for five times as long.
 //! `whole cases`: all kept ones. `whole case FILE`: one, step by step; with TALK=1 also the messages, with CALLS=1 every call.
 #[path = "../../../app/src/hub.rs"]
@@ -35,7 +36,12 @@ fn main() {
         ["others", part, tick] => { let (i, of) = part.split_once('/').unwrap(); every(true, u64::MAX, u32::MAX, (i.parse().unwrap(), of.parse().unwrap()), tick.parse().unwrap()) }
         ["others", seconds] => every(true, seconds.parse().unwrap(), u32::MAX, (0, 1), 0),
         // The same with repositories: each fault before each call.
-        ["commits", part, seconds] => { let (i, of) = part.split_once('/').unwrap(); let (seconds, i, of) = (seconds.parse::<u64>().unwrap(), i.parse::<u64>().unwrap(), of.parse::<u64>().unwrap()); let cases: Vec<world::Case> = std::thread::scope(|s| search::repo_stories().into_iter().map(|one| s.spawn(|| search::every_of(vec![one], false, 0).0)).collect::<Vec<_>>().into_iter().flat_map(|h| h.join().unwrap()).collect()); let len = cases.len() as u64; println!("{len} cases"); let start = Instant::now(); all("commits", u32::MAX, |n| { let n = i + n * of; (n < len && start.elapsed().as_secs() < seconds).then(|| cases[(n * 7919 % len) as usize].clone()) }) }
+        ["commits", part, seconds] => {
+            let [i, of, seconds] = [part.split_once('/').unwrap().0, part.split_once('/').unwrap().1, seconds].map(|x| x.parse::<u64>().unwrap());
+            let cases: Vec<world::Case> = std::thread::scope(|s| search::repo_stories().into_iter().map(|one| s.spawn(|| search::every_of(vec![one], false, 0).0)).collect::<Vec<_>>().into_iter().flat_map(|h| h.join().unwrap()).collect());
+            let (len, start) = (cases.len() as u64, Instant::now()); println!("{len} cases");
+            all("commits", u32::MAX, |n| { let n = i + n * of; (n < len && start.elapsed().as_secs() < seconds).then(|| cases[(n * 7919 % len) as usize].clone()) })
+        }
         ["alike", seconds, seed] => alike(seconds.parse().unwrap(), seed.parse().unwrap()),
         ["twice", seconds, seed] => twice(seconds.parse().unwrap(), seed.parse().unwrap()),
         ["random", seconds] => random(seconds.parse().unwrap(), 0, u32::MAX),
@@ -51,7 +57,7 @@ fn main() {
             (bad > 0) as i32
         }
         ["case", file] => { let case = read(file.as_ref()); println!("{:?}", case.windows.map(|w| if w { "Windows" } else { "Linux" })); match world::run(&case, true) { Ok(o) => { println!("ok: {} calls, {} s", o.calls, o.seconds); 0 } Err(e) => { println!("{e}"); 1 } } }
-        _ => { println!("random SECONDS [SEED] | every | others [SECONDS] | twice SECONDS SEED | find SECONDS | cases | case FILE"); 2 }
+        _ => { println!("random SECONDS [SEED] | every | commits I/N SECONDS | others [SECONDS] | twice SECONDS SEED | find SECONDS | cases | case FILE"); 2 }
     };
     std::process::exit(bad)
 }

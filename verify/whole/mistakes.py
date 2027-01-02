@@ -77,6 +77,8 @@ ALL = [
     ("today-measured-once", "planted: Syncia does not see how much the old versions take", [(HISTORY, "_ if name == now => out.today = bytes(&at),\n                Some(&n) => drop(measured.insert(name, n)),", "Some(&n) => drop(measured.insert(name, n)),")]),
     ("named-but-dropped", "simulator, long run on GitHub", [("core/src/recover.rs", '!planted("unkept")', "false")]),
     # Repositories. Their names begin with `git-`, and they are searched for with `repos`.
+    ("git-lock-not-flushed", "`commits`: a power cut empties our lock, and the repository never syncs again", [(LANDING, "        if written {\n", "        if false && written {\n"), (LANDING, "l == MINE || l == [0; MINE.len()]", "l == MINE")]),
+    ("git-run-before-not-flushed", "`commits`: the program ends, and a power cut soon after empties HEAD", [(LANDING, ".for_each(|p| self.root.also(p));", ".for_each(|_| ());")]),
     ("git-not-waited-for", "planted: `git commit` read the old index, and writes it after Syncia put the new one in place", [(LANDING, "        if landed {\n            wait_for_git(&self.path_of(dir))\n        }\n", "")]),
     ("git-not-compared", "planted: what a person did since the last look is overwritten", [(LANDING, "if self.repos.get(dir).is_none_or(|r| r.bytes != was || r.trouble.is_some()) {", "let _ = was;\n            if false {")]),
     ("git-lost-tip", "planted: commits that no branch has any more are not kept", [(LANDING, "                self.save_tip(dir, name, id)?\n            }\n        }\n        // First out", "            }\n        }\n        // First out")]),

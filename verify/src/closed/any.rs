@@ -123,6 +123,30 @@ impl World {
         while let Some((Op::Put(a, _) | Op::Remove(a), _)) = x.log.last() { if *a != live() { break } x.log.pop(); }
         if !x.log.iter().any(|(op, _)| matches!(op, Op::Move(a, _) if *a == live())) { x.safe.remove(&live()); }
     }
+    /// The batch that is under way to `y` has one more file, before this one or after it.
+    fn with_another(&mut self, y: usize, first: bool) {
+        let path = others()[!first as usize].clone();
+        for m in &mut self.wire[y] { if let Msg::Offer(b) = m {
+            let (at, n) = if first { (0, 0) } else { (b.offer.puts.len(), b.items.len()) }; let new = Some(hash(OTHER));
+            b.offer.puts.insert(at, Put { path: path.clone(), base: None, new }); b.items.insert(n, Item { path: path.clone(), base: None, new: Some(Blob(OTHER)) });
+        } }
+    }
+    /// A copy in history of what a batch brings is kept apart from others: `took` asks for it.
+    fn plain_but(mut self, y: usize) -> Self {
+        let new: Vec<u8> = self.l[y].packs.iter().flat_map(|p| p.0.items.iter().filter(|i| i.path == path(0)).filter_map(|i| i.version())).map(|h| text(Some(h))).collect();
+        for c in new { self.is.insert(c, Is::Owed); } let mut w = self.plain(); w.is.clear(); w
+    }
+    /// After a repair: what a batch brought is not taken for a change that somebody made here, and this laptop has each version of it that a question names: the other one may lose its own in a power cut a moment later.
+    fn took(&self, v: &World, y: usize) -> Result<(), String> {
+        let (was, now) = (&self.l[y], &v.l[y]); let Some(row) = now.db.last().map(|d| d.row(&path(0))) else { return Ok(()) };
+        if self.engine[y].is_some() || v.engine[y].is_none() { return Ok(()) }
+        for (p, _) in &was.packs { for i in p.items.iter().filter(|i| i.path == path(0) && !i.refused) {
+            let new = i.version();
+            if let Some(h) = new.filter(|h| row.lost.contains(h)) { if !now.files.values().any(|f| f.c == text(Some(h)) && !f.bad) { return Err("a question names a version that this laptop does not have".into()) } }
+            if !was.db.last().unwrap().points().any(|x| x == p.id) && !now.db.last().unwrap().points().any(|x| x == p.id) && self.row(y).here() != new && row.here() == new && v.live(y) == text(new) && row.agreed != Some(new) && row.card.is_none() && !row.doubt { return Err("what a batch brought counts as a change that was made here".into()) }
+        } }
+        Ok(())
+    }
     fn step_calm(&mut self, s: Step) { let mut r = Run { script: vec![], at: Cell::new(0), sizes: RefCell::new(vec![]), may: May::default(), others: Cell::new(0), exits: vec![], dirty: false, calls: 0 }; self.step(&s, &mut r) }
     /// Until `x` has read the answer.
     fn first_answer(self, x: usize, tried: &mut u64) -> Result<(), String> {
@@ -184,11 +208,13 @@ fn starts(bug: &'static str, _: usize) -> (u64, u64, BTreeSet<String>, Option<St
     }; if lost_ { lost(1, &mut one) } else { rows(1, &mut |_| true, &mut one) } } }
     (pairs, tried, follow::take().0.into_iter().map(|x| x.0).collect(), bad)
 }
+/// With `TRACE`: the state that each one came from first.
+static FROM: std::sync::Mutex<BTreeMap<u128, (u128, String)>> = std::sync::Mutex::new(BTreeMap::new());
 /// A batch with the file arrives at `y`, and anything goes wrong on `y`, in any order and any number of times: the program ends, the
 /// power goes, files are damaged, somebody saves. Then all is quiet for one synchronization.
 fn lands(bug: &'static str, threads: usize, elsewhere: bool) -> (u64, u64, BTreeSet<String>, Option<String>) {
-    let faults = May { follow: true, each: 1, stop: [std::env::var("NOSTOP").is_err(); 2], cut: [std::env::var("NOCUT").is_err(); 2], damage: std::env::var("DAMAGE").is_ok(), save: [std::env::var("DURING").is_ok(); 2], during: std::env::var("DURING").is_ok(), ..May::default() };
-    let calm = May { follow: true, each: 0, ..May::default() }; let secs = std::env::var("SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(u64::MAX); let start = std::time::Instant::now();
+    let faults = May { follow: true, each: 1, stop: [std::env::var("NOSTOP").is_err(); 2], cut: [std::env::var("NOCUT").is_err(); 2], damage: std::env::var("DAMAGE").is_ok(), save: [std::env::var("DURING").is_ok(); 2], during: std::env::var("DURING").is_ok(), others: std::env::var("AMONG").is_ok() && !elsewhere, ..May::default() };
+    let calm = May { follow: true, each: 0, others: faults.others, ..May::default() }; let secs = std::env::var("SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(u64::MAX); let start = std::time::Instant::now(); let open = std::env::var("OPEN").is_ok(); let trace = std::env::var("TRACE").is_ok();
     let mut from: Vec<(usize, World)> = vec![]; syncia_core::plant(bug);
     // The batch is about another file, and nothing of this one may change.
     if elsewhere { for y in 0..2 { rows(1, &mut |_| true, &mut |b, top| { if b.doubt || b.loses || b.choice.is_some() || !b.lost.is_empty() { return } { let _ = top; let a = &b;
@@ -212,28 +238,29 @@ fn lands(bug: &'static str, threads: usize, elsewhere: bool) -> (u64, u64, BTree
         }
     }) }
     let mut seen: HashSet<u128> = HashSet::default(); let mut now: Vec<(usize, World)> = vec![]; let (mut tried, mut lines, mut bad) = (0, BTreeSet::new(), None);
-    for (y, mut w) in from { w.may = faults; w.left = 1; w.hands = 1; w.is.clear(); let empty = { let mut w = w.clone(); for m in &mut w.wire[y] { if let Msg::Offer(b) = m { b.items.clear() } } w }; for w in [w, empty] { let w = w.plain(); if seen.insert(w.key()) { now.push((y, w)) } } }
-    let mut all = now.len() as u64;
+    for (y, mut w) in from { w.may = faults; w.left = 1; w.hands = 1; w.is.clear(); let empty = { let mut w = w.clone(); for m in &mut w.wire[y] { if let Msg::Offer(b) = m { b.items.clear() } } w }; for w in [w, empty] { for first in if faults.others { vec![None, Some(true), Some(false)] } else { vec![None] } { let mut w = w.clone(); if let Some(first) = first { w.with_another(y, first) } let w = w.plain(); if seen.insert(w.key()) { now.push((y, w)) } } } }
+    let mut all = now.len() as u64; eprintln!("  {all} batches");
     while !now.is_empty() && bad.is_none() && start.elapsed().as_secs() < secs {
         let next = std::sync::atomic::AtomicUsize::new(0);
         let outs: Vec<(Vec<(usize, u128, World)>, u64, Vec<(String, String)>, Option<String>)> = std::thread::scope(|s| (0..threads).map(|_| { let (now, seen, next) = (&now, &seen, &next); s.spawn(move || {
             syncia_core::plant(bug); let (mut new, mut tried, mut bad) = (vec![], 0, None); let mut mine: HashSet<u128> = HashSet::default();
-            let mut seen_in = |v: World, y: usize, new: &mut Vec<(usize, u128, World)>| { let v = v.plain(); let k = v.key(); if !seen.contains(&k) && mine.insert(k) { new.push((y, k, v)) } };
+            let mut seen_in = |v: World, y: usize, new: &mut Vec<(usize, u128, World)>| { let v = v.plain_but(y); let k = v.key(); if !seen.contains(&k) && mine.insert(k) { new.push((y, k, v)) } };
             while let Some((y, w)) = now.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { let y = *y; let mut out = vec![]; let mut faults = faults; if w.tired > 0 { faults.stop = [false; 2] } let faults = faults;
-                if w.engine[y].is_none() { for v in w.all_live(y) { v.run(Step::Start(y), faults, "", &mut out) } }
-                else if !w.wire[y].is_empty() { for v in [w.clone()].into_iter().chain(if elsewhere { vec![] } else { w.all_live(y) }) { v.run(Step::Deliver(y), faults, "", &mut out) } }
+                let hold = |v: World| -> Vec<World> { if !open || v.live(y) == 0 { return vec![v] } [None, Some(0), Some(1)].into_iter().map(|h| { let mut v = v.clone(); v.l[y].held = h.map(|h| (live(), h)); v }).collect() };
+                if w.engine[y].is_none() { for v in w.all_live(y).into_iter().flat_map(hold) { v.run(Step::Start(y), faults, "", &mut out) } }
+                else if !w.wire[y].is_empty() { for v in [w.clone()].into_iter().chain(if elsewhere { vec![] } else { w.all_live(y) }).flat_map(hold) { v.run(Step::Deliver(y), faults, "", &mut out) } }
                 else {
-                    for v in [w.clone()].into_iter().chain(w.all_live(y)) { v.run(Step::Begin(y), faults, "", &mut out) }
+                    for v in [w.clone()].into_iter().chain(w.all_live(y)).flat_map(hold) { v.run(Step::Begin(y), faults, "", &mut out) }
                     w.run(Step::Tidy(y), faults, "", &mut out); if faults.stop[y] { out.push(("stop".into(), w.clone().stop(y))) } let mut cuts = vec![]; if faults.cut[y] { w.clone().cut(y, faults.damage, &mut cuts) } out.extend(cuts.into_iter().map(|w| ("cut".into(), w)))
                 }
-                for (_, mut v) in out { tried += 1; if v.engine[y].is_none() || !v.wire[1 - y].is_empty() { v.hang_up() } v.is.clear(); v.made.clear(); v.shaken = false; v.left = 1; v.hands = 1;
+                for (what, mut v) in out { tried += 1; v.l[y].held = None; if let Err(why) = w.took(&v, y) { bad.get_or_insert_with(|| { let mut t = vec![format!("{what}: {}", v.line())]; let mut k = w.key(); while let Some((p, l)) = FROM.lock().unwrap().get(&k).cloned() { t.push(l); k = p } t.reverse(); format!("{why}\n{}\n", t.join("\n")) }); } if v.engine[y].is_none() || !v.wire[1 - y].is_empty() { v.hang_up() } v.is.clear(); v.made.clear(); v.shaken = false; v.left = 1; v.hands = 1;
                     // The program does not end again before all that it did before is on the disk: the list of what a power cut can take would never end.
                     v.tired = (v.l[y].db.len() > 1 || !v.l[y].log.is_empty()) as u8 & (v.engine[y].is_none() as u8 | w.tired); if let Err(why) = v.sound() { bad.get_or_insert(format!("{why}\n   {}\n   {}", w.line(), v.line())); } 
                     // Of the versions that a question must name one is enough here: the core asks whether there is one, and adds one.
                     for d in &mut v.l[y].db { let mut r = d.row(&path(0)); if r.lost.len() > 1 { r.lost.truncate(1); let head = d.head.clone(); d.apply(Change { rows: [(path(0), r)].into(), log: vec![], head }) } }
                     if v.engine[y].is_none() { v.forget_live(y) }
                     // Without anything of a batch on the disk it is one of the pairs in `rounds` and `starts`.
-                    let x = &v.l[y]; if x.packs.is_empty() && v.wire[y].is_empty() && x.held.is_none() && x.files.keys().chain(x.safe.keys()).all(|a| matches!(a, At::Live(_) | At::Kept(_))) { continue } seen_in(v, y, &mut new) }
+                    let x = &v.l[y]; if x.packs.is_empty() && v.wire[y].is_empty() && x.held.is_none() && x.files.keys().chain(x.safe.keys()).all(|a| matches!(a, At::Live(_) | At::Kept(_))) { continue } if trace { let k = v.clone().plain_but(y).key(); let l = format!("{what}: {}", v.line()); FROM.lock().unwrap().entry(k).or_insert((w.key(), l)); } seen_in(v, y, &mut new) }
             }
             (new, tried, follow::take().0, bad)
         }) }).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());

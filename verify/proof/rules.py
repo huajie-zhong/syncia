@@ -64,7 +64,12 @@ def receives(x,y,said,n,p):
     if said=='put':
         g=And(known(x,y),calm(x),changed(x)); base=y.file==zero(x.agreed) if on('UseBase') else True
         out=[('landing',And(g,base,calm(y),y.file==zero(y.agreed),x.file!=y.file),none(x.file).w(file=x.file,al=x.al,wk=x.wk,dn=x.dn)),
-             ('landing, same file there',And(g,calm(y),x.file==y.file),same[2]),('landing, file in use',And(g,base,calm(y),y.file==zero(y.agreed)),none(y.agreed)),('landing, refused',g,none(y.agreed).w(card=True))]
+             ('landing, same file there',And(g,calm(y),x.file==y.file),same[2]),('landing, file in use',And(g,base,calm(y),y.file==zero(y.agreed)),none(y.agreed)),
+             # After a power cut: another file of the batch had been in use, so this one was doubted until all of it could be recorded.
+             ('landing, doubted before',And(g,y.ask,Not(y.card),zero(y.agreed)==zero(x.agreed),Or(y.file==0,y.file==zero(y.agreed))),none(x.file).w(file=x.file,ask=True,al=x.al,wk=x.wk,dn=x.dn)),
+             ('same file there, doubted before',And(g,y.ask,Not(y.card),x.file==y.file),same[2].w(ask=True)),
+             ('left out, doubted before',And(g,y.ask,Not(y.card)),none(y.agreed).w(ask=True)),
+             ('landing, refused',g,none(y.agreed).w(card=True))]
     return out
 def refused_late(x,y,p):
     """y had received the offer and even answered, then the power took that, and somebody saved before y started again. The batch is on its disk, so it records the same checkpoint once more, with a question."""

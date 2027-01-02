@@ -58,16 +58,10 @@ impl Engine {
             self.commit(env, early)?;
             env.flush_records()?
         }
-        self.flush_all(env, Some(draft))?;
-        // Later nobody can tell any more that the power cut damaged these.
-        for (i, item) in pack.iter().flat_map(|p| p.items.iter().enumerate()) {
-            let old = At::Old(pack.as_ref().unwrap().no, i as u32);
-            if self.torn(env, &old, &item.path)? {
-                env.keep(&old, Some(&item.path))?;
-            }
-        }
-        // Named in a question, and the other laptop may lose it too. Not through the slot of a new file: if the power went
+        // Named in a question, and the other laptop may lose it too. Before the question is recorded: a file with an open
+        // question is not looked at again after another power cut. Not through the slot of a new file: if the power went
         // now, the next repair would put it in place.
+        let mut copied = false;
         for (i, item) in pack.iter().flat_map(|p| p.items.iter().enumerate()).filter(|_| !planted("unkept")) {
             let (no, all) = pack.as_ref().map(|p| (p.no, p.items.len())).unwrap();
             let slot = Slot::new(no, i, item);
@@ -76,7 +70,19 @@ impl Engine {
                     let copy = At::Old(no, (2 * all + i) as u32);
                     env.write(&copy, new)?;
                     env.keep(&copy, Some(&item.path))?;
+                    copied = true
                 }
+            }
+        }
+        if copied {
+            self.flush_all(env, None)?
+        }
+        self.flush_all(env, Some(draft))?;
+        // Later nobody can tell any more that the power cut damaged these.
+        for (i, item) in pack.iter().flat_map(|p| p.items.iter().enumerate()) {
+            let old = At::Old(pack.as_ref().unwrap().no, i as u32);
+            if self.torn(env, &old, &item.path)? {
+                env.keep(&old, Some(&item.path))?;
             }
         }
         match pack {
@@ -130,6 +136,12 @@ impl Engine {
             };
             if let (Got::Changed(_), false, Some(hash)) = (&got, item.refused, slot.new) {
                 left.push((item.path.clone(), Some(hash)))
+            }
+            // Somebody saved this one after the interrupted batch and then deleted it. Nothing else tells of that.
+            if let (Got::Landed, false, Some(hash)) = (&got, recorded, row.here()) {
+                if Some(hash) != slot.new && Some(hash) != row.agreed.flatten() {
+                    draft.lost_version(env, &item.path, hash, None)
+                }
             }
             results.push((item.path.clone(), slot.new, got))
         }

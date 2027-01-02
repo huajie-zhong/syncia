@@ -46,11 +46,15 @@ jobs:
           - pip install -q z3-solver==5.5.0.0 && verify any other > steps.txt && python3 proof/compare.py steps.txt
           - pip install -q z3-solver==5.5.0.0 && for p in answers starts edits decisions others both; do verify any $p > steps.txt && python3 proof/compare.py steps.txt || exit 1; done
           - pip install -q z3-solver==5.5.0.0 && NOSTOP=1 verify any lands > steps.txt && python3 proof/compare.py steps.txt && NOSTOP=1 verify any elsewhere > steps.txt && python3 proof/compare.py steps.txt
+          - pip install -q z3-solver==5.5.0.0 && NOSTOP=1 OPEN=1 verify any lands > steps.txt && python3 proof/compare.py steps.txt
+          - pip install -q z3-solver==5.5.0.0 && NOSTOP=1 AMONG=1 verify any lands > steps.txt && python3 proof/compare.py steps.txt
+          - export NOSTOP=1; ! OPEN=1 verify any lands unkept > out && grep "does not have" out && ! AMONG=1 verify any lands landed > out && grep "counts as a change" out
           - pip install -q z3-solver==5.5.0.0 && for m in cardlost doubt; do verify any other $m > steps.txt || true; ! python3 proof/compare.py steps.txt > out || exit 1; grep "NOT A RULE" out; done
           - whole cases && whole near 20 && whole alike 30 1 && whole random 60 1 && whole twice 60 1
           - whole trial 120 $N
           - whole repos 240 $N
           - whole trees 240 $N
+          - whole commits $((N % 40))/40 540
           - whole every 0/2
           - whole every 1/2
           - whole others 0/4 $N
@@ -176,6 +180,9 @@ jobs:
           - whole twice $SECONDS_EACH ${N}2
           - whole twice $SECONDS_EACH ${N}3
           - whole alike 600 $N
+          - whole commits 0/3 9000
+          - whole commits 1/3 9000
+          - whole commits 2/3 9000
           - SEARCH=1 python3 whole/mistakes.py 120
           - verify pairs correct 120
           - verify deep $SECONDS_EACH
