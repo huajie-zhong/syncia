@@ -7,6 +7,7 @@ pub const ROOT: &str = "home/files";
 pub const BESIDE: &str = "home/files.syncia";
 pub const LARGE: usize = 40;
 
+thread_local! { /** Both laptops run on their batteries: no folder that is synced for real is compared. */ pub static BATTERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 pub enum What { Changed, Up(u32), Down, Peer(Vec<u8>), Tick, Answer(Keep), DeleteOld(String) }
 #[derive(Clone, Debug)]
 pub struct State { pub done: bool, pub waits: u32, pub questions: Vec<Vec<u8>>, pub denied: Vec<Vec<u8>>, pub error: Option<String>, /** Of a trial. */ pub report: Option<Report>, /** The old versions, by day, and those of today. */ pub old: (Vec<(String, u64)>, u64) }
@@ -27,7 +28,7 @@ macro_rules! system { ($name:ident, $folder:ident, $local:ident, $top:literal) =
     }
     pub fn new(me: Side, changed: Arc<AtomicBool>, trial: bool) -> One {
         let trial = trial.then_some(if me == Side::Leader { Trial::Real } else { Trial::Copy });
-        One(Folder::new([$top, ROOT].concat().into(), [$top, BESIDE].concat().into(), me, options(), move || { let changed = changed.clone(); Box::new(move || changed.store(true, Ordering::Relaxed)) }).trial(trial))
+        One(Folder::new([$top, ROOT].concat().into(), [$top, BESIDE].concat().into(), me, options(), move || { let changed = changed.clone(); Box::new(move || changed.store(true, Ordering::Relaxed)) }).trial(trial).saves_power(|| BATTERY.get()))
     }
     impl Runs for One {
         fn open(&self) -> bool { self.0.is_open() }

@@ -721,6 +721,7 @@ fn trial(now: &Shared, all: &mut Laptops, trace: bool) -> Result<(), String> {
 }
 fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
     let windows = case.windows;
+    crate::program::BATTERY.set(std::env::var("NOCOMPARE").is_ok());
     let mut all = Laptops { trial: case.trial, parts: None, on: [None, None], said: [None, None], failed: [false; 2], trace, turns: 0, done: false, cut: [None, None] };
 
     // What a person does while all is quiet comes one after the other.
@@ -789,6 +790,10 @@ fn drive(now: &Shared, case: &Case, trace: bool) -> Result<(), String> {
     // From now on nothing happens, so Syncia has almost nothing to do.
     let calls = now.borrow().calls;
     let hours = 3;
+    // All files are compared once an hour here, and once a week in the real program. What has begun may end first.
+    crate::program::BATTERY.set(true);
+    all.until(now, trace, Duration::from_secs(1200), real() + Duration::from_secs(1200));
+    let calls = calls.max(now.borrow().calls);
     all.parts = Some(0);
     all.until(now, trace, Duration::from_secs(3600 * hours), real() + Duration::from_secs(3600 * hours));
     let calls = now.borrow().calls - calls;

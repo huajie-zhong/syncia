@@ -10,7 +10,7 @@ blake3 = "1"
 flate2 = "1"
 sha1_smol = "1"
 postcard = { version = "1", features = ["use-std"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 getrandom = "0.3"
 serde = { version = "1", features = ["derive", "rc"] }
 

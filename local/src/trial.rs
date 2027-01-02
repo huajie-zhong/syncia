@@ -1,10 +1,14 @@
 //! A trial before a folder is synced for real: this laptop's folder is only read (`Options::read_only`), and the other
-//! laptop has a copy. Once a day all files of both are read and compared, whatever the records say.
+//! laptop has a copy. Once a day all files of both are read and compared, whatever the records say. Folders that are
+//! synced for real are compared like this once a week: a program that writes into a file through memory may leave its
+//! size and times as they were, and then nothing else would ever find that.
 use crate::{ignore::LIST, os::time::{SystemTime, UNIX_EPOCH}, place::Place, Result};
-use syncia_core::{Path, Store, Version};
+use syncia_core::{Path, Seen, Store, Version};
 
-/// The next comparison is due after so many seconds.
+/// The next comparison is due after so many seconds. The last if nothing differed in a folder that is synced for real.
 const AGAIN: i64 = 20 * 3600;
+/// In the simulator after an hour, or few of its cases would live to see it.
+const WEEK: i64 = if cfg!(feature = "sim") { 3600 } else { (7 * 24 - 4) * 3600 };
 
 /// How the last comparison ended.
 #[derive(Clone, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -35,9 +39,45 @@ impl Place {
         self.set_report(&report)?;
         Ok(report)
     }
-    /// Also if somebody set the clock back.
-    pub fn comparison_due(&self) -> Result<bool> {
-        Ok(self.report()?.is_none_or(|r| !(0..AGAIN).contains(&(now() - r.time))))
+    /// Also if somebody set the clock back. `live`: it is synced for real. Then the first one is a week after the start.
+    pub fn comparison_due(&self, live: bool) -> Result<bool> {
+        let Some(last) = self.report()? else {
+            if live {
+                self.set_report(&Report { time: now(), ..Report::default() })?
+            }
+            return Ok(!live);
+        };
+        let wait = if live && last.differ.is_empty() { WEEK } else { AGAIN };
+        Ok(!(0..wait).contains(&(now() - last.time)))
+    }
+    /// These differ, and the records do not say so. They are read again whatever their size and times say, and then a
+    /// change that nobody noticed is an ordinary one. Only what it is read for changes here, never what the records say
+    /// of its content.
+    pub fn read_again(&mut self, paths: &[Path]) -> Result<()> {
+        let mut odd = vec![];
+        for path in paths {
+            let mut row = self.records.row(path)?;
+            odd.push((path.clone(), row.here()));
+            if let Some(Seen { sig, .. }) = &mut row.seen {
+                *sig = None;
+                self.records.put(path, &row)?
+            }
+            self.pending.insert(path.clone());
+        }
+        self.touch_repos();
+        self.records.set_meta("odd", &postcard::to_stdvec(&odd)?)
+    }
+    /// Files that were read again, and the records were right about them. So something else is wrong.
+    pub fn odd(&self) -> Result<Vec<Path>> {
+        let odd: Vec<(Path, Version)> = self.records.meta("odd")?.map(|b| postcard::from_bytes(&b)).transpose()?.unwrap_or_default();
+        let mut out = vec![];
+        for (path, was) in odd {
+            let row = self.records.row(&path)?;
+            if row.here() == was && !row.open() && row.seen.is_none_or(|s| s.sig.is_some()) {
+                out.push(path)
+            }
+        }
+        Ok(out)
     }
     /// There is a known reason if this file is not the same now: it waits for something, this system cannot have it, or the
     /// person's list hides it.

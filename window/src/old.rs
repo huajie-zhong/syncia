@@ -1,6 +1,7 @@
 //! Old versions: what Syncia replaced or deleted lies in `history/<day>/<path>` beside the synced folder. Restoring one
 //! puts a copy in place, as if the person had saved it, and what was there goes to the old versions first.
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -45,6 +46,23 @@ fn sorted(dir: &Path) -> Vec<PathBuf> {
     let mut all: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
     all.sort();
     all
+}
+/// The newest version of each file that is not there any more.
+pub fn deleted(root: &Path, side: &Path, with: &str) -> Vec<Old> {
+    let mut newest = BTreeMap::<String, (Option<SystemTime>, Old)>::new();
+    for old in list(side, with, usize::MAX).0 {
+        // Its name may be that of a folder now, or the folder that it was in a file: `restore` says so.
+        if root.join(&old.path).symlink_metadata().is_ok() {
+            continue;
+        }
+        let time = old.at.metadata().and_then(|m| m.modified()).ok();
+        match newest.get(&old.path) {
+            // A later day is a later version. On one day only the time of the file tells.
+            Some((t, o)) if o.day != old.day || *t >= time => {}
+            _ => drop(newest.insert(old.path.clone(), (time, old))),
+        }
+    }
+    newest.into_values().map(|x| x.1).collect()
 }
 /// One old version of a file, beside what is there now.
 #[derive(Clone, PartialEq, Debug)]
@@ -224,6 +242,28 @@ mod tests {
         assert!(restore(&root, &side, &all[0]).is_err());
         fs::remove_dir_all(&root).unwrap();
         assert!(restore(&root, &side, &all[0]).is_err() && !root.exists())
+    }
+    #[test]
+    fn all_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, side) = (dir.path().join("a"), dir.path().join(".syncia/a"));
+        let write = |at: &str, text: &str, n: u64| {
+            let at = side.join("history").join(at);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(&at, text).unwrap();
+            fs::File::options().write(true).open(at).unwrap().set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(n)).unwrap()
+        };
+        fs::create_dir_all(root.join("d")).unwrap();
+        fs::write(root.join("d/there"), "now").unwrap();
+        write("2020-01-02/d/there", "old", 1);
+        write("2020-01-02/d/x", "older", 5);
+        write("2020-01-02/d/x~2", "newest", 7);
+        write("2020-01-01/d/x", "oldest", 9); // the day counts
+        write("2020-01-01/e/y", "y", 1);
+        write("2020-01-01/e/.git/z", "z", 1);
+        let found = |with| deleted(&root, &side, with).into_iter().map(|o| (o.path.clone(), fs::read_to_string(o.at).unwrap())).collect::<Vec<_>>();
+        assert_eq!(found(""), [("d/x".to_string(), "newest".to_string()), ("e/y".into(), "y".into())]);
+        assert_eq!(found("D/").len(), 1)
     }
     #[test]
     fn versions_and_undo() {

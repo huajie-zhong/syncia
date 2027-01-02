@@ -9,7 +9,7 @@ struct End {
 fn end(me: Side, key: u8, known: &[u16]) -> End {
     let (tell, events) = channel();
     let known = known.iter().map(|p| SocketAddr::from(([127, 0, 0, 1], *p))).collect();
-    let link = Link::start(Config { me, key: [key; 32], port: 0, known, beacons: false }, move |e| {
+    let link = Link::start(Config { me, key: [key; 32], port: 0, known, beacons: false, outdated: Default::default() }, move |e| {
         let _ = tell.send(e);
     });
     End { link: link.unwrap(), events }

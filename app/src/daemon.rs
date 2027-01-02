@@ -1,10 +1,11 @@
 //! The part that always runs: a thread for each folder, the connection, and the answers for the command line.
 use crate::{
     compare::{self, Compared},
-    config::{self, private, Config, FolderConfig},
+    config::{self, private, Config, FolderConfig, Offered},
     folder::{Event, Folder, Question, State, Time, Trial},
     hub::{Class, Line, LinkEvent, Route, Routes},
     link::{self, Link, PORT},
+    log::note,
     space::{self, Space},
 };
 use std::{
@@ -13,7 +14,7 @@ use std::{
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
         Arc, Condvar, Mutex, OnceLock,
     },
@@ -60,6 +61,8 @@ struct Known {
     bell: Arc<Bell>,
     /// What the other laptop is called.
     other: Arc<Mutex<Option<String>>>,
+    offered: Arc<Mutex<Vec<Offered>>>,
+    outdated: Arc<AtomicBool>,
     /// When both laptops had the same last, and what of that is on disk.
     same: Mutex<[Option<u64>; 2]>,
     /// How much space the old versions may take.
@@ -85,7 +88,7 @@ pub enum Ask {
     Allow(u64),
     Stop,
 }
-#[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Status {
     pub connected: bool,
     /// If it is not so now: when both laptops had the same files last, in seconds since 1970.
@@ -98,6 +101,12 @@ pub struct Status {
     /// The old versions take too much space, and a person has to say what to do.
     #[serde(default)]
     pub space: Option<Space>,
+    /// Folders that only the other laptop has.
+    #[serde(default)]
+    pub offered: Vec<Offered>,
+    /// The two laptops have versions of Syncia that do not understand each other.
+    #[serde(default)]
+    pub outdated: bool,
 }
 #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FolderStatus {
@@ -112,6 +121,9 @@ pub struct FolderStatus {
     pub questions: Vec<Shown>,
     /// Files that are locked or belong to somebody else.
     pub denied: Vec<String>,
+    /// When all files of both laptops were read and compared last, in seconds since 1970.
+    #[serde(default)]
+    pub compared: Option<i64>,
     /// It is not synced for real.
     #[serde(default)]
     pub trial: Option<TrialStatus>,
@@ -170,10 +182,14 @@ pub fn run(home: &Path, port: Option<u16>) -> io::Result<()> {
     let (tell, before) = (why.clone(), std::panic::take_hook());
     std::panic::set_hook(Box::new(move |p| {
         let _ = std::fs::write(&tell, format!("a mistake in Syncia: {p}"));
+        note(format!("a mistake in Syncia: {p}"));
         before(p);
         std::process::exit(101)
     }));
-    run_until(home, port).inspect_err(|e| drop(std::fs::write(why, e.to_string())))
+    run_until(home, port).inspect_err(|e| {
+        note(format!("it ends: {e}"));
+        drop(std::fs::write(why, e.to_string()))
+    })
 }
 /// Why it is not running, as far as it knew.
 pub fn stopped(home: &Path) -> Option<String> {
@@ -190,22 +206,26 @@ fn run_until(home: &Path, port: Option<u16>) -> io::Result<()> {
     let pair = config.pair.clone().ok_or_else(|| io::Error::other("not connected with another laptop yet: `syncia pair`"))?;
     let key = pair.key()?;
     let _alone = config::alone(home)?;
+    crate::log::start(home);
+    note(format!("Syncia {} starts, with {} folders", env!("CARGO_PKG_VERSION"), config.folders.len()));
     let address = config::address(home);
     let start = Instant::now();
     let link: Arc<OnceLock<Link>> = Arc::default();
     let current: Arc<Mutex<Option<u32>>> = Arc::default();
     let waiting = Arc::new(AtomicUsize::new(0));
     let other = Arc::new(Mutex::new(config::other(home)));
+    let offered: Arc<Mutex<Vec<Offered>>> = Arc::default();
+    let outdated: Arc<AtomicBool> = Arc::default();
 
     let bell: Arc<Bell> = Arc::default();
     let mut rooms = vec![];
     for (ix, folder) in config.folders.iter().enumerate() {
-        rooms.push(room(ix as u16, folder.clone(), pair.side(), start, link.clone(), waiting.clone(), bell.clone())?)
+        rooms.push(room(ix as u16, folder.clone(), pair.side(), start, link.clone(), waiting.clone(), bell.clone(), outdated.clone())?)
     }
     let rooms = Arc::new(rooms);
 
     let on = {
-        let (rooms, link, current, home, bell, other) = (rooms.clone(), link.clone(), current.clone(), Arc::new(home.to_path_buf()), bell.clone(), other.clone());
+        let (rooms, link, current, home, bell, other, offered) = (rooms.clone(), link.clone(), current.clone(), Arc::new(home.to_path_buf()), bell.clone(), other.clone(), offered.clone());
         let routes = Mutex::new(Routes::new(rooms.iter().map(|r| r.config.wire()).collect(), config::name()));
         let mut at = address;
         let beside = home.clone();
@@ -213,14 +233,21 @@ fn run_until(home: &Path, port: Option<u16>) -> io::Result<()> {
             if at != Some(new) {
                 at = Some(new);
                 if let Err(e) = config::save_address(&home, new) {
-                    eprintln!("could not remember the address: {e}")
+                    note(format!("could not remember the address: {e}"))
                 }
             }
         });
         move |event: LinkEvent| {
             match event {
-                LinkEvent::Up(n) => *lock(&current) = Some(n),
-                LinkEvent::Down => *lock(&current) = None,
+                LinkEvent::Up(n) => {
+                    note("connected");
+                    *lock(&current) = Some(n)
+                }
+                LinkEvent::Down => {
+                    note("the connection is gone");
+                    lock(&offered).clear();
+                    *lock(&current) = None
+                }
                 LinkEvent::Address(at) => lock(&address)(at),
                 LinkEvent::Message(..) => {}
             }
@@ -240,11 +267,16 @@ fn run_until(home: &Path, port: Option<u16>) -> io::Result<()> {
                         let mut other = lock(&other);
                         if other.as_ref() != Some(&name) {
                             if let Err(e) = config::save_other(&beside, &name) {
-                                eprintln!("could not remember what the other laptop is called: {e}")
+                                note(format!("could not remember what the other laptop is called: {e}"))
                             }
                             *other = Some(name);
                             bell.ring()
                         }
+                        continue;
+                    }
+                    Route::Alone(names) => {
+                        *lock(&offered) = names.iter().filter_map(|n| Offered::new(n)).collect();
+                        bell.ring();
                         continue;
                     }
                     Route::Up(room, n) => (room, Do::Event(Event::Up(n))),
@@ -255,12 +287,13 @@ fn run_until(home: &Path, port: Option<u16>) -> io::Result<()> {
             }
         }
     };
-    let config = link::Config { me: pair.side(), key, port: port.unwrap_or(PORT), known: address.into_iter().collect(), beacons: port.is_none() };
+    let config = link::Config { me: pair.side(), key, port: port.unwrap_or(PORT), known: address.into_iter().collect(), beacons: port.is_none(), outdated: outdated.clone() };
     let started = Link::start(config, on)?;
     let _ = link.set(started.clone());
 
-    let known = Arc::new(Known { home: home.into(), rooms: rooms.clone(), current, bell, other, same: Mutex::new([config::same(home); 2]), limit: AtomicU64::new(space::limit(home)) });
+    let known = Arc::new(Known { home: home.into(), rooms: rooms.clone(), current, bell, other, offered, outdated, same: Mutex::new([config::same(home); 2]), limit: AtomicU64::new(space::limit(home)) });
     control(&known)?;
+    note("it was asked to stop");
     known.remember();
     drop(known);
     started.stop();
@@ -284,7 +317,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, link: Arc<OnceLock<Link>>, waiting: Arc<AtomicUsize>, bell: Arc<Bell>) -> io::Result<Room> {
+fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, link: Arc<OnceLock<Link>>, waiting: Arc<AtomicUsize>, bell: Arc<Bell>, outdated: Arc<AtomicBool>) -> io::Result<Room> {
     let (to, todo) = mpsc::channel();
     let told = {
         let to = to.clone();
@@ -293,9 +326,9 @@ fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, li
             Box::new(move || drop(to.send(Do::Event(Event::Changed)))) as Box<dyn Fn() + Send>
         }
     };
-    let (root, side, trial) = (config.root.clone(), config.side.clone(), config.trial);
+    let (root, side, trial, name) = (config.root.clone(), config.side.clone(), config.trial, config.name.clone());
     let work = move || {
-        let mut folder = Folder::new(root, side, me, Options::default(), told).trial(trial);
+        let mut folder = Folder::new(root, side, me, Options::default(), told).trial(trial).saves_power(crate::power::on_battery);
         let mut line = Line::default();
         loop {
             let now = |i: Instant| i.duration_since(start) as Time;
@@ -305,7 +338,10 @@ fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, li
                 Ok(Do::Talk(bytes)) => match postcard::from_bytes(&bytes) {
                     Ok(talk) => Event::Peer(talk),
                     Err(e) => {
-                        eprintln!("a message that makes no sense: {e}");
+                        // What is sealed arrives as it was sent, so the other Syncia means something by it.
+                        outdated.store(true, Ordering::SeqCst);
+                        note(format!("{name}: a message that only another version of Syncia understands: {e}"));
+                        bell.ring();
                         continue;
                     }
                 },
@@ -316,7 +352,7 @@ fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, li
                 Err(RecvTimeoutError::Timeout) => Event::Tick,
                 Ok(Do::Stop) | Err(RecvTimeoutError::Disconnected) => {
                     if let Err(e) = folder.close() {
-                        eprintln!("{e}")
+                        note(format!("{e}"))
                     }
                     return;
                 }
@@ -326,17 +362,25 @@ fn room(ix: u16, config: FolderConfig, me: syncia_core::Side, start: Instant, li
                 Event::Down => line.up(None),
                 _ => {}
             }
-            let before = folder.error.clone();
+            let (before, compared) = (folder.error.clone(), folder.compared());
             let out = folder.step(now(Instant::now()), event);
             bell.ring();
             if let Some(error) = folder.error.as_ref().filter(|e| before.as_ref() != Some(e)) {
-                eprintln!("{error}")
+                note(format!("{name}: {error}"))
+            } else if before.is_some() && folder.error.is_none() {
+                note(format!("{name}: it goes on"))
+            }
+            if let Some(r) = folder.compared().filter(|r| compared.as_ref() != Some(r)) {
+                note(format!("{name}: all {} files were compared, and {} differed", r.files, r.differ.len()));
+                for path in r.differ.iter().take(20) {
+                    note(format!("{name}: {} was not the same, and nobody had noticed", String::from_utf8_lossy(path.bytes())))
+                }
             }
             let Some(link) = link.get() else { continue };
             for talk in out {
                 match (line.class(talk.bulk()), postcard::to_stdvec(&talk)) {
                     (Some((n, class)), Ok(bytes)) => link.send(n, class, ix, bytes),
-                    (_, Err(e)) => eprintln!("{e}"),
+                    (_, Err(e)) => note(format!("{e}")),
                     (None, _) => {}
                 }
             }
@@ -434,7 +478,7 @@ fn control(known: &Arc<Known>) -> io::Result<()> {
         match answer() {
             Ok(false) => break,
             Ok(true) => {}
-            Err(e) => eprintln!("command line: {e}"),
+            Err(e) => note(format!("command line: {e}")),
         }
     }
     let _ = std::fs::remove_file(home.join("control"));
@@ -461,6 +505,7 @@ fn status(rooms: &[Room]) -> Vec<(FolderStatus, Old)> {
                 let name = crate::say::name(&String::from_utf8_lossy(p.bytes()));
                 why.map_or(name.clone(), |why| format!("{name}: {why}"))
             }).collect(),
+            compared: f.compared().map(|r| r.time),
             trial: trial.map(|which| TrialStatus::new(which, f.last_report(), f.has_repos())),
         }, f.old.clone()));
         // A long answer means that it is busy.
@@ -480,7 +525,7 @@ impl Known {
         }
         // Not for every save. After a power cut it may say too early a time, but never too late a one.
         let write = !now && same[0].is_some_and(|t| t >= same[1].unwrap_or(0) + 60);
-        let status = Status { connected, same: same[0].filter(|_| !now), other: lock(&self.other).clone(), folders, space: space::over(&old, self.limit.load(Ordering::SeqCst)) };
+        let status = Status { connected, same: same[0].filter(|_| !now), other: lock(&self.other).clone(), folders, space: space::over(&old, self.limit.load(Ordering::SeqCst)), offered: lock(&self.offered).clone(), outdated: self.outdated.load(Ordering::SeqCst) };
         drop(same);
         if write {
             self.remember()
@@ -517,7 +562,7 @@ impl Known {
         }
         match config::save_same(&self.home, same[0].unwrap_or(0)) {
             Ok(()) => same[1] = same[0],
-            Err(e) => eprintln!("could not remember when both were the same: {e}"),
+            Err(e) => note(format!("could not remember when both were the same: {e}")),
         }
     }
     fn follow(&self, mut to: TcpStream) -> io::Result<()> {

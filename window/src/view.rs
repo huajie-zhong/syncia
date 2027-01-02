@@ -1,7 +1,7 @@
 //! From what `synciad` says to what a person reads. No window here, so that every text can be tested.
 use chrono::{Datelike, TimeZone};
 use syncia::{
-    config::FolderConfig,
+    config::{FolderConfig, Offered},
     daemon::{FolderStatus, Shown, Status},
     say,
     space::Space,
@@ -32,6 +32,8 @@ pub struct View {
     pub folders: Vec<Row>,
     /// It changes nothing about whether it is safe to switch.
     pub space: Option<Space>,
+    /// Folders that only the other laptop has.
+    pub offered: Vec<Offered>,
 }
 /// One question. An answer names the versions that were shown, so it does not count for a file that changed since.
 #[derive(Clone, PartialEq, Debug)]
@@ -76,14 +78,14 @@ pub fn view(status: Result<&Status, &Gone>, clock: impl Fn(u64) -> String) -> Vi
                 Gone::Stopped => "Nothing is synced until you start it.".into(),
                 Gone::Failed(why) => why.clone(),
             };
-            return View { look: Look::Stopped, headline: "Syncia is not running".into(), detail, other: None, moving: [0; 2], cards: vec![], folders: vec![], space: None };
+            return View { look: Look::Stopped, headline: "Syncia is not running".into(), detail, other: None, moving: [0; 2], cards: vec![], folders: vec![], space: None, offered: vec![] };
         }
     };
     let cards: Vec<Card> = say::questions(status).into_iter().map(|(folder, q)| card(folder, &q)).collect();
     let shared = || say::live(status).filter(|f| f.shared || !status.connected);
     let moving = [shared().map(|f| f.here.open).sum(), shared().filter_map(|f| f.there).map(|t| t.open).sum()];
     let (look, headline, detail) = headline(status, &cards, moving, clock);
-    View { look, headline, detail, other: status.other.clone(), moving, cards, folders: status.folders.iter().map(|f| row(f, status.connected)).collect(), space: status.space.clone() }
+    View { look, headline, detail, other: status.other.clone(), moving, cards, folders: status.folders.iter().map(|f| row(f, status.connected)).collect(), space: status.space.clone(), offered: status.offered.clone() }
 }
 
 fn headline(status: &Status, cards: &[Card], [to, from]: [u32; 2], clock: impl Fn(u64) -> String) -> (Look, String, String) {
@@ -93,6 +95,12 @@ fn headline(status: &Status, cards: &[Card], [to, from]: [u32; 2], clock: impl F
     let cards = &cards[..cards.iter().filter(|c| live().next().is_none() || live().any(|f| f.name == c.folder)).count()];
     if let Some(f) = status.folders.iter().filter(|f| f.trial.is_none() || live().next().is_none()).find(|f| f.error.is_some()) {
         return (Look::Wrong, "Something is wrong".into(), format!("{}: {}", f.name, f.error.as_deref().unwrap_or_default()));
+    }
+    if status.outdated {
+        return (Look::Wrong, "Update Syncia".into(), format!("{}.", say::OUTDATED));
+    }
+    if let (true, Some(o)) = (status.folders.is_empty(), status.offered.first()) {
+        return (Look::Ask, format!("Add {} here too?", o.name), format!("{} has it already. Choose where it goes on this laptop.", other.unwrap_or("The other laptop")));
     }
     if status.folders.is_empty() {
         return (Look::Ask, "Choose a folder to sync".into(), "Add it here and, with the same name, on the other laptop.".into());
@@ -162,7 +170,10 @@ fn row(f: &FolderStatus, connected: bool) -> Row {
         None if let Some(t) = &f.trial => say::trial(t, f.shared),
         None if !connected => String::new(),
         None if !f.shared => "Not on the other laptop yet".into(),
-        None if f.done => "The same on both".into(),
+        None if f.done => match f.compared.and_then(local) {
+            Some(at) => format!("The same on both. All files were read and compared on {}", at.format("%-d %B")),
+            None => "The same on both".into(),
+        },
         None => match (open(f), f.questions.iter().filter(|q| !q.answered).count()) {
             (0, 0) => "Comparing".into(),
             (0, n) => count(n, "file waits for your answer", "files wait for your answer"),
@@ -290,7 +301,7 @@ mod tests {
             };
             for connected in [false, true] {
                 let space = bit(0).then(Space::default);
-                let v = at(&Status { connected, same: Some(5), other: None, folders: folders.clone(), space });
+                let v = at(&Status { connected, same: Some(5), other: None, folders: folders.clone(), space, ..Status::default() });
                 let truth = connected && !folders.is_empty() && f.done && f.error.is_none();
                 assert_eq!(v.look == Look::Safe, truth, "{folders:?}");
                 assert_eq!(v.headline.starts_with("Safe"), truth);
@@ -306,7 +317,7 @@ mod tests {
     #[test]
     fn texts() {
         let mut f = folder("Coding");
-        let mut s = Status { connected: false, same: Some(7), other: None, folders: vec![f.clone()], space: None };
+        let mut s = Status { connected: false, same: Some(7), other: None, folders: vec![f.clone()], ..Status::default() };
         assert_eq!(at(&s).headline, "The other laptop is away");
         assert_eq!(at(&s).detail, "Both had the same files at <7>. What was done there since then isn't here.");
         s.other = Some("Aria".into());
@@ -337,6 +348,19 @@ mod tests {
             ("n is gone from the other laptop", "Delete n?", ["Keep it on both", "Delete it here too"], 1),
             ("a/b changed on both laptops", "Which b?", ["Keep this one"; 2], 1),
         ]);
+    }
+    #[test]
+    fn on_the_other_one() {
+        let offered = vec![Offered::new("Coding").unwrap()];
+        let s = Status { connected: true, other: Some("Aria".into()), offered, ..Status::default() };
+        assert_eq!((at(&s).look, &*at(&s).headline), (Look::Ask, "Add Coding here too?"));
+        // Who has folders already sees it where a folder is added.
+        let s = Status { folders: vec![folder("a")], ..s };
+        assert_eq!((at(&s).look, at(&s).offered.len()), (Look::Safe, 1));
+        for connected in [false, true] {
+            assert_eq!(at(&Status { outdated: true, connected, ..s.clone() }).look, Look::Wrong)
+        }
+        assert!([".x", "a/b", "a\\b", "", "a\nodd", "a\u{202e}b"].iter().all(|n| Offered::new(n).is_none()))
     }
     /// A trial never makes anything green, nor takes the green away.
     #[test]

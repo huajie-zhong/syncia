@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let text = |time: i64, text: &str| Some(Saved { time: view::now() - time, size: text.len() as u64, bytes: Some(text.into()) });
     ui.set_me("Valeria".into());
 
-    let mut s = Status { connected: true, same: None, other: Some("Aria".into()), folders: vec![folder("notes"), folder("website")], space: None };
+    let mut s = Status { connected: true, same: None, other: Some("Aria".into()), folders: vec![folder("notes"), folder("website")], ..Status::default() };
     show(&s, 0);
     files(0, 0);
     save("safe")?;
@@ -124,8 +124,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_page(Page::Add);
     ui.set_problem("There is no folder C:\\Codign".into());
     save("add")?;
-    show(&Status { connected: true, ..Status::default() }, 0);
+    let offered = ["Coding", "notes"].map(|n| syncia::config::Offered::new(n).expect("a good name")).to_vec();
+    show(&Status { connected: true, other: Some("Aria".into()), offered, ..Status::default() }, 0);
     ui.set_problem("".into());
+    save("offered")?;
+    ui.set_page(Page::Main);
+    save("offer")?;
+    show(&Status { connected: true, folders: vec![folder("notes"), folder("website")], ..Status::default() }, 0);
+    ui.set_finding(true);
+    ui.set_find("db".into());
+    window::show_files(&ui, &["a/db.rs", "db.rs", "old/db.sql"].map(|p| window::Line { folder: "website".into(), path: p.into(), time: 0, state: 3 }), false);
+    save("gone")?;
+    ui.set_finding(false);
+    ui.set_find("".into());
+    show(&Status { connected: true, ..Status::default() }, 0);
     ui.set_page(Page::Main);
     save("first")?;
 

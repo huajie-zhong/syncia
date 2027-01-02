@@ -35,6 +35,7 @@ pub fn trial(t: &TrialStatus, shared: bool) -> String {
         (Some(n), ..) => format!("Trial, day {n} of {good}: no difference"),
     }
 }
+pub const OUTDATED: &str = "The two laptops have different versions of Syncia. Install the same one on both";
 /// The old versions take too much space. `day`: how to write one.
 pub fn space(s: &Space, day: impl Fn(&str) -> String) -> String {
     let what = match &s.until {
@@ -91,7 +92,7 @@ pub fn which(files: &[&Shown]) -> String {
 pub fn code(status: &Status) -> u8 {
     if live(status).next().is_some() {
         let folders = live(status).cloned().collect();
-        return all(&Status { connected: status.connected, folders, ..Status::default() });
+        return all(&Status { connected: status.connected, outdated: status.outdated, folders, ..Status::default() });
     }
     match all(status) {
         0 if !status.folders.is_empty() => 14,
@@ -101,7 +102,7 @@ pub fn code(status: &Status) -> u8 {
     }
 }
 fn all(status: &Status) -> u8 {
-    if status.folders.iter().any(|f| f.error.is_some()) {
+    if status.outdated || status.folders.iter().any(|f| f.error.is_some()) {
         1
     } else if !questions(status).is_empty() {
         13

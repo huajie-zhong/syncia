@@ -2,7 +2,7 @@
 use crate::{
     old::{self, Version},
     run,
-    ui::{BarState, FolderData, HalfData, MainWindow, Page, QuestionData, RowData, VersionData},
+    ui::{BarState, FolderData, HalfData, MainWindow, OfferData, Page, QuestionData, RowData, VersionData},
     view::{self, Card, Gone, Look, View},
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
@@ -61,6 +61,9 @@ pub fn show(ui: &MainWindow, view: &View, before: Option<&View>, most: u32) {
     ui.set_space(view.space.as_ref().map_or("".into(), |s| say::space(s, view::date).into()));
     ui.set_more(view.space.as_ref().map_or("".into(), |s| format!("Allow {}", say::size(s.more).replace(".0", "")).into()));
     ui.set_can_delete(view.space.as_ref().is_some_and(|s| s.until.is_some()));
+    if before.is_none_or(|b| b.offered != view.offered) {
+        ui.set_offered(model(view.offered.iter().map(|o| OfferData { name: o.name.as_str().into(), trial: o.trial.is_some() })))
+    }
     let card = view.cards.first();
     if before.is_none_or(|b| b.cards.first() != card || b.other != view.other) {
         ui.set_kept(0);
@@ -143,6 +146,7 @@ pub struct Line {
 /// `within`: all are in this folder, so its name says nothing.
 pub fn show_files(ui: &MainWindow, all: &[Line], within: bool) {
     let (now, mut last) = (view::now(), String::new());
+    ui.set_gone(all.iter().filter(|l| l.state == 3).count() as i32);
     ui.set_rows(model(all.iter().map(|l| {
         let (day, time) = if l.state == 3 { ("Deleted".into(), String::new()) } else { view::day(l.time, now) };
         let heading = if day == last { "" } else { &day };
@@ -211,7 +215,7 @@ struct Seen {
     /// The file whose old versions are shown.
     file: Option<(FolderConfig, String)>,
     versions: Vec<Version>,
-    undo: Option<(FolderConfig, old::Done)>,
+    undo: Vec<(FolderConfig, old::Done)>,
     /// The process that shows a code.
     code: Option<u32>,
 }
@@ -356,17 +360,9 @@ impl App {
         }
     }
     fn sync_now(&self) -> io::Result<()> {
-        let gone = || io::Error::other(NOT_RUNNING);
-        daemon::ask::<()>(&self.home, &Ask::Now).map_err(ended)?.ok_or_else(gone)?;
-        let start = Instant::now();
-        loop {
-            // As `syncia now`: it goes on as long as something can still happen by itself.
-            let code = say::code(&daemon::ask(&self.home, &Ask::Status).map_err(ended)?.ok_or_else(gone)?);
-            match code {
-                12 if start.elapsed() > Duration::from_secs(10) => return Err(io::Error::other("The other laptop can't be reached. Is it open, on the same Wi-Fi, and does Syncia run there?")),
-                11 | 12 if start.elapsed() < Duration::from_secs(600) => thread::sleep(Duration::from_millis(200)),
-                _ => return Ok(()),
-            }
+        match run::sync_now(&self.home).map_err(ended)? {
+            12 => Err(io::Error::other("The other laptop can't be reached. Is it open, on the same Wi-Fi, and does Syncia run there?")),
+            _ => Ok(()),
         }
     }
     fn folder(&self, i: i32) -> Option<FolderConfig> {
@@ -534,17 +530,49 @@ fn connect(ui: &MainWindow, app: &Arc<App>) {
             ui.set_said(format!("{} is back as it was {day} at {time}.", ui.get_file()).into());
             ui.set_can_undo(true);
             ui.set_page(Page::Main);
-            b.seen().undo = Some((f, done))
+            b.seen().undo = vec![(f, done)]
+        })
+    });
+    let a = app.clone();
+    ui.on_restore_all(move || {
+        let (find, only) = a.seen().find.clone();
+        let b = a.clone();
+        a.work("Bringing them back", move |a| {
+            let (mut back, mut failed) = (vec![], vec![]);
+            for f in Config::load(&a.home)?.folders.into_iter().filter(|f| only.as_ref().is_none_or(|o| *o == f.name)) {
+                for old in old::deleted(&f.root, &f.side, &find) {
+                    match old::restore(&f.root, &f.side, &old) {
+                        Ok(done) => back.push((f.clone(), done)),
+                        Err(e) => failed.push(e),
+                    }
+                }
+            }
+            Ok((back, failed))
+        }, move |ui, (back, failed)| {
+            ui.set_said(format!("{} back.", view::count(back.len(), "deleted file is", "deleted files are")).into());
+            ui.set_can_undo(!back.is_empty());
+            if let Some(e) = failed.first() {
+                ui.set_problem(format!("{} could not be brought back: {e}", view::count(failed.len(), "file", "files")).into())
+            }
+            b.seen().undo = back;
+            let _ = b.list.send(Again::Person);
         })
     });
     let a = app.clone();
     ui.on_undo(move || {
-        let Some((f, done)) = a.seen().undo.take() else { return };
+        let all = std::mem::take(&mut a.seen().undo);
+        if all.is_empty() {
+            return;
+        }
         if let Some(ui) = a.ui.upgrade() {
             ui.set_can_undo(false);
             ui.set_said("".into())
         }
-        a.work("Undoing", move |_| old::undo(&f.root, &f.side, &done), |ui, _| ui.set_said("Undone. It is as before.".into()))
+        a.work("Undoing", move |_| {
+            // One that was changed since stays, and the others go.
+            let done: Vec<_> = all.iter().map(|(f, done)| old::undo(&f.root, &f.side, done)).collect();
+            done.into_iter().collect::<io::Result<Vec<()>>>()
+        }, |ui, _| ui.set_said("Undone. It is as before.".into()))
     });
     let weak = ui.as_weak();
     ui.on_stays(move |on| {

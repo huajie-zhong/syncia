@@ -17,7 +17,9 @@ syncia add <name> <folder>     sync this folder with the one of the same name on
 syncia try <name> <folder>     a trial: a folder with files is only read, and an empty one gets a copy of it
 syncia remove <name>           stop syncing or trying it; no file is touched
 syncia start                   sync until `syncia stop`; `syncia run` does it in this console
+syncia unpair                  the laptops can't reach each other any more: for one that is lost. No file is touched
 syncia status [--json]
+syncia log                     what happened last
 syncia now                     sync everything now, and say when it is safe to switch
 syncia answer <number> here|there   which version of a file to keep; the other one goes to history
 syncia old delete|more         old versions take too much space: delete the oldest, or allow more
@@ -94,12 +96,25 @@ fn command(args: &[&str]) -> io::Result<u8> {
             config::save_address(&home, SocketAddr::new(done.at, PORT))?;
             println!("Connected with the laptop at {}.", done.at)
         }
+        ["unpair"] => {
+            let Some(pair) = &mut config.pair else { return error("it is not connected with another laptop") };
+            if daemon::ask::<()>(&home, &Ask::Stop)?.is_some() {
+                config::alone(&home)?; // it has ended
+            }
+            pair.forget();
+            config.save(&home)?;
+            println!("This laptop doesn't let the other one in any more, and nothing is synced. Your files and the old versions stay.\n`syncia pair` connects it again. For another laptop, first `syncia remove` the folders.")
+        }
+        ["log"] => {
+            let (at, lines) = syncia::log::last(&home, 50);
+            println!("{lines}\n\nAll of it: {}", at.display())
+        }
         ["at", at] => {
             config::save_address(&home, address(at)?)?
         }
         [what @ ("add" | "try"), name, folder] => {
             let Some(pair) = &config.pair else { return error("first `syncia pair`") };
-            if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || "-_ .".contains(c)) || name.starts_with('.') {
+            if !config::good_name(name) {
                 return error("a name has letters, digits, spaces, dots, - and _");
             }
             let root = std::path::absolute(folder)?;
@@ -203,6 +218,12 @@ fn show(status: &Status) -> u8 {
         12 => "Not connected with the other laptop.",
         _ => "Waiting for you.",
     }));
+    if status.outdated {
+        println!("  {}.", say::OUTDATED)
+    }
+    for o in &status.offered {
+        println!("  {:12} only on the other laptop: syncia {} {} <folder>", o.name, if o.trial.is_some() { "try" } else { "add" }, o.name)
+    }
     for f in &status.folders {
         let mut line = format!("  {:12} {}", f.name, f.root.display());
         match (&f.error, f.shared) {

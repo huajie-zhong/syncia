@@ -1,0 +1,15 @@
+name: audit
+on:
+  push: { paths: ["Cargo.lock", ".github/workflows/audit.yml"] }
+  schedule: [{ cron: "0 6 * * 1" }]      # a hole can become known long after the last push
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  # Is any library that Syncia uses known to have a security hole?
+  libraries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install cargo-audit --locked --quiet
+      - run: cargo audit

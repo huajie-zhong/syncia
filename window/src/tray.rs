@@ -23,6 +23,8 @@ pub struct Tray {
     is_green: bool,
     /// What a person might have to know, since when, and whether it was told.
     news: BTreeMap<String, (Time, bool)>,
+    /// A person asked from the menu, where nothing else shows the answer.
+    answer: Option<(String, String)>,
 }
 #[derive(PartialEq, Debug)]
 pub struct Shown {
@@ -33,6 +35,10 @@ pub struct Shown {
     pub next: Option<Time>,
 }
 impl Tray {
+    /// What a person asked for has ended like this. It is told once.
+    pub fn answers(&mut self, view: &View) {
+        self.answer = Some((view.headline.clone(), view.detail.clone()))
+    }
     pub fn show(&mut self, now: Time, view: &View) -> Shown {
         let mut next = vec![];
         let look = if view.look == Look::Safe {
@@ -53,6 +59,7 @@ impl Tray {
             view.look
         };
         let notice = self.notice(now, view, &mut next);
+        let notice = self.answer.take().or(notice);
         Shown { look, notice, next: next.into_iter().min() }
     }
     fn notice(&mut self, now: Time, view: &View, next: &mut Vec<Time>) -> Option<(String, String)> {
@@ -110,7 +117,7 @@ mod tests {
     use crate::view::Card;
     fn view(look: Look, cards: &[(&str, bool)]) -> View {
         let card = |&(title, both): &(&str, bool)| Card { folder: "a".into(), title: title.into(), ask: String::new(), text: String::new(), sides: [("", ""); 2], after: String::new(), files: vec![], shown: vec![], both };
-        View { look, headline: "h".into(), detail: String::new(), other: None, moving: [0; 2], cards: cards.iter().map(card).collect(), folders: vec![], space: None }
+        View { look, headline: "h".into(), detail: String::new(), other: None, moving: [0; 2], cards: cards.iter().map(card).collect(), folders: vec![], space: None, offered: vec![] }
     }
     const S: fn(u64) -> Time = Duration::from_secs;
     #[test]
@@ -140,6 +147,15 @@ mod tests {
         // Answered, and later the same again.
         t.show(S(700), &view(Look::Busy, &[]));
         assert!(t.show(S(800), &both).notice.is_some())
+    }
+    #[test]
+    fn an_answer() {
+        let (mut t, mut safe) = (Tray::default(), view(Look::Safe, &[]));
+        safe.detail = "d".into();
+        assert_eq!(t.show(S(0), &safe).notice, None);
+        t.answers(&safe);
+        assert_eq!(t.show(S(1), &safe).notice, Some(("h".into(), "d".into())));
+        assert_eq!(t.show(S(2), &safe).notice, None)
     }
     #[test]
     fn again() {

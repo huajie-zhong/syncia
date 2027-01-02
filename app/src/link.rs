@@ -10,7 +10,7 @@ use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
         Arc, Condvar, Mutex, MutexGuard,
     },
@@ -40,6 +40,8 @@ pub struct Config {
     pub known: Vec<SocketAddr>,
     /// Look for it with broadcasts.
     pub beacons: bool,
+    /// The other laptop was reached, and its Syncia is another version that this one does not understand.
+    pub outdated: Arc<AtomicBool>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -182,6 +184,10 @@ fn prove(mut stream: TcpStream, config: &Config, port: u16, dialled: bool) -> io
     stream.write_all(&hello)?;
     let mut theirs = [0; 9];
     read_until(&mut stream, &mut theirs, start + PROOF)?;
+    // Nothing is proved yet, so this only counts where this laptop has dialled, and it only leads to a sentence.
+    if dialled && theirs[..5] == MAGIC[..5] && theirs[5] != MAGIC[5] {
+        config.outdated.store(true, Ordering::SeqCst)
+    }
     if theirs[..6] != MAGIC || theirs[6] == side(config.me) {
         return Err(bad("another version, or not the other laptop"));
     }
@@ -189,6 +195,7 @@ fn prove(mut stream: TcpStream, config: &Config, port: u16, dialled: bool) -> io
     let sides = if dialled { [hello[6], theirs[6]] } else { [theirs[6], hello[6]] };
     let prologue = [&MAGIC[..], &sides[..]].concat();
     let noise = handshake(&mut stream, &prologue, &config.key, dialled, start + PROOF)?;
+    config.outdated.store(false, Ordering::SeqCst);
     let peer = SocketAddr::new(stream.peer_addr()?.ip(), u16::from_le_bytes([theirs[7], theirs[8]]));
     Ok(Proved { peer, stream, noise: Box::new(noise) })
 }

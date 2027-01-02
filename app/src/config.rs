@@ -33,6 +33,11 @@ impl Pair {
         let key = setup::unwrap(&self.key).ok().and_then(|k| k.try_into().ok());
         key.ok_or_else(|| io::Error::other("the key for the other laptop cannot be read any more. Connect both laptops again: `syncia pair`. The folders stay as they are"))
     }
+    /// Neither laptop can reach the other any more. Who they were stays, so that the same two can connect again and keep
+    /// their folders.
+    pub fn forget(&mut self) {
+        self.key.clear()
+    }
     pub fn side(&self) -> Side {
         if self.leader { Side::Leader } else { Side::Follower }
     }
@@ -60,6 +65,30 @@ impl FolderConfig {
             Some(Trial::Real) => format!("{}\nreal", self.name),
             Some(Trial::Copy) => format!("{}\ncopy", self.name),
         }
+    }
+}
+
+/// Whether a folder may be called like this.
+pub fn good_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || "-_ .".contains(c)) && !name.starts_with('.')
+}
+/// A folder that the other laptop syncs or tries, and this one does not.
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Offered {
+    pub name: String,
+    /// What the other laptop has of a trial.
+    pub trial: Option<Trial>,
+}
+impl Offered {
+    /// From `FolderConfig::wire`. A name that could not be added here is not offered.
+    pub fn new(wire: &str) -> Option<Self> {
+        let (name, trial) = match wire.split_once('\n') {
+            None => (wire, None),
+            Some((name, "real")) => (name, Some(Trial::Real)),
+            Some((name, "copy")) => (name, Some(Trial::Copy)),
+            Some(_) => return None,
+        };
+        (good_name(name) && name.chars().count() <= 100).then(|| Offered { name: name.into(), trial })
     }
 }
 

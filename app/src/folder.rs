@@ -57,7 +57,7 @@ pub enum Talk {
     AskVersion(Path, Hash),
     /// `None`: that is not its version any more.
     Version(Path, Hash, Option<Saved>),
-    /// Only in a trial: what is in the real files?
+    /// For a comparison: what is in the files?
     AskFiles(Which),
     /// `true`: there are more.
     Files(Which, Vec<(Path, Option<Version>)>, bool),
@@ -183,6 +183,8 @@ pub struct Folder {
     /// What the other laptop said last on this connection.
     pub theirs: Option<State>,
     trial: Option<Trial>,
+    /// Whether this is no time to read all files only to be sure.
+    saves_power: fn() -> bool,
     check: Option<trial::Check>,
     /// The files of the real folder while they are compared.
     listed: Vec<Path>,
@@ -194,7 +196,11 @@ impl Folder {
     /// `Event::Changed`.
     pub fn new(root: PathBuf, side: PathBuf, me: Side, options: Options, told: impl Fn() -> Box<dyn Fn() + Send> + Send + 'static) -> Self {
         let timers = Timers { reopen: Some(Time::ZERO), ..Timers::default() };
-        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), small: repos::Small::default(), held: BTreeMap::new(), peer: "other".into(), shown: None, seen: Time::ZERO, old: Old::default(), delete: None, timers, said: None, theirs: None, trial: None, check: None, listed: vec![], out: vec![] }
+        Folder { root, side, me, options, told: Box::new(told), on: None, error: None, failed: 0, link: None, round: 0, running: false, again: false, left: vec![], answers: vec![], fetch: BTreeMap::new(), small: repos::Small::default(), held: BTreeMap::new(), peer: "other".into(), shown: None, seen: Time::ZERO, old: Old::default(), delete: None, timers, said: None, theirs: None, trial: None, saves_power: || false, check: None, listed: vec![], out: vec![] }
+    }
+    pub fn saves_power(mut self, saves: fn() -> bool) -> Self {
+        self.saves_power = saves;
+        self
     }
     /// When `Tick` is due.
     pub fn next(&self) -> Option<Time> {
@@ -441,15 +447,9 @@ impl Folder {
                 return Ok(());
             }
             Talk::Look => return Ok(self.look(now)),
-            // Nobody but the copy of a trial may ask for so much.
-            Talk::AskFiles(which) => return if self.trial == Some(Trial::Real) { self.tell_files(which) } else { Ok(()) },
+            Talk::AskFiles(which) => return if self.answers() { self.tell_files(which) } else { Ok(()) },
             Talk::Files(which, found, more) => return self.compare_files(now, which, found, more),
-            Talk::Report(report) => {
-                if let (Some(Trial::Real), Some((place, _))) = (self.trial, &self.on) {
-                    check(place.set_report(&report), &mut self.error)?
-                }
-                return Ok(());
-            }
+            Talk::Report(report) => return self.take_report(now, report),
             // These always get an answer, or the other laptop would wait for ever.
             Talk::AskSums(want, first) => {
                 let sums = self.on.as_mut().map(|(place, _)| check(place.sums(&want, first, SUMS), &mut self.error)).transpose();
@@ -640,7 +640,9 @@ impl Folder {
     }
     /// For a person, and why if that is known.
     pub fn denied_now(&self) -> Vec<(Path, Option<String>)> {
-        self.denied().into_iter().map(|p| { let why = self.on.as_ref().and_then(|(place, _)| place.why(&p)); (p, why.map(|w| w.to_string())) }).collect()
+        let odd = self.on.iter().filter(|_| self.trial.is_none()).flat_map(|(place, _)| place.odd().unwrap_or_default());
+        let odd = odd.map(|p| (p, Some("it is not the same on both laptops, and Syncia does not know why. Save it again on one of them".into())));
+        self.denied().into_iter().map(|p| { let why = self.on.as_ref().and_then(|(place, _)| place.why(&p)); (p, why.map(|w| w.to_string())) }).chain(odd).collect()
     }
     pub fn has_repos(&self) -> bool {
         self.on.as_ref().is_some_and(|(place, _)| place.has_repos())

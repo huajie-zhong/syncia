@@ -93,6 +93,28 @@ impl World {
         fs::write(at, text).unwrap();
         self.step(l, Event::Changed)
     }
+    /// What no test can do with a file is done with the records: they say that they have seen it like this.
+    #[cfg(unix)]
+    fn silent(&mut self, l: usize, path: &str, text: &str) {
+        use std::os::unix::fs::MetadataExt;
+        let at = self.roots[l].join(path);
+        fs::write(&at, text).unwrap();
+        let m = at.metadata().unwrap();
+        let time = |s: i64, n: i64| s * 1_000_000_000 + n;
+        let n = self.records(l).execute("UPDATE files SET size = ?, modified = ?, changed = ?, file = ? WHERE path = ?", rusqlite::params![m.len() as i64, time(m.mtime(), m.mtime_nsec()), time(m.ctime(), m.ctime_nsec()), m.ino() as i64, path.as_bytes()]);
+        assert_eq!(n.unwrap(), 1)
+    }
+    #[cfg(unix)]
+    fn records(&self, l: usize) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.roots[l].with_extension("side").join("records.db")).unwrap()
+    }
+    /// The last comparison was a week ago.
+    #[cfg(unix)]
+    fn week(&self) {
+        let mut report = self.folders[0].last_report().unwrap();
+        report.time -= 7 * 86_400;
+        self.records(0).execute("UPDATE meta SET value = ? WHERE name = 'trial'", [postcard::to_stdvec(&report).unwrap()]).unwrap();
+    }
     fn files(&self, l: usize) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         let mut left = vec![self.roots[l].clone()];
@@ -512,6 +534,44 @@ fn trial_compares() {
         w.lie = None;
         w.wait(Duration::from_secs(7200));
         assert_eq!(w.folders[0].last_report().as_ref(), Some(&reports[0]))
+    }
+}
+
+/// A program changes a file and leaves its size and times alone, as writes through memory can. No event and no look
+/// finds that. The weekly comparison does, and then it goes over like any other change.
+#[test]
+#[cfg(unix)]
+fn a_silent_change() {
+    for l in 0..2 {
+        let mut w = World::new(1 << 20);
+        for i in 0..40 {
+            w.save(0, &format!("{}/{i}", i % 3), &format!("{i:04}"))
+        }
+        w.connect(true);
+        w.wait(Duration::from_secs(4000));
+        assert_eq!(w.files(0), w.files(1));
+        w.silent(l, "1/7", "7000");
+        w.wait(Duration::from_secs(100_000));
+        assert_ne!(w.files(0), w.files(1), "the daily look does not find it");
+        w.week();
+        w.wait(Duration::from_secs(8000));
+        assert_eq!(w.files(0), w.files(1), "{l}");
+        assert_eq!(w.files(0)["1/7"], "7000");
+        for f in &w.folders {
+            assert!(f.done() && f.denied_now().is_empty() && f.questions().is_empty());
+            assert_eq!(f.last_report().unwrap().differ.len(), 1)
+        }
+        // A difference that no reading explains is named, until somebody saves the file.
+        w.week();
+        w.lie = Some(Some(Some(syncia_core::Hash([7; 32]))));
+        w.wait(Duration::from_secs(8000));
+        w.lie = None;
+        for f in &w.folders {
+            assert_eq!(f.denied_now().iter().map(|d| d.0.bytes()).collect::<Vec<_>>(), [b"0/0"])
+        }
+        w.save(1, "0/0", "new");
+        w.wait(Duration::from_secs(60));
+        assert!(w.folders.iter().all(|f| f.done() && f.denied_now().is_empty()))
     }
 }
 
