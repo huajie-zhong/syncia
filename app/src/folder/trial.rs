@@ -1,5 +1,5 @@
 //! A trial, as one folder sees it. The real folder is only read; the copy asks once a day what is in it, compares, and
-//! tells how that ended.
+//! tells how that ended. Without a trial the leader asks once a week, and both read again what differs.
 use super::*;
 use syncia_local::Report;
 
@@ -28,6 +28,8 @@ const TRIES: u32 = 10;
 /// So many differences are looked at. More would tell nothing new.
 const MOST: usize = 1000;
 const NAMED: usize = 50;
+/// A comparison of a folder that is synced for real waits so long, for everything else that a start brings.
+const SETTLED: Time = Duration::from_secs(600);
 /// The other laptop does not answer any more.
 const SILENT: Time = Duration::from_secs(600);
 
@@ -58,15 +60,40 @@ impl Folder {
     pub(super) fn calm(&self) -> bool {
         self.link.is_some() && !self.state().busy && !self.waiting() && self.theirs.is_some_and(|s| !s.busy)
     }
+    /// This laptop asks, and the other one answers.
+    fn asks(&self) -> bool {
+        self.trial == Some(Trial::Copy) || self.trial.is_none() && self.me == Side::Leader
+    }
+    pub(super) fn answers(&self) -> bool {
+        self.trial == Some(Trial::Real) || self.trial.is_none() && self.me == Side::Follower
+    }
+    /// The other laptop has compared.
+    pub(super) fn take_report(&mut self, now: Time, report: Report) -> Res<()> {
+        let (true, Some((place, _))) = (self.answers(), &mut self.on) else { return Ok(()) };
+        check(place.set_report(&report), &mut self.error)?;
+        if self.trial.is_none() {
+            self.read_again(now, &report.differ)?
+        }
+        Ok(())
+    }
+    fn read_again(&mut self, now: Time, paths: &[Path]) -> Res<()> {
+        let Some((place, _)) = &mut self.on else { return Ok(()) };
+        check(place.read_again(paths), &mut self.error)?;
+        if !paths.is_empty() {
+            self.timers.look = Some(now)
+        }
+        Ok(())
+    }
     /// Once an hour, and after a start: is it time to compare?
     pub(super) fn plan_check(&mut self, now: Time) -> Res<()> {
         let Some((place, _)) = &self.on else { return Ok(()) };
         if self.check.as_ref().is_some_and(|c| c.asked.is_none() || c.heard + SILENT > now) {
             return Ok(());
         }
-        if self.trial == Some(Trial::Copy) && check(place.comparison_due(), &mut self.error)? {
+        let live = self.trial.is_none();
+        if self.asks() && !(live && (self.saves_power)()) && check(place.comparison_due(live), &mut self.error)? {
             self.check = None;
-            self.timers.check = Some(now)
+            self.timers.check = Some(if live { now + SETTLED } else { now })
         }
         Ok(())
     }
@@ -157,6 +184,11 @@ impl Folder {
         }
         let Some(Check { files, mut sure, .. }) = self.check.take() else { return Ok(()) };
         sure.sort();
+        if self.trial.is_none() {
+            let report = check(place.compared(files, sure.clone()), &mut self.error)?;
+            self.out.push(Talk::Report(report));
+            return self.read_again(now, &sure);
+        }
         sure.truncate(NAMED);
         if !sure.is_empty() {
             place.look_at_all();

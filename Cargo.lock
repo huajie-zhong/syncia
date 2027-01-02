@@ -5144,6 +5144,7 @@ dependencies = [
  "if-addrs",
  "lz4_flex",
  "postcard",
+ "rusqlite",
  "serde",
  "serde_json",
  "snow",
