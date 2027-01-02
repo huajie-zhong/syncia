@@ -149,6 +149,28 @@ fn stories() -> Vec<Vec<(u32, Op)>> {
         vec![save(0, "e/f/g", How::New), (Q, DeleteDir { l: 1, p: "e/f" }), (0, Save { l: 1, p: "e/f", how: How::New }), (Q, Delete { l: 0, p: "e/f" }), (0, Save { l: 0, p: "e/f/g", how: How::New })],
     ]
 }
+/// The same with a repository, and the last ones with a worktree.
+pub fn repo_stories() -> Vec<Vec<(u32, Op)>> {
+    const Q: u32 = u32::MAX;
+    let save = |l, p, how| (Q, Save { l, p, how });
+    let git = |l, what| (Q, Git { l, what, slow: false });
+    let all = || Do::Commit { all: true };
+    let inside = |what| Do::In(Box::new(what));
+    let after = |more: Vec<(u32, Op)>| [vec![save(0, "r/a", How::New), git(0, Do::Init), git(0, all())], more].concat();
+    vec![
+        after(vec![]),
+        // A commit, and something that is not in one yet.
+        after(vec![save(1, "r/a", How::Over), git(1, all()), save(0, "r/b", How::New), git(0, Do::Add("b")), save(0, "r/b", How::Over)]),
+        // Another branch is opened, and goes on here, and then there.
+        after(vec![git(0, Do::Switch("x")), save(0, "r/d/c", How::New), git(0, all()), git(1, Do::Switch("main")), (Q, Delete { l: 1, p: "r/a" })]),
+        // Both commit without the other one, and one of them merges.
+        after(vec![(Q, Cut), save(0, "r/a", How::Over), git(0, all()), save(1, "r/b", How::New), git(1, all()), (Q, Link), git(1, Do::Merge)]),
+        after(vec![git(0, Do::Switch("x")), git(0, Do::Switch("main")), git(0, Do::Pack), git(1, Do::Drop("x")), git(1, Do::Back)]),
+        after(vec![(Q, DeleteDir { l: 1, p: "r" }), save(0, "r/a", How::New), git(0, Do::Init), git(0, all())]),
+        after(vec![git(0, Do::Tree("w")), save(1, "w/a", How::Over), git(1, inside(all())), git(0, Do::Leave)]),
+        after(vec![git(1, Do::Tree("w")), (Q, Cut), save(0, "w/a", How::Over), git(0, inside(all())), save(1, "w/b", How::New), git(1, inside(all())), (Q, Link)]),
+    ]
+}
 /// Every story on every pair of systems, and before every call: the program ends (if the call changes something, as
 /// otherwise the disk is the same as after the one before), the power fails and leaves this or that, or the call fails.
 /// `others`: not a fault then, but a person or program does something on either laptop with the file or folder that the
@@ -156,9 +178,10 @@ fn stories() -> Vec<Vec<(u32, Op)>> {
 /// what a person does on a laptop only matters again once Syncia looked at the folder there, or took another step; a
 /// power cut only if the disk after it is another one; the end of the program only if the disk is. The second list has what
 /// was left out, each with the number of the case that stands for it: `alike` compares them.
-pub fn every(others: bool, seed: u64) -> (Vec<Case>, Vec<(usize, Case)>) {
+pub fn every(others: bool, seed: u64) -> (Vec<Case>, Vec<(usize, Case)>) { every_of(stories(), others, seed) }
+pub fn every_of(stories: Vec<Vec<(u32, Op)>>, others: bool, seed: u64) -> (Vec<Case>, Vec<(usize, Case)>) {
     let (mut out, mut left) = (vec![], vec![]);
-    for steps in stories() { for windows in [[false, false], [true, true]] {
+    for steps in stories { for windows in [[false, false], [true, true]] {
         let case = Case { windows, steps: steps.clone(), seed, trial: false };
         out.push(case.clone());
         let (p, dir) = steps.iter().rev().find_map(|s| match s.1 { Save { p, .. } | Delete { p, .. } | Open { p, .. } => Some(p), _ => None }).map_or(("a", "d"), |p| (p, if p.contains('/') { "d" } else { p }));

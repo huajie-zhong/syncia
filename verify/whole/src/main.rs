@@ -34,6 +34,8 @@ fn main() {
         // With another number the ticks of the clock fall elsewhere.
         ["others", part, tick] => { let (i, of) = part.split_once('/').unwrap(); every(true, u64::MAX, u32::MAX, (i.parse().unwrap(), of.parse().unwrap()), tick.parse().unwrap()) }
         ["others", seconds] => every(true, seconds.parse().unwrap(), u32::MAX, (0, 1), 0),
+        // The same with repositories: each fault before each call.
+        ["commits", part, seconds] => { let (i, of) = part.split_once('/').unwrap(); let (seconds, i, of) = (seconds.parse::<u64>().unwrap(), i.parse::<u64>().unwrap(), of.parse::<u64>().unwrap()); let cases: Vec<world::Case> = std::thread::scope(|s| search::repo_stories().into_iter().map(|one| s.spawn(|| search::every_of(vec![one], false, 0).0)).collect::<Vec<_>>().into_iter().flat_map(|h| h.join().unwrap()).collect()); let len = cases.len() as u64; println!("{len} cases"); let start = Instant::now(); all("commits", u32::MAX, |n| { let n = i + n * of; (n < len && start.elapsed().as_secs() < seconds).then(|| cases[(n * 7919 % len) as usize].clone()) }) }
         ["alike", seconds, seed] => alike(seconds.parse().unwrap(), seed.parse().unwrap()),
         ["twice", seconds, seed] => twice(seconds.parse().unwrap(), seed.parse().unwrap()),
         ["random", seconds] => random(seconds.parse().unwrap(), 0, u32::MAX),

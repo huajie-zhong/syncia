@@ -62,6 +62,11 @@ pub(crate) fn staged(path: &[u8], hash: &Hash) -> Vec<u8> {
     format!("large/{}-{}", &blake3::hash(path).to_hex()[..32], blake3::Hash::from(hash.0).to_hex()).into_bytes()
 }
 
+/// A lock that is ready.
+fn spare(n: usize) -> Vec<u8> {
+    format!("repos/lock{n}").into_bytes()
+}
+
 impl Place {
     /// `rename` for what is no file.
     pub(crate) fn move_item(&mut self, from: &At, to: &At) -> Result<Moved> {
@@ -238,12 +243,28 @@ impl Place {
     fn lock(&mut self, locks: &[Vec<u8>]) -> Result<bool> {
         self.side.replace(b"repos/locks", &postcard::to_stdvec(locks)?)?;
         self.locked = true;
+        // On the disk before one of them gets its name: a power cut could leave an empty lock, which nobody would know as
+        // ours. `unlock` brings them back, so this is seldom needed.
+        let ours: Vec<_> = (0..locks.len()).map(spare).collect();
+        let mut written = false;
+        for at in &ours {
+            self.step()?;
+            if self.side.stat(at)?.is_none() {
+                self.side.write(at, MINE, Kind::File)?;
+                written = true
+            }
+        }
+        if written {
+            if let Err(e) = self.side.flush() {
+                self.no_spares()?;
+                return Err(e);
+            }
+        }
         let start = Instant::now();
         for (n, to) in locks.iter().enumerate() {
             loop {
                 self.step()?;
-                self.side.write(b"repos/lock", MINE, Kind::File)?;
-                if let Renamed::Yes(..) = self.side.rename(b"repos/lock", Some(&mut self.root), to)? {
+                if let Renamed::Yes(..) = self.side.rename(&ours[n], Some(&mut self.root), to)? {
                     break;
                 }
                 // One of ours that stayed there when the folder was away for a moment.
@@ -262,16 +283,24 @@ impl Place {
     }
     fn unlock(&mut self, locks: &[Vec<u8>]) -> Result<()> {
         self.locked = false;
-        for at in locks {
+        for (n, at) in locks.iter().enumerate() {
             self.step()?;
-            if self.is_mine(at)? {
+            if self.is_mine(at)? && !matches!(self.root.rename(at, Some(&mut self.side), &spare(n))?, Renamed::Yes(..)) {
                 self.root.remove(at)?
             }
         }
         self.side.remove(b"repos/locks")
     }
+    /// Those of an earlier run may not be on the disk.
+    fn no_spares(&mut self) -> Result<()> {
+        for path in self.side.list(b"repos", |_| false)?.iter().filter(|p| p.starts_with(b"repos/lock")) {
+            self.side.remove(path)?
+        }
+        Ok(())
+    }
     pub(crate) fn is_mine(&mut self, lock: &[u8]) -> Result<bool> {
-        Ok(self.there(lock)?.as_deref() == Some(MINE))
+        // Windows can keep the name and the length through a power cut, and not what is in it. Git writes no such thing.
+        Ok(self.there(lock)?.is_some_and(|l| l == MINE || l == [0; MINE.len()]))
     }
 
     fn land(&mut self, dir: &[u8], slot: Slot, new: Option<&Checkout>) -> Result<bool> {
@@ -1015,6 +1044,7 @@ impl Place {
         if let Some(locks) = self.beside(b"repos/locks")?.and_then(|b| postcard::from_bytes::<Vec<Vec<u8>>>(&b).ok()) {
             self.unlock(&locks)?
         }
+        self.no_spares()?;
         let mut old = vec![];
         for path in self.side.list(b"work", |_| false)? {
             let Some((slot, end)) = slot_of(&path) else { continue };
@@ -1026,8 +1056,12 @@ impl Place {
                         }
                         if self.crashed || self.side.stat(&slot.file("done"))?.is_none() {
                             self.redo(slot, &journal)?
-                        } else if journal.gone && self.begun(&journal)? {
-                            self.clear(&journal.dir)?
+                        } else {
+                            // The run that did it may have ended before all this was on the disk, and the journal goes soon.
+                            journal.swaps.iter().map(|s| &s.path).chain(journal.points.iter().map(|p| &p.path)).for_each(|p| self.root.also(p));
+                            if journal.gone && self.begun(&journal)? {
+                                self.clear(&journal.dir)?
+                            }
                         }
                     }
                     None => self.side.remove(&path)?, // the power went before it was whole, so nothing had begun
