@@ -314,6 +314,8 @@ pub enum Route {
     Send { link: u32, folder: u16, bytes: Vec<u8> },
     /// What the other laptop is called.
     Name(String),
+    /// The folders of the other laptop that have none here that goes with them, as in `FolderConfig::wire`.
+    Alone(Vec<String>),
     Up(usize, u32),
     Down(usize),
     /// A message for this folder.
@@ -346,7 +348,8 @@ impl Routes {
             LinkEvent::Message(NAMES, bytes) => {
                 let (Ok(theirs), Some(link)) = (postcard::from_bytes::<Vec<String>>(&bytes), self.current) else { return vec![] };
                 self.numbers = theirs.iter().enumerate().filter_map(|(there, name)| Some((there as u16, self.names.iter().position(|n| *n == partner(name))?))).collect();
-                self.numbers.values().map(|here| Route::Up(*here, link)).collect()
+                let alone = theirs.into_iter().filter(|name| !self.names.contains(&partner(name))).collect();
+                self.numbers.values().map(|here| Route::Up(*here, link)).chain([Route::Alone(alone)]).collect()
             }
             LinkEvent::Message(there, bytes) => self.numbers.get(&there).map(|here| Route::Talk(*here, bytes)).into_iter().collect(),
         }

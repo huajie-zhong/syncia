@@ -40,7 +40,7 @@ mod icon {
             System::{LibraryLoader::GetModuleHandleW, Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD}, Threading::CreateMutexW},
             UI::{
                 HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE},
-                Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4},
+                Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4},
                 WindowsAndMessaging::*,
             },
         },
@@ -117,7 +117,7 @@ mod icon {
             unsafe { PostMessageW(window as HWND, NEWS, 0, 0) };
         };
         // Before two laptops are connected there is nothing to run.
-        let useful = || Config::load(home).is_ok_and(|c| c.pair.is_some());
+        let useful = || Config::load(home).is_ok_and(|c| c.pair.is_some_and(|p| p.key().is_ok()));
         let running = || matches!(daemon::ask::<daemon::Status>(home, &Ask::Status), Ok(Some(_)));
         let begin = || {
             if let Err(e) = setup::start() {
@@ -191,7 +191,7 @@ mod icon {
     /// Shows what the state says now.
     unsafe fn refresh(window: HWND) {
         let light = light();
-        let (shown, tip, icon, old, next) = {
+        let (shown, tip, icon, old, next, fine) = {
             let mut guard = state();
             let s = &mut *guard;
             let shown = s.tray.show(s.start.elapsed(), &s.view);
@@ -201,7 +201,7 @@ mod icon {
                 s.look = Some((shown.look, light))
             }
             let next = shown.next.map(|at| at.saturating_sub(s.start.elapsed()));
-            (shown, wide(&format!("Syncia: {}\n{}", s.view.headline, s.view.detail)), s.icon, old, next)
+            (shown, wide(&format!("Syncia: {}\n{}", s.view.headline, s.view.detail)), s.icon, old, next, s.view.look == Look::Safe)
         };
         let mut d = data(window);
         d.uFlags = NIF_TIP | NIF_SHOWTIP | NIF_MESSAGE | NIF_ICON;
@@ -210,7 +210,7 @@ mod icon {
         d.hIcon = icon;
         if let Some((title, text)) = &shown.notice {
             d.uFlags |= NIF_INFO;
-            d.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME;
+            d.dwInfoFlags = if fine { NIIF_INFO } else { NIIF_WARNING } | NIIF_RESPECT_QUIET_TIME;
             d.szInfoTitle = wide(title);
             d.szInfo = wide(text)
         }
@@ -252,6 +252,24 @@ mod icon {
         PostMessageW(window, WM_NULL, 0, 0);
         DestroyMenu(menu);
     }
+    /// Nobody sees the menu any more when it is done, so a notice says how it ended.
+    fn sync_now(window: usize) {
+        thread::spawn(move || {
+            let done = config::home().and_then(|home| {
+                run::sync_now(&home)?;
+                daemon::ask::<daemon::Status>(&home, &Ask::Status)
+            });
+            let Ok(Some(status)) = done else { return };
+            {
+                let now = view::view(Ok(&status), view::clock);
+                let mut s = state();
+                s.tray.answers(&now);
+                s.view = now
+            }
+            // SAFETY: the window lives as long as the process.
+            unsafe { PostMessageW(window as HWND, NEWS, 0, 0) };
+        });
+    }
     /// Talking to `synciad` may take a moment, and the icon must not hang.
     fn ask(what: Ask, window: Option<usize>) {
         thread::spawn(move || {
@@ -278,7 +296,7 @@ mod icon {
             NEWS | WM_TIMER | WM_SETTINGCHANGE => refresh(window), // the last: maybe the bar is dark now
             WM_COMMAND => match w & 0xffff {
                 OPEN => run::window(),
-                NOW => ask(Ask::Now, None),
+                NOW => sync_now(window as usize),
                 STOP => ask(Ask::Stop, None),
                 START => drop(setup::start()),
                 QUIT => ask(Ask::Stop, Some(window as usize)),

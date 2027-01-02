@@ -4,8 +4,10 @@ use std::{
     io::{self, BufRead, BufReader, Read},
     path::Path,
     process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
-use syncia::{config, daemon, setup};
+use syncia::{config, daemon, say, setup};
 use crate::view::Gone;
 
 fn command(args: &[&str]) -> io::Result<Command> {
@@ -40,6 +42,21 @@ pub fn restart(home: &Path) -> io::Result<()> {
         config::alone(home)?; // it has ended
     }
     syncia(&["start"]).map(drop)
+}
+/// Syncs now, and returns when nothing more can happen by itself: as `syncia now`, what it ends with.
+pub fn sync_now(home: &Path) -> io::Result<u8> {
+    let gone = || io::Error::other("Syncia is not running.");
+    daemon::ask::<()>(home, &daemon::Ask::Now)?.ok_or_else(gone)?;
+    let start = Instant::now();
+    loop {
+        let code = say::code(&daemon::ask(home, &daemon::Ask::Status)?.ok_or_else(gone)?);
+        match code {
+            12 if start.elapsed() < Duration::from_secs(10) => {}
+            11 if start.elapsed() < Duration::from_secs(600) => {}
+            _ => return Ok(code),
+        }
+        thread::sleep(Duration::from_millis(200))
+    }
 }
 /// Shows a code. The second part waits until it was typed on the other laptop.
 pub struct Code {

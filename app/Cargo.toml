@@ -8,6 +8,7 @@ description = "Keeps folders on two laptops the same."
 syncia-core = { path = "../core", features = ["serde"] }
 syncia-local = { path = "../local" }
 blake3 = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = { version = "0.3", features = ["std"] }
 if-addrs = "0.13"
 lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode", "std"] }
@@ -19,7 +20,7 @@ spake2 = { version = "0.4", features = ["getrandom"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_Power", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }

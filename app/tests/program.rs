@@ -446,3 +446,64 @@ fn old_versions() {
     let (code, text) = v.say(&["old", "more"]);
     assert!(code == 1 && text.contains("not take too much"), "{text}")
 }
+
+/// What only one laptop has is offered on the other one. A Syncia that is another version is named. And after `unpair`
+/// nobody gets in, until the same two laptops are connected again.
+#[test]
+fn strangers_and_friends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut laptops, _relay) = laptops(dir.path());
+    assert_eq!(laptops[0].say(&["add", "Coding", laptops[0].root.to_str().unwrap()]).0, 0);
+    fs::write(laptops[0].root.join("a"), "1").unwrap();
+    laptops.iter_mut().for_each(|l| l.start());
+    let until = |l: &Laptop, what: &str| {
+        let start = Instant::now();
+        loop {
+            let (code, text) = l.say(&["status"]);
+            if text.contains(what) {
+                return code;
+            }
+            assert!(start.elapsed() < Duration::from_secs(40), "no `{what}`: {text}");
+            std::thread::sleep(Duration::from_millis(50))
+        }
+    };
+    until(&laptops[1], "syncia add Coding <folder>");
+    let a = &mut laptops[1];
+    assert_eq!(a.say(&["stop"]).0, 0);
+    a.on.take().unwrap().wait().unwrap();
+    assert_eq!(a.say(&["add", "Coding", a.root.to_str().unwrap()]).0, 0);
+    settle(&mut laptops);
+    assert_eq!(laptops[0].files(), laptops[1].files());
+
+    let [v, a] = &mut laptops;
+    for l in [&mut *v, &mut *a] {
+        let said = l.say(&["unpair"]);
+        assert_eq!(said.0, 0, "{}", said.1);
+        assert!(l.on.take().unwrap().wait().unwrap().success());
+        let said = l.say(&["run", "--port", "0"]);
+        assert!(said.0 == 1 && said.1.contains("Connect both laptops again"), "{}", said.1);
+        let log = l.say(&["log"]).1;
+        assert!(["starts, with", "connected", "the connection is gone", "asked to stop"].iter().all(|t| log.contains(t)), "{log}")
+    }
+    let at = [v.home.join("address"), a.home.join("address")].map(|p| (fs::read(&p).unwrap(), p));
+    connect(v, a);
+    at.iter().for_each(|(text, p)| fs::write(p, text).unwrap());
+    fs::write(a.root.join("b"), "2").unwrap();
+    settle(&mut laptops);
+    assert_eq!(laptops[0].files().len(), 2);
+
+    // Somebody answers where the other laptop was, in a newer version.
+    let [v, a] = &mut laptops;
+    a.kill();
+    v.kill();
+    let newer = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    v.say(&["at", &newer.local_addr().unwrap().to_string()]);
+    std::thread::spawn(move || {
+        for mut s in newer.incoming().flatten() {
+            let _ = io::Write::write_all(&mut s, b"synci\x02\0\0\0");
+            let _ = io::Read::read(&mut s, &mut [0; 9]);
+        }
+    });
+    v.start();
+    assert_eq!(until(v, "different versions of Syncia"), 1);
+}

@@ -56,6 +56,10 @@ impl Folder {
     pub fn last_report(&self) -> Option<Report> {
         self.on.as_ref()?.0.report().ok().flatten()
     }
+    /// The same, if all files were really read: not for the mark that only says when that begins.
+    pub fn compared(&self) -> Option<Report> {
+        self.last_report().filter(|r| r.files > 0 || !r.differ.is_empty())
+    }
     /// Nothing is on its way, as far as both know.
     pub(super) fn calm(&self) -> bool {
         self.link.is_some() && !self.state().busy && !self.waiting() && self.theirs.is_some_and(|s| !s.busy)

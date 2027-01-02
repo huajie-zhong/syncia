@@ -7,7 +7,8 @@ use syncia_core::{Path, Seen, Store, Version};
 
 /// The next comparison is due after so many seconds. The last if nothing differed in a folder that is synced for real.
 const AGAIN: i64 = 20 * 3600;
-const WEEK: i64 = (7 * 24 - 4) * 3600;
+/// In the simulator after an hour, or few of its cases would live to see it.
+const WEEK: i64 = if cfg!(feature = "sim") { 3600 } else { (7 * 24 - 4) * 3600 };
 
 /// How the last comparison ended.
 #[derive(Clone, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]

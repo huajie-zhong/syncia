@@ -6,6 +6,8 @@ export { Look }
 export struct RowData { heading: string, time: string, name: string, folder: string, state: int }
 export struct VersionData { heading: string, time: string, text: string, size: string }
 export struct FolderData { name: string, root: string, text: string, wrong: bool, denied: string }
+// A folder that only the other laptop has.
+export struct OfferData { name: string, trial: bool }
 export struct QuestionData { left: HalfData, right: HalfData, after: string, files: string }
 export enum Page { main, connect, add, old }
 // How the two halves of the bar look.
@@ -102,6 +104,11 @@ export component MainWindow inherits Window {
     // The folder whose files are listed. -1: all.
     in-out property <int> folder: -1;
     in property <[RowData]> rows;
+    // So many of them are deleted files.
+    in property <int> gone;
+    in property <[OfferData]> offered;
+    // The name that was chosen is that of a trial.
+    property <bool> only-trial;
     in-out property <string> find;
     in-out property <bool> finding;
     // Something that was asked for is being done, and what came of it.
@@ -139,6 +146,7 @@ export component MainWindow inherits Window {
     callback open-file();
     callback pick(int);
     callback restore();
+    callback restore-all();
     callback show-code();
     callback cancel-code();
     callback join(string, string);
@@ -343,6 +351,14 @@ export component MainWindow inherits Window {
             vertical-stretch: 1;
             HorizontalLayout { alignment: start; Btn { text: "Add a folder"; strong: true; enabled: free; clicked => { problem = ""; page = Page.add } } }
         }
+        if finding && !show-files && find != "" && gone > 1: HorizontalLayout {
+            padding-top: 10px;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 12px;
+            Small { text: "Deleted files with this in their path, as they were last."; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+            Btn { text: "Bring all back"; enabled: free; clicked => { root.restore-all() } }
+        }
         if show-files: Scroll {
             vertical-stretch: 1;
             VerticalLayout { padding: 20px; padding-top: 8px; Small { text: question.files; wrap: word-wrap; } }
@@ -465,16 +481,31 @@ export component MainWindow inherits Window {
             spacing: 14px;
             Text { text: "Do this on both laptops, with the same name. Files that only one has are copied to the other. Where the two differ, Syncia asks you."; color: Look.dim; wrap: word-wrap; }
             Text { text: "To try it first, choose your real folder on one laptop and an empty one on the other. The real one is only read."; color: Look.dim; wrap: word-wrap; }
+            if offered.length > 0: VerticalLayout {
+                spacing: 6px;
+                Text { text: (other == "" ? "The other laptop" : other) + " already has:"; color: Look.ink; accessible-role: text; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    for o[i] in offered: Rectangle {
+                        // There is room for a few. The others can be typed.
+                        visible: i < 3;
+                        width: i < 3 ? name.min-width : 0px;
+                        height: 32px;
+                        name := Btn { text: o.trial ? o.name + " (a trial)" : o.name; enabled: free && i < 3; clicked => { new-name = o.name; only-trial = o.trial } }
+                    }
+                }
+            }
             HorizontalLayout {
                 spacing: 12px;
                 Field { hint: "Folder"; text <=> new-root; enabled: free; escape => { root.leave() } }
                 Btn { text: "Browse"; enabled: free; clicked => { root.browse() } }
             }
-            Field { hint: "Name, the same on both laptops"; text <=> new-name; enabled: free; escape => { root.leave() } }
+            Field { hint: "Name, the same on both laptops"; text <=> new-name; enabled: free; edited => { only-trial = false } escape => { root.leave() } }
             HorizontalLayout {
                 alignment: start;
                 spacing: 12px;
-                Btn { text: "Sync this folder"; strong: true; enabled: free && new-root != "" && new-name != ""; clicked => { root.add(new-name, new-root, false) } }
+                Btn { text: "Sync this folder"; strong: true; enabled: free && !only-trial && new-root != "" && new-name != ""; clicked => { root.add(new-name, new-root, false) } }
                 Btn { text: "Try it first"; enabled: free && new-root != "" && new-name != ""; clicked => { root.add(new-name, new-root, true) } }
             }
         }

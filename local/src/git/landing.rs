@@ -664,7 +664,9 @@ impl Place {
                     let open = self.side.read(&slot.out(k))?.map(|f| Ok::<_, Error>(matches!(f.lease()?, Lease::Refused))).transpose()?;
                     fine = Some(before) == sigs[k] && open == Some(false)
                 } else if journal.gone && self.root.stat(&s.path)?.is_none() {
-                    // A person deletes the same one here just now. Half of it must not come back.
+                    // A person deletes the same one here just now. Half of it must not come back. But on a drive that
+                    // was pulled out nothing is deleted, and when it is back the rest has to follow.
+                    self.still_there()?;
                     fine = true
                 }
             }
